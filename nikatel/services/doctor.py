@@ -422,7 +422,7 @@ def apply_suggestion(sid: str) -> int:
 
 
 # ------------------------------------------------------------------ a change of the tunnel's type (a "type" suggestion applied)
-def _run_retype(aid: int, tunnel_id: int, kind: str, was: str, why: str, auto: bool = False, revert: bool = False, before_override: float | None = None) -> None:
+def _run_retype(aid: int, tunnel_id: int, kind: str, was: str, why: str, auto: bool = False, revert: bool = False, before_override: float | None = None, lossy: dict | None = None) -> None:
     """The tunnel is built again as `kind` (same name, same ports), the old type is put back when the new one does not build; then it is measured again, and what it gave is told next to what it gave before."""
     from ..ssh import SSHError
     from . import bandwidth, knowledge, retypewatch
@@ -446,7 +446,7 @@ def _run_retype(aid: int, tunnel_id: int, kind: str, was: str, why: str, auto: b
     if auto:                                                                  # (1.69.78: the Doctor's own change never cuts the users - the new type is built BESIDE the old one, the users go over, the old one is removed last: services/swap.py)
         from . import swap
 
-        swap.beside(aid, snap, kind, why, before, revert)
+        swap.beside(aid, snap, kind, why, before, revert, lossy=lossy)          # (1.69.310: `lossy` - the tunnel loses packets: the new one is judged by its own delay and loss)
         return
 
     say(f"{snap['name']}: changing the type {cur} → {kind}. {why}")

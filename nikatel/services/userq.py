@@ -64,6 +64,10 @@ UX_SWAP_GAP = 6 * 3600       # ... and it is tried for the same tunnel at most t
 UX_FLEET_SHARE = 1 / 3       # when more than this share of the graded tunnels suffer at once it is the probe or the foreign side, not the type of one tunnel
 UX_MIN_GRADED = 3            # fewer graded tunnels than this: no share is judged
 _UX_TRIED: dict[str, int] = {}      # tunnel name -> when the Doctor last started a change of type for its users
+UX_TUNNEL_AFTER = 20 * 60    # (1.69.310, the owner, 2026-11-28: «وقتی دکتر تشخیص داد کیفیت بده و نوع بهتری هست جایگزین کنه») the users suffer and the Doctor's own look puts the cause IN the tunnel (loss, delay, slow): another type is tried after this long (the grade needs two looks, ten minutes, to be believed)
+UX_BEYOND_AFTER = 60 * 60    # ... and when the tunnel looks healthy but the users still suffer: another type is tried after this long (it was three hours: three tunnels gave their users 5-9 Mb/s for ten hours)
+UX_TUNNEL_GAP = 2 * 3600     # a tunnel whose users suffer for a cause in the tunnel is tried again after this long (the swap's own rails stay: once in 24 hours, three hours after a swap that did not finish)
+TUNNEL_SIDE = ("tunnel_loss", "tunnel_slow", "tunnel_delay")          # the codes of `explain_users` that put the cause in the tunnel itself
 _LOCK = threading.Lock()
 _RUNNING = [False]
 
@@ -278,16 +282,27 @@ def explain_users(f: dict) -> tuple[str, str]:
                       "the problem is BEYOND the tunnel - the foreign server's own internet or its Xray, or the CDN in front of the Iran server.")
 
 
-def swap_wanted(ux: dict, now: int, fleet: list[str]) -> str:
+def _span(seconds: int) -> str:
+    """Pure: '20 minutes', '1 hour', '3 hours'."""
+    if seconds % 3600 == 0:
+        h = seconds // 3600
+        return f"{h} hour" + ("" if h == 1 else "s")
+
+    return f"{max(1, seconds // 60)} minutes"
+
+
+def swap_wanted(ux: dict, now: int, fleet: list[str], after: int | None = None) -> str:
     """Pure (1.69.288): '' when the users of this tunnel have suffered long enough for the Doctor to try another type, else the sentence that says why not. `ux`: the grade kept in the tunnel's record; `fleet`: the grades of every
-    graded tunnel. A grade younger than UX_SWAP_AFTER is a bad hour, not a pattern; when more than UX_FLEET_SHARE of the graded tunnels suffer at once the trouble is the probe's or the foreign side's, and no type of one tunnel cures it."""
+    graded tunnel. A grade younger than `after` (UX_SWAP_AFTER unless the caller says; 1.69.310: `swap_after` of the cause) is a bad hour, not a pattern; when more than UX_FLEET_SHARE of the graded tunnels suffer at once the trouble is the probe's or the foreign side's, and no type of one tunnel cures it."""
+    after = UX_SWAP_AFTER if after is None else int(after)
+
     if ux.get("grade") not in ("poor", "bad"):
         return "its users are not suffering"
 
     since = int(ux.get("since") or 0)
 
-    if not since or now - since < UX_SWAP_AFTER:
-        return f"its users have suffered for under {UX_SWAP_AFTER // 3600} hours"
+    if not since or now - since < after:
+        return f"its users have suffered for under {_span(after)}"
 
     graded = [g for g in fleet if g]
 
@@ -295,6 +310,52 @@ def swap_wanted(ux: dict, now: int, fleet: list[str]) -> str:
         return "the users of many tunnels suffer at once: not a matter of the type of one tunnel"
 
     return ""
+
+
+def swap_after(code: str) -> int | None:
+    """Pure (1.69.310): how long the users must have suffered before the Doctor tries another type, by the cause its own look gave (`explain_users`): UX_TUNNEL_AFTER when the cause is in the tunnel, UX_BEYOND_AFTER when the tunnel
+    looks healthy ('beyond'), None for a cause no type cures (a server that is busy, a name lookup, no service, a tunnel that is down: that is a repair, not a change of type)."""
+    if code in TUNNEL_SIDE:
+        return UX_TUNNEL_AFTER
+
+    if code == "beyond":
+        return UX_BEYOND_AFTER
+
+    return None
+
+
+def users_candidate(cur: str, standby: dict | None, standby_steady: int | None, proven: dict | None, urgent: bool, steady_ok: int, allowed=lambda k: True) -> tuple[dict | None, str]:
+    """Pure (1.69.310): (the row of the type to try for suffering users, 'standby' | 'faster') or (None, ''). The READY standby of the tunnel - another type, up, not stale, carrying nobody, not known to be unsteady, allowed - is already
+    built: the users' relief comes in about a minute, and the swap still makes it prove itself through itself before any user is sent to it. `proven`: the fastest type of the memory that is proven steady (`bandwidth._faster_row`).
+    `urgent` (the cause is in the tunnel: it loses packets, it is slow or late): the standby goes first; when the tunnel looks healthy a known faster type goes first, as before."""
+    sb = None
+
+    if (standby and standby.get("state") == "up" and not standby.get("stale") and not standby.get("use") and standby.get("kind") and standby["kind"] != cur and allowed(standby["kind"])
+            and (standby_steady is None or standby_steady >= steady_ok)):
+        sb = {"kind": standby["kind"], "score": None, "down_mbps": None}
+
+    first, second = ((sb, "standby"), (proven, "faster")) if urgent else ((proven, "faster"), (sb, "standby"))
+
+    for row, how in (first, second):
+        if row is not None:
+            return row, how
+
+    return None, ""
+
+
+def next_step(code: str, ux: dict, now: int) -> str:
+    """Pure (1.69.310): ONE sentence for the Doctor's story: what it does next about suffering users - a look that ended in «keeps looking» for 149 complaints in a week said nothing of what that meant."""
+    after = swap_after(code)
+
+    if after is None:
+        return "A change of tunnel type does not cure this cause, so the Doctor does not try one; it keeps looking and says when the users are fine again."
+
+    left = max(0, after - (now - int(ux.get("since") or now)))
+
+    if left > 60:
+        return f"If its users still suffer {max(1, left // 60)} minutes from now, the Doctor tries another type by itself (the ready standby first), without a cut."
+
+    return "The Doctor tries another type for it at its next round (the ready standby first), without a cut - or says why it cannot."
 
 
 # ------------------------------------------------------------------ reading the panel
@@ -530,6 +591,7 @@ def investigate(aid: int, tunnel_id: int) -> None:
             emit(db, "warn", "tunnels", f"Tunnel {t.name}: its users suffer - {sentence}", t.name)
 
     say("Where the problem is: " + sentence)
+    say(next_step(code, f["ux"], int(time.time())))
     autopilot._say(aid, "The Doctor keeps looking every five minutes and says when the users are fine again.", done=True, ok=True)
 
 
@@ -566,17 +628,39 @@ def _steadier_kind(snap: dict, cur: str, now: int, force: bool = False) -> tuple
     return None, pct
 
 
+def _ready_standby(name: str) -> dict | None:
+    """The standby of the tunnel as plain data (state, kind, stale, use), None when it has none or cannot be read."""
+    try:
+        from . import standby
+
+        return standby._view(name)["s"]
+    except Exception:  # noqa: BLE001  a standby that cannot be read is no standby here: the other candidates are looked at
+        return None
+
+
 def retype_for_users(now: int | None = None) -> list[str]:
-    """(1.69.288, the owner, 2026-11-18: «بله، بساز») A tunnel whose users have had a poor or bad connection for UX_SWAP_AFTER hours while the tunnel itself is healthy (the Doctor's own look says "beyond the tunnel": `explain_users`)
-    and for which the Doctor's memory of the pair knows a clearly faster type that is not known to be unsteady, gets that type built BESIDE it without a cut - `doctor._run_retype` with auto, the same swap as every automatic change of type
-    (the speed test through the new tunnel, the users' new connections handed over, the old one removed last; `retypewatch` follows it and puts the old type back when the users leave). The pair test of a type and what a type does
-    under real users can differ a lot (a tunnel that tested 597 Mb/s gave its users 3.7): the users' own grade is the judge that was missing. The rails: the modes fix and move, nothing while the Doctor's own affairs wait (`quiet_now`),
-    two swaps at most (`swap.MAX_AT_ONCE`), the day's volume of tests (`urgent`), once in 24 hours per tunnel (`doctor.may_retype`), a protected tunnel never, and not while more than a third of the fleet suffers (`swap_wanted`).
-    A look that cannot start leaves no mark and is made again at the next round.
-    (1.69.290) When no clearly faster type is known but the Doctor's memory calls the type the tunnel runs as UNSTEADY, the best other type that works there is taken (`_steadier_kind`) and the swap is not asked for a speed gain over the old number
+    """(1.69.288, the owner, 2026-11-18: «بله، بساز») A tunnel whose users have had a poor or bad connection for a while gets another type built BESIDE it without a cut - `doctor._run_retype` with auto, the same swap as every automatic
+    change of type (the speed test through the new tunnel, the users' new connections handed over, the old one removed last; `retypewatch` follows it and puts the old type back when the users leave). The pair test of a type and what a type
+    does under real users can differ a lot (a tunnel that tested 597 Mb/s gave its users 3.7): the users' own grade is the judge that was missing. The rails: the modes fix and move, nothing while the Doctor's own affairs wait (`quiet_now`),
+    two swaps at most (`swap.MAX_AT_ONCE`), the day's volume of tests (1.69.310: level "users", up to three times the budget - at 158 % the rule never ran), once in 24 hours per tunnel (`doctor.may_retype`), a protected tunnel never,
+    and not while more than a third of the fleet suffers (`swap_wanted`).
+    (1.69.310, the owner, 2026-11-28: «وقتی دکتر باید تشخیص بده که کیفیت بده و اگر نوع بهتری داره جایگذین کنه») The wait and the cause: the Doctor's own look (`explain_users`) is asked FIRST. A cause IN the tunnel (it loses packets,
+    it is slow, its delay rose) is acted on after UX_TUNNEL_AFTER (20 minutes) and a standby that is ready goes first (it is built already: the users' relief comes in about a minute); the tunnel loses packets -> the new tunnel is judged
+    by its own delay and loss (`swap.beside(lossy=...)`), the very case that stayed silent for six hours on 2026-11-26. A healthy-looking tunnel is acted on after UX_BEYOND_AFTER (an hour, it was three) - a known faster type first, then
+    the ready standby. A cause no type cures (a busy server, a name lookup, no service) is left alone. Every code keeps its own gap (`UX_TUNNEL_GAP`, `UX_SWAP_GAP`).
+    (1.69.290) When no faster type is known but the Doctor's memory calls the type the tunnel runs as UNSTEADY, the best other type that works there is taken (`_steadier_kind`) and the swap is not asked for a speed gain over the old number
     (`before` 0): a speed test of one big connection hides a tunnel that stalls or resets new ones, and the new tunnel still has to carry the users (the swap's own proof). Returns the names of the tunnels a change was started for."""
     from ..config import get_settings
-    from . import actions, autopilot, bandwidth, doctor, knowledge, swap, testbudget
+    from . import (
+        actions,
+        autopilot,
+        bandwidth,
+        doctor,
+        knowledge,
+        license,
+        swap,
+        testbudget,
+    )
 
     now = int(now or time.time())
 
@@ -591,10 +675,10 @@ def retype_for_users(now: int | None = None) -> list[str]:
     started: list[str] = []
 
     for tid, name, ux, protected in rows:
-        if protected or swap_wanted(ux, now, fleet) or now - _UX_TRIED.get(name, 0) < UX_SWAP_GAP:
+        if protected or ux.get("grade") not in ("poor", "bad") or now - int(ux.get("since") or now) < UX_TUNNEL_AFTER or now - _UX_TRIED.get(name, 0) < UX_TUNNEL_GAP:
             continue
 
-        if swap.at_once() >= swap.MAX_AT_ONCE or not testbudget.allow("urgent"):
+        if swap.at_once() >= swap.MAX_AT_ONCE or not testbudget.allow("users"):
             break
 
         try:
@@ -604,31 +688,50 @@ def retype_for_users(now: int | None = None) -> list[str]:
         except ValueError:
             continue
 
-        if explain_users(f)[0] != "beyond" or doctor.may_retype(name, doctor._state().get("retype_done") or {}, now):
+        code, sentence = explain_users(f)
+        after = swap_after(code)
+
+        if after is None or swap_wanted(ux, now, fleet, after) or doctor.may_retype(name, doctor._state().get("retype_done") or {}, now):
+            continue
+
+        if code == "beyond" and now - _UX_TRIED.get(name, 0) < UX_SWAP_GAP:
             continue
 
         _best, faster = bandwidth._faster_row(snap, cur, f, now)
-        cand = next((r for r in faster if r.get("steady") is None or r["steady"] >= knowledge.STEADY_OK), None)
-
+        proven = next((r for r in faster if r.get("steady") is None or r["steady"] >= knowledge.STEADY_OK), None)
+        sv = _ready_standby(name)
+        cand, how = users_candidate(cur, sv, autopilot._steady_pct(snap, sv["kind"]) if sv else None, proven, code in TUNNEL_SIDE, knowledge.STEADY_OK, license.tunnel_kind_allowed)
         flaky = None
 
         if cand is None:
             cand, flaky = _steadier_kind(snap, cur, now)
+            how = "steadier"
 
             if cand is None:
                 continue
 
         hours = (now - int(ux["since"])) // 3600
-        lead = f"The users of {name} have had a {ux['grade']} connection for {hours} hours while the tunnel itself is healthy ({summary(ux)[:160]}); "
+        span = f"{hours} hours" if hours >= 1 else f"{max(1, (now - int(ux['since'])) // 60)} minutes"
 
-        if flaky is None:
+        if code == "beyond":
+            lead = f"The users of {name} have had a {ux['grade']} connection for {span} while the tunnel itself is healthy ({summary(ux)[:160]}); "
+        else:
+            lead = f"The users of {name} have had a {ux['grade']} connection for {span} and the Doctor's look puts the cause in the tunnel ({sentence[:150]}) ({summary(ux)[:100]}); "
+
+        if how == "standby":
+            why = lead + (f"its standby ({cand['kind']}) is already built and up, so it is tried at once: the users' new connections go over to it after it has proved itself through itself, "
+                          "and the old tunnel is replaced last, without a cut.")
+        elif how == "faster":
             why = lead + f"{cand['kind']} gave {float(cand.get('down_mbps') or 0):.0f} Mb/s on this pair (the tunnel gives {f.get('now')}), so its type is changed without a cut."
         else:
             why = lead + (f"the Doctor's memory calls {cur} UNSTEADY on this pair ({flaky} % of its kept tests passed) and {cand['kind']} works here (score {cand.get('score')}), so its type is changed without a cut. "
                           "A speed test does not see a tunnel that stalls new connections: the new tunnel is judged by what it carries, not by a speed gain.")
 
+        lossy = {"score": None, "loss": f.get("loss")} if code == "tunnel_loss" else None          # (the line loses packets: the new tunnel is judged by its own delay and loss, as in the repair of a lossy tunnel)
+        before = 0.0 if how == "steadier" or (how == "standby" and code in ("tunnel_delay", "beyond")) else None
+
         try:
-            autopilot._start(name, doctor._run_retype, tid, cand["kind"], cur, why, True, False, 0.0 if flaky is not None else None, action="autopilot", source="auto")
+            autopilot._start(name, doctor._run_retype, tid, cand["kind"], cur, why, True, False, before, lossy, action="autopilot", source="auto")
         except ValueError as e:
             log.info("the change of type of tunnel %s for its users not started: %s", name, str(e)[:100])
             continue

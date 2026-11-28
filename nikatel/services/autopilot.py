@@ -1029,6 +1029,25 @@ def choose_better(current_score: float | None, results: list[dict], min_score: i
     return best
 
 
+def standby_kind_for_lossy(s: dict | None, cur: str, steady: int | None, allowed=lambda k: True) -> str:
+    """Pure (1.69.310, the owner, 2026-11-28: the repair of a lossy route took 10 to 40 minutes, the longest part being the test of six types one by one, a minute each): the type of the READY standby of the tunnel when it can go
+    first in the repair, else ''. The standby is another type between the same two servers, built and up, carrying nobody: no test of types is needed to know that it exists. It is not taken when it is the type that runs now,
+    when it is stale, when it carries users already, when the licence does not allow it or when the Doctor's memory calls it UNSTEADY (`steady` under `knowledge.STEADY_OK` percent). It still has to prove itself through itself
+    (`swap.confirm_lossy`) before any user is sent to it."""
+    if not s or s.get("state") != "up" or s.get("stale") or s.get("use"):
+        return ""
+
+    kind = s.get("kind") or ""
+
+    if not kind or kind == cur or not allowed(kind):
+        return ""
+
+    if steady is not None and steady < knowledge.STEADY_OK:
+        return ""
+
+    return kind
+
+
 def quiet_ok(rx: float | None, tx: float | None, loss: float | None) -> bool:
     """Pure: may the tunnel be swapped now? Yes when little traffic flows, or when the loss is so bad that waiting costs more than a swap."""
     if (loss or 0) >= VERY_BAD_LOSS:
@@ -1119,7 +1138,7 @@ def _lossy_beside(aid: int, snap: dict, best: dict, current: float | None, sourc
         _say(aid, f"{swap.at_once()} swaps beside a tunnel are going on already (the most at one time: each builds a second tunnel and holds a repair place): nothing is built beside {name} now.")
         return swap.CANNOT
 
-    if not testbudget.allow("urgent"):
+    if not testbudget.allow("users"):          # (1.69.310: "users", not "urgent": a tunnel whose users suffer is not held by a day the surveys filled)
         _say(aid, "The day's volume of the Doctor's tests is used up: the speed test through a new tunnel cannot be made now, so nothing is built beside.")
         return swap.CANNOT
 
@@ -1342,7 +1361,33 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
                 tried.append({"step": step, "ok": False, "secs": int(time.time() - t_step)})
                 continue
 
-            if lossy:
+            fast_kind = ""
+
+            if lossy and is_busy(*_flow_of(tunnel_id)):          # (1.69.310: a tunnel that carries users: its ready standby goes FIRST - no test of six types, relief in about a minute instead of ten; what it cannot do falls through to the usual test of the types)
+                from . import license, standby, swap
+
+                try:
+                    sv = standby._view(snap["name"])["s"]
+                except Exception:  # noqa: BLE001  a standby that cannot be read is no standby here: the usual test of the types goes on
+                    sv = None
+
+                fast_kind = standby_kind_for_lossy(sv, d["kind"], _steady_pct(snap, sv["kind"]) if sv else None, license.tunnel_kind_allowed)
+
+                if fast_kind:
+                    _say(aid, f"{snap['name']} has a standby that is ready ({fast_kind}): it goes first - the six types are not tested one by one; it proves itself through itself before any user is sent to it.")
+                    beside = _lossy_beside(aid, snap, {"kind": fast_kind, "score": None}, None, source)
+                    tunnel_id = _id_now(snap["name"], tunnel_id)
+
+                    if beside != swap.DONE:
+                        if beside == swap.REJECTED:
+                            swap._TRIED.pop(snap["name"], None)          # (nothing was sent to it: the usual test of the types may still build a better one beside)
+
+                        _say(aid, f"The ready standby did not take over ({beside.replace('_', ' ')}): the usual test of the types goes on.")
+                        fast_kind = ""
+
+            if lossy and fast_kind:
+                healed, step_kind = True, fast_kind
+            elif lossy:
                 try:
                     q = tunnel_test.quality(tunnel_id)
                     current = tunnel_test.score(q.get("latency_ms"), q.get("jitter_ms"), q.get("loss_pct"), None) if q.get("latency_ms") is not None else q.get("score")      # (by delay and loss, like the candidates: no speed in it)

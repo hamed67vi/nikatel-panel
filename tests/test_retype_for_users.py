@@ -132,7 +132,7 @@ def test_a_young_grade_a_wide_trouble_a_protected_tunnel_and_an_unhealthy_tunnel
     monkeypatch.setattr(userq, "_facts", lambda tid: {**f, "state": "down"})
     assert userq.retype_for_users(NOW) == []                                                                # (the tunnel itself is down: that is a repair, not a retype)
     monkeypatch.setattr(userq, "_facts", lambda tid: {**f, "loss": 12.0})
-    assert userq.retype_for_users(NOW) == [] and calm == []                                                 # (it loses packets: the lossy swap's business)
+    assert userq.retype_for_users(NOW) == ["t1"] and calm[0][2][7] == {"score": None, "loss": 12.0}          # (1.69.310: a line that loses packets is a cause IN the tunnel: its type is changed, judged by its own delay and loss)
 
 
 def test_only_a_type_that_is_not_known_to_be_unsteady_is_taken(calm, monkeypatch):

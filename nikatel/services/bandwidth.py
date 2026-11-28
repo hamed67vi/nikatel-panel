@@ -582,6 +582,25 @@ def poor_after(score, last) -> int | None:
     return POOR_AGAIN
 
 
+USERS_MEASURE_AFTER = 20 * 60          # (1.69.310) the users of a tunnel have suffered this long ...
+USERS_MEASURE_EVERY = 3 * 3600         # ... its speed is measured again when the last test is older than this (it was every 10 days: three tunnels kept a "learning" number of 20 hours ago while their users got 5-9 Mb/s)
+
+
+def users_due(ux: dict, at: int, nxt: int, now: int) -> tuple[int, bool]:
+    """Pure (1.69.310): (the time of the next measurement, asked for sooner) of a tunnel whose users suffer (`ux` poor or bad for USERS_MEASURE_AFTER): at most USERS_MEASURE_EVERY after its last test; otherwise `nxt` unchanged."""
+    if ux.get("grade") in ("poor", "bad") and ux.get("since") and now - int(ux["since"]) >= USERS_MEASURE_AFTER:
+        return min(nxt, at + USERS_MEASURE_EVERY), True
+
+    return nxt, False
+
+
+def _users_suffer(tunnel_id: int) -> bool:
+    """Do the users of the tunnel have a poor or bad connection now? Its measurement is for them, not routine: the day's budget holds it later than the drops."""
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+        return t is not None and ((t.record or {}).get("ux") or {}).get("grade") in ("poor", "bad")
+
+
 def _due(now: int) -> list[int]:
     """The tunnels to measure, the one that waited longest first: up, with a GRE link or a test door, not measured for `every()` (10 days, 1.69.280; or asked for sooner by `next_at`) - and, on the usual
     rhythm, not proven by their own users (`users_prove`): a drop, a very slow tunnel, a poor score and a tunnel never measured are looked at whatever the users carry."""
@@ -606,6 +625,9 @@ def _due(now: int) -> list[int]:
                     nxt, early = min(nxt, at + SLOW_CONFIRM_AFTER), True               # a very slow test that nobody has judged (the first of a pair, or one of a schedule from before 1.69.15) is not left for the next turn
                 elif bw.get("state") not in ("drop", "slow") and poor_after(q.get("score"), bw.get("q")) is not None:
                     nxt, early = min(nxt, at + poor_after(q.get("score"), bw.get("q"))), True        # a tunnel the quality test calls poor is measured again soon: "when a tunnel has a problem, do not wait for the next sample" (the owner, 2026-10-19) - 1.69.282: soon when it is NEWLY poor, every POOR_AGAIN when it was poor at its last test too
+
+            if at and not early:
+                nxt, early = users_due(((t.record or {}).get("ux") or {}), at, nxt, now)          # (1.69.310: users who suffer: a fresh number every few hours, not every 10 days)
 
             if now >= nxt:
                 out.append((at, t.id))
@@ -677,7 +699,7 @@ def run() -> None:
     ids = _due(now)
 
     if ids and not testbudget.allow("routine", now):          # (1.69.223: the day's volume of the Doctor's own tests is used: only a tunnel with no number yet, or one that dropped, is still measured - until the whole budget is used)
-        ids = [i for i in ids if (_no_sample(i) and testbudget.first_allowed(i, now)) or (testbudget.allow("urgent", now) and _in_trouble(i))]          # (1.69.265: a tunnel with no number yet is measured up to 150 % of the budget, one that dropped up to the whole budget; 1.69.276: and over 150 % a few tries a day, `first_allowed`)
+        ids = [i for i in ids if (_no_sample(i) and testbudget.first_allowed(i, now)) or (testbudget.allow("urgent", now) and _in_trouble(i)) or (testbudget.allow("users", now) and _users_suffer(i))]          # (1.69.265: a tunnel with no number yet is measured up to 150 % of the budget, one that dropped up to the whole budget; 1.69.276: and over 150 % a few tries a day, `first_allowed`)
 
     if quiet:
         ids = [i for i in ids if _no_sample(i)][:1]          # (1.69.306: a failover or a move runs and settles - the Doctor's own affairs wait, but a tunnel with NO number at all - the one the move has just built - is measured: one light test per turn, so that its row does not stay a dash for the whole move, up to 35 minutes; the day's budget above still holds)

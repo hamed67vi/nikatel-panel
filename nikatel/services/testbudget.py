@@ -6,6 +6,8 @@ What it counts: the bytes the streams of every speed test moved (`probe_run` say
   urgent   (a tunnel that dropped or is very slow, a pair nobody has surveyed) go on until the budget is used;
   first    (a tunnel nobody has measured yet: its row shows a dash until its first test - 1.69.265) goes on until the day has used FIRST_SHARE of the budget: ONE light test, never held for hours by a day the surveys and the moves filled;
            (1.69.276) and over FIRST_SHARE too, a few times: `first_allowed` gives a tunnel FIRST_TRIES tries a day and all the tunnels together FIRST_TOTAL - a day at 184 % left a tunnel rebuilt that afternoon with a dash until the next Tehran day;
+  users    (1.69.310: users who suffer - the change of type for them, the speed test of that change, the fresh measurement of a tunnel whose users suffer) go on until the day has used USERS_SHARE of the budget: a day the
+           surveys and the moves had filled to 158 % held every one of them while three tunnels gave their users 5-9 Mb/s (usually 83-124) for ten hours;
   cut      (a tunnel that is cut: the repair and its tests) are never held back;
   by hand  (the owner's own "Test now") are never held back.
 The budget is `daily_gb` in the settings document `testbudget` (default 30 GB, a day is a Tehran day).
@@ -30,6 +32,7 @@ STRETCH = ((0.5, 2), (0.8, 4))     # ... and from these shares the routine inter
 FIRST_SHARE = 1.5                # the first measurement of a new tunnel goes on until the day has used this share (1.69.265: it waited for the next Tehran day at 125 %)
 FIRST_TRIES = 3                  # (1.69.276) over FIRST_SHARE a tunnel with no number still gets this many first tests a day ...
 FIRST_TOTAL = 60                 # ... and all the tunnels together this many (a first test moves 120 MB at the most: about 7 GB) - a test that fails again and again, or a loop that builds new tunnels again and again, has an end
+USERS_SHARE = 3.0                # (1.69.310) the tests for users who suffer go on until the day has used this share (a change of type moves 120 MB at the most)
 KEEP_DAYS = 14
 TEHRAN = 12600                   # UTC+3:30
 _LOCK = threading.Lock()
@@ -125,11 +128,11 @@ def share(now: int | None = None) -> float:
 
 
 def allow(level: str = "routine", now: int | None = None) -> bool:
-    """May a test of this level go on now? "cut" always; "first" until FIRST_SHARE of the budget is used; "urgent" until the budget is used; anything else (routine) until ROUTINE_SHARE of it is."""
+    """May a test of this level go on now? "cut" always; "first" until FIRST_SHARE of the budget is used; "urgent" until the budget is used; "users" until USERS_SHARE of it is; anything else (routine) until ROUTINE_SHARE of it is."""
     if level == "cut":
         return True
 
-    return share(now) < {"first": FIRST_SHARE, "urgent": 1.0}.get(level, ROUTINE_SHARE)
+    return share(now) < {"first": FIRST_SHARE, "urgent": 1.0, "users": USERS_SHARE}.get(level, ROUTINE_SHARE)
 
 
 def _firsts(now: int) -> dict[str, int]:
