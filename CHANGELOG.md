@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.69.312 - The panel can ask whether IP protocols 51 (AH) and 89 (OSPF) cross the route between two servers
+
+> **In short:** the owner (2026-11-29), after a comparison with another tunnel product (PG TUNNEL), asked to add the types the panel does not have - DNS mimicry, SSH mimicry, xhttp / xhttps, IPX with AH and OSPF, dualway - and said "yes, start" to the plan whose first step is this one. Before a tunnel kind that rides on IP protocol 51 or 89 is worth building, the panel has to SEE whether such packets cross its own routes at all. Nothing is built on them yet: this is only the question.
+
+- **`POST /api/doctor/knowledge/protos`** `{iran_id, foreign_id}`: both servers listen on a raw socket for the protocol, each sends the other ten different packets (three bursts, so that a command that arrives late still meets one) and says how many different ones it heard; a protocol passes when both ends heard six of ten. 16 seconds, the two protocols at the same time, a tagged firewall rule for exactly that peer and protocol for the run, always taken out (`proto_probe` + `proto_probe_clean` in `ssh.py`, `services/protoprobe.py`). **Only 51 and 89 are accepted**: the script and the API refuse GRE (47), IPIP (4), ESP (50) and every other number, because a raw socket on them would copy every packet of a live tunnel of the pair to the probe. `GET /api/doctor/knowledge/protos` gives the kept answers per pair (setting `protoprobe`); an unknown answer (a server without python3, a refused raw socket) does not wipe the last real one. The Doctor does not read the answers.
+- **Not proved:** on a real pair (the tests use two fake servers); that "does not pass" means the route and not a firewall in front of the raw socket (the probe cannot tell them apart).
+- Tests: `tests/test_protoprobe.py` (the answer of the script, the verdict, the two scripts and their refused parameters, a probe with two fake servers: passes, one end deaf, cannot run, a failing server, a failing clean-up; the memory; the API).
+
 ## 1.69.311 - A move takes a free temporary name, and the Doctor does not move a tunnel again while its twin stands
 
 > به زبان ساده: وقتی Doctor یک tunnel را جابه‌جا می‌کرد و tunnel قدیمی می‌ماند، دور بعدی همان tunnel را دوباره جابه‌جا می‌کرد و به نام تکراری می‌خورد. حالا نام آزاد انتخاب می‌شود و tunnelی که دوقلویش هنوز کنارش است دوباره جابه‌جا نمی‌شود؛ نوبت tunnel بعدی می‌شود.

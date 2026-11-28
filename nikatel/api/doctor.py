@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 
 from ..auth import current_user
 from ..config import get_settings
-from ..services import doctor, failover, knowledge, linkprobe
+from ..services import doctor, failover, knowledge, linkprobe, protoprobe
 from ..ssh import SSHError
 
 router = APIRouter(tags=["doctor"], dependencies=[Depends(current_user)])
@@ -120,6 +120,25 @@ def doctor_links(body: SurveyIn):
         raise HTTPException(400, str(e))
     except (RuntimeError, SSHError) as e:
         raise HTTPException(502, str(e)[:200])
+
+
+@router.post("/doctor/knowledge/protos")
+def doctor_protos(body: SurveyIn):
+    """Ask whether IP protocol 51 (AH) and 89 (OSPF) cross the route between an Iran server and a foreign server RIGHT NOW: ten raw packets each way, 16 seconds, nothing stays. The answers are kept (GET /doctor/knowledge/protos)."""
+    _writable()
+
+    try:
+        return {"ok": True, "protos": {str(p): r for p, r in protoprobe.probe(body.iran_id, body.foreign_id).items()}}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except (RuntimeError, SSHError) as e:
+        raise HTTPException(502, str(e)[:200])
+
+
+@router.get("/doctor/knowledge/protos")
+def doctor_protos_state():
+    """What the IP protocol probe found, per Iran / foreign pair: for protocol 51 and 89 whether ten raw packets crossed the route both ways, when it was asked, and why not."""
+    return {"ok": True, "pairs": protoprobe.state()}
 
 
 @router.post("/doctor/knowledge/stop")

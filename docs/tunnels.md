@@ -254,3 +254,11 @@ the build stops with a sentence that says to install it by hand.
 **In the Doctor:** all of the kinds are in the pair test, the night survey and the replacements of a cut tunnel (after the other engines, in the order they measured; a pair whose survey found one connecting tries it first). **The link probe** (1.69.0, `services/linkprobe.py`) asks which of the nine
 links pass between the two servers in about 20 seconds (a temporary link of each, all at once, removed again) BEFORE a cut tunnel is rebuilt, and the kinds whose link does not pass are not tried at all; the answers are kept per pair (`POST /api/doctor/knowledge/links`, `pairs[].links`). Details and what was taken from
 simple-tun-link: [simple-tun-link.md](simple-tun-link.md).
+
+## IP protocols the route carries (1.69.312)
+
+Some tunnel products carry their packets as raw IP protocols (AH = protocol 51, OSPF = protocol 89 and others). The panel has no tunnel of those kinds yet; before one is worth building the panel has to SEE whether
+such packets cross its own routes. `POST /api/doctor/knowledge/protos` (`services/protoprobe.py`) asks it for protocol 51 and 89 between an Iran server and a foreign server: both servers listen on a raw socket,
+each sends the other ten different packets (three bursts), and a protocol passes when both ends heard at least six. It takes 16 seconds, builds no tunnel or link, adds a tagged firewall rule for exactly that peer and
+protocol for the run and takes it away again. Only 51 and 89 are accepted: a raw socket on GRE, IPIP or ESP would copy every packet of a live tunnel. "Does not pass" says the route or a firewall of a server drops it (the
+probe cannot tell which). The answers are kept in the setting `protoprobe` and shown by `GET /api/doctor/knowledge/protos`; the Doctor does not use them.

@@ -1712,6 +1712,58 @@ rm -f "/etc/systemd/system/nikatel-carrier-$n.service" /etc/nikatel-chisel/$n.ke
 echo "LINK_PROBE_CLEAN $n"
 """, {"NAME": r"^lp-[a-z0-9]{2,11}$"}),
 
+    # (1.69.312) the IP PROTOCOL PROBE (services/protoprobe.py), on BOTH servers at the same time: does IP protocol 51 (AH) or 89 (OSPF) cross the route? A raw socket listens for 16 seconds; this server sends ten different
+    # raw packets of the protocol to the peer in three bursts (from the 3rd, 6.5th and 10th second, so that a command that arrives late still meets a burst) and says how many DIFFERENT packets of the peer it heard. A tagged firewall
+    # rule for exactly this peer and protocol is put in for the run and taken out again by the trap (and by `proto_probe_clean`). Only 51 and 89 are accepted: a raw socket on GRE, IPIP or ESP would copy every packet of a live tunnel.
+    "proto_probe": (r"""peer='@PEER@'; proto='@PROTO@'; tag='@TAG@'
+cleanup() { for chain in INPUT OUTPUT; do iptables -w 5 -S "$chain" 2>/dev/null | grep -- "--comment nikatel-proto-$tag " | sed 's/^-A/-D/' | while read -r rule; do iptables -w 5 $rule 2>/dev/null || true; done; done; }
+trap cleanup EXIT HUP INT TERM
+command -v python3 >/dev/null 2>&1 || { echo "PROTO_PROBE NOPYTHON"; exit 0; }
+if command -v iptables >/dev/null 2>&1; then
+  iptables -w 5 -I INPUT 1 -s "$peer" -p "$proto" -m comment --comment "nikatel-proto-$tag" -j ACCEPT 2>/dev/null || true
+  iptables -w 5 -I OUTPUT 1 -d "$peer" -p "$proto" -m comment --comment "nikatel-proto-$tag" -j ACCEPT 2>/dev/null || true
+fi
+python3 - nikatel-proto-probe "$peer" "$proto" "$tag" <<'__NK_PY__'
+import socket, sys, time
+peer, proto, tag = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+magic = ("NKPROBE" + tag).encode()
+try:
+    rx = socket.socket(socket.AF_INET, socket.SOCK_RAW, proto)
+    tx = socket.socket(socket.AF_INET, socket.SOCK_RAW, proto)
+except OSError as e:
+    print("PROTO_PROBE NOSOCKET " + str(e)[:60])
+    sys.exit(0)
+rx.settimeout(0.05)
+plan = [(b + i * 0.1, i) for b in (3.0, 6.5, 10.0) for i in range(10)]
+got, sent, failed, t0 = set(), 0, 0, time.time()
+while time.time() - t0 < 16:
+    el = time.time() - t0
+    while plan and plan[0][0] <= el:
+        _, i = plan.pop(0)
+        sent += 1
+        try:
+            tx.sendto(magic + ("%02d" % i).encode() + b"-" * 20, (peer, 0))
+        except OSError:
+            failed += 1
+    try:
+        data, addr = rx.recvfrom(2048)
+    except socket.timeout:
+        continue
+    except OSError:
+        break
+    if addr[0] == peer and magic in data:
+        k = data.find(magic) + len(magic)
+        got.add(data[k:k + 2])
+print("PROTO_PROBE %d sent=%d failed=%d got=%d" % (proto, sent, failed, len(got)))
+__NK_PY__
+""", {"PEER": _IPV4, "PROTO": r"^(51|89)$", "TAG": r"^[a-z0-9]{6,12}$"}),
+
+    # the IP PROTOCOL PROBE, last step (on BOTH servers, always run): the tagged firewall rules of this probe are taken out (the script's own trap did it already when it ended normally)
+    "proto_probe_clean": (r"""tag='@TAG@'
+for chain in INPUT OUTPUT; do iptables -w 5 -S "$chain" 2>/dev/null | grep -- "--comment nikatel-proto-$tag " | sed 's/^-A/-D/' | while read -r rule; do iptables -w 5 $rule 2>/dev/null || true; done; done
+echo "PROTO_PROBE_CLEAN $tag"
+""", {"TAG": r"^[a-z0-9]{6,12}$"}),
+
     # SPOOF TEST, before it: what a server needs for its part is installed when it is missing (the owner started the test; 1.69.13: a new Debian 12 server has no iptables, no ping, no tcpdump and the test stopped with "iptables is not installed on the
     # sending server"). ROLE send needs iptables and ping, ROLE listen needs tcpdump. Done BEFORE the listener starts, so a slow apt does not eat its listening time. "TRIED <packages>" says what was missing and tried, then READY or what is still missing.
     "spoof_prepare": (r"""set -u; export DEBIAN_FRONTEND=noninteractive
