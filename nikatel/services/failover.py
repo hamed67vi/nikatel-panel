@@ -1257,12 +1257,43 @@ def _check() -> None:
 
 
 # ------------------------------------------------------------------ doing it
-def _temp_name(name: str, slug: str = "") -> str:
-    """The name the new tunnel is built under while the old one still runs (same shape a tunnel name always has). A tunnel that was moved before keeps the server-side name it was
-    built with (renaming changes only the panel), so it may already be called <name>-mv on the servers: the new one then takes -mw, or the two would share a GRE interface and a
-    unit on the foreign server and the move would break the tunnel it replaces (found by the real test of Return now)."""
+def twin_names(name: str, slug: str = "") -> tuple[str, str]:
+    """Pure (1.69.311): the two names the new tunnel of a move can take, the one it takes first and the other. A tunnel that was moved before keeps the server-side name it was built with (renaming changes
+    only the panel), so it may already be called <name>-mv on the servers: the new one then takes -mw, or the two would share a GRE interface and a unit on the foreign server and the move would break the
+    tunnel it replaces (found by the real test of Return now)."""
     base = name[:11] if len(name) > 11 else name
-    return base + ("-mw" if str(slug or name).endswith("-mv") else "-mv")
+    mv, mw = base + "-mv", base + "-mw"
+    return (mw, mv) if str(slug or name).endswith("-mv") else (mv, mw)
+
+
+def _temp_name(name: str, slug: str = "", taken=()) -> str:
+    """The name the new tunnel is built under while the old one still runs (same shape a tunnel name always has). 1.69.311: a name another tunnel holds (its panel name or the name it was built with) is
+    not taken - the live panel lost two moves to `UNIQUE constraint failed: tunnels.name` when the new tunnel of an earlier move still stood beside its old one. When both names are held the move says so
+    and builds nothing."""
+    first, other = twin_names(name, slug)
+
+    for cand in (first, other):
+        if cand not in taken:
+            return cand
+
+    raise ValueError(f"the new tunnel of an earlier move still runs beside it ({first} and {other} are both in use): remove it or its old one first")
+
+
+def _taken_names() -> set[str]:
+    """Every name a tunnel holds: the panel name and the name it was built with (its slug), so a new tunnel never shares either."""
+    with session() as db:
+        rows = db.execute(select(Tunnel.name, Tunnel.record)).all()
+
+    out: set[str] = set()
+
+    for n, rec in rows:
+        out.add(str(n))
+        slug = (rec or {}).get("slug") if isinstance(rec, dict) else None
+
+        if slug:
+            out.add(str(slug))
+
+    return out
 
 
 def _leftover(snap: dict, server_id: int) -> dict:
@@ -1611,7 +1642,7 @@ def _work(aid: int, p: dict, finish: bool = True) -> bool:
         try:
             snap = plan_snap(p, t["id"], autopilot._snapshot(t["id"]))
             kind = old_kind = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
-            temp = _temp_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""))
+            temp = _temp_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""), _taken_names())
             autopilot._say(aid, f"{snap['name']}: building the new {kind} tunnel on {p['target']['name']} as {temp} (the old one keeps running)…")
             kind = _best_kind(aid, snap, p["target"], pairs, prefer=str((p.get("prefer") or {}).get(t["id"]) or ""))
             ok, story = autopilot._wait(autopilot._build_kind({**snap, "name": temp}, p["target"]["id"], snap["foreign_id"], kind, snap["record"].get("opts") if kind == old_kind else None))

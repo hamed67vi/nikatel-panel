@@ -214,6 +214,12 @@ def may_move(name: str, moves: list[dict], now: int, max_per_day: int = MAX_PER_
     return ""
 
 
+def has_twin(name: str, names) -> bool:
+    """Pure (1.69.311): True when the new tunnel of an earlier move of this tunnel still stands beside it (the old one was kept because its users did not leave, so it still holds the server's RAM): the
+    same tunnel must not be moved again, the second try only builds another twin or breaks on the name. The tunnel itself does not count: a tunnel that is called <name>-mw is not its own twin."""
+    return any(c in names and c != name for c in failover.twin_names(name))
+
+
 def pick_busiest(tunnels: list[dict]) -> dict | None:
     """Pure: the tunnel that carries the most traffic among those that are up (the one whose move relieves the server most)."""
     up = [t for t in tunnels if t.get("state") == "up"]
@@ -611,6 +617,11 @@ def _tunnels_on(server_id: int) -> list[dict]:
                 for t in db.scalars(select(Tunnel).where(Tunnel.iran_server_id == server_id, Tunnel.enabled.is_(True)))]
 
 
+def _all_names() -> set[str]:
+    with session() as db:
+        return {str(n) for n in db.scalars(select(Tunnel.name))}
+
+
 def _mark_res(server_id: int, now: int) -> None:
     s = _state()                      # read again: suggest() or the story of the move may have written in between
     s["res_at"][str(server_id)] = now
@@ -637,7 +648,17 @@ def resources() -> None:
         if now - int(s["res_at"].get(str(srv["id"]), 0)) < RESOURCE_GAP:
             continue
 
-        busiest = pick_busiest(_tunnels_on(srv["id"]))
+        names = _all_names()
+        pool = []
+
+        for t in _tunnels_on(srv["id"]):
+            if has_twin(t["name"], names):          # (1.69.311: the new tunnel of its last move still stands beside it: the next busiest goes instead)
+                log.info("resource move of %s skipped: the new tunnel of an earlier move still stands beside it", t["name"])
+                continue
+
+            pool.append(t)
+
+        busiest = pick_busiest(pool)
 
         if busiest is None:
             continue

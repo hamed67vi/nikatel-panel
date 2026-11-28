@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.311 - A move takes a free temporary name, and the Doctor does not move a tunnel again while its twin stands
+
+> به زبان ساده: وقتی Doctor یک tunnel را جابه‌جا می‌کرد و tunnel قدیمی می‌ماند، دور بعدی همان tunnel را دوباره جابه‌جا می‌کرد و به نام تکراری می‌خورد. حالا نام آزاد انتخاب می‌شود و tunnelی که دوقلویش هنوز کنارش است دوباره جابه‌جا نمی‌شود؛ نوبت tunnel بعدی می‌شود.
+> In short: the new tunnel of a move takes a temporary name no other tunnel holds, and the resource rule leaves a tunnel alone whose new twin from an earlier move still stands beside it (the next busiest goes instead).
+
+The owner asked (2026-11-29) to find why the Doctor's automatic moves ended «Done with problems» and to build the two small cures. The live panel's moves of the last three days: eight built the new tunnel and changed the DNS but kept the old tunnel (its users did not leave within half an hour, and a BackPack tunnel's open connections cannot be counted), so the server's RAM stayed high and the resource rule fired again for the same tunnel: one tunnel moved four times in eight hours; two of those tries broke on `UNIQUE constraint failed: tunnels.name` because the second move built the same temporary name again.
+
+`failover._temp_name(name, slug, taken)`: skips a name that another tunnel holds (its panel name or the name it was built with; `failover._taken_names()`), takes the other of `-mv` / `-mw`, and when both are held it says so (`not moved: ... both in use`) before anything is built. `failover.twin_names` is the pure pair. `doctor.has_twin(name, names)` + the resource rule: a tunnel whose twin stands is left out of the choice, the next busiest tunnel of the exhausted server goes (still one per hour per server). Not changed: the old tunnel is still kept when its users stay (the owner's rule that nobody is cut), so the server's RAM is not relieved by such a move; the GRE type chosen on one target that never came up is not changed either.
+
 ## 1.69.310 - The Doctor acts for suffering users within minutes: a ready standby goes first, the budget no longer holds them
 
 > به زبان ساده: وقتی مشتری‌ها کیفیت بد می‌گیرند، Doctor حالا بعد از ۲۰ دقیقه (نه ۳ ساعت) نوع tunnel را عوض می‌کند و اگر standby آماده دارد، اول همان را امتحان می‌کند؛ بودجهٔ تست روزانه هم دیگر جلویش را نمی‌گیرد.
