@@ -43,7 +43,7 @@ log = get_logger("failover")
 ENABLED = True       # the kill switch of the whole DNS failover (tests flip it); what really decides is the Doctor's mode (services/doctor.py)
 TTL_GRACE = 300      # seconds the old tunnel lives on after the DNS changed, on top of the record's TTL (clients that still hold the old address)
 TTL_WAIT_MAX = 900
-QUIET_LIMIT = 1800   # after the DNS grace, an old tunnel that still carries the users' traffic is waited for this long; if it is still busy it is KEPT (never cut)
+QUIET_LIMIT = 1800   # (1.69.312, the owner, 2026-11-29: "half an hour at the most, then remove the old, troubled tunnel even when customers are on it") the old tunnel of a move lives on this long after the DNS changed (the TTL wait is part of it); it goes as soon as nobody uses it, and when users still hold it at the end it is removed anyway, as long as the new tunnel is up
 REASONS = {"down": "the server does not answer",
            "resources": "the server's resources are exhausted",
            "return": "the server is back and healthy",
@@ -1296,6 +1296,19 @@ def _taken_names() -> set[str]:
     return out
 
 
+def old_wait_left(began: float, now: float, limit: int = QUIET_LIMIT) -> int:
+    """Pure (1.69.312): the seconds an old tunnel of a move may still be waited for, counted from the change of the DNS (`began`): the TTL wait and the wait for a quiet moment together are `limit` at the most, and a second
+    tunnel of the same move does not get a fresh half hour."""
+    return max(0, int(limit - (now - began)))
+
+
+def _new_is_up(name: str) -> bool:
+    """(1.69.312) Is the new tunnel of a move up? The old one is removed after half an hour even when users are on it, but never when the new one is not up: they would have nowhere to go."""
+    with session() as db:
+        row = db.scalar(select(Tunnel).where(Tunnel.name == name))
+        return row is not None and row.state == "up"
+
+
 def _leftover(snap: dict, server_id: int) -> dict:
     """What a tunnel left on an Iran server that was off when the tunnel was moved away: enough to purge it when the server is back."""
     rec = snap.get("record") or {}
@@ -1704,6 +1717,8 @@ def _work(aid: int, p: dict, finish: bool = True) -> bool:
         _follow_later(p, d_)
 
         if built:
+            began = time.time()                               # (1.69.312: the half hour an old tunnel may live on is counted from here, the change of the DNS)
+
             if done_dns:
                 ttl = max((int(d.get("ttl") or 0) if int(d.get("ttl") or 0) > 1 else 300) for d in p["dns"])
                 grace = min(TTL_WAIT_MAX, ttl + TTL_GRACE)
@@ -1711,11 +1726,15 @@ def _work(aid: int, p: dict, finish: bool = True) -> bool:
                 _sleep(grace)
 
             for old_id, temp, snap in built:
-                if not autopilot._wait_quiet(aid, old_id, QUIET_LIMIT, conns=lambda old_id=old_id: _open_conns(old_id)):         # the owner, 2026-10-19: "the old tunnel must not be cut until the new one is in place - the user must not feel a cut": it goes only when nobody uses it
-                    autopilot._say(aid, f"{snap['name']}: users still use the old tunnel on {p['server']} {QUIET_LIMIT // 60} minutes after the DNS changed (clients that hold the old address, or a config that has the address itself), so it is NOT removed. "
-                                   f"The new tunnel runs beside it as {temp}; remove the old one by hand when it is quiet (its menu → Remove tunnel).")
-                    errors.append(f"{snap['name']}: the old tunnel is still in use, kept")
-                    continue
+                if not autopilot._wait_quiet(aid, old_id, old_wait_left(began, time.time()), conns=lambda old_id=old_id: _open_conns(old_id)):         # the owner, 2026-10-19: "the old tunnel must not be cut until the new one is in place"; 2026-11-29: "half an hour at the most, then remove it even when customers are on it"
+                    if not _new_is_up(temp):
+                        autopilot._say(aid, f"{snap['name']}: users still use the old tunnel on {p['server']} {QUIET_LIMIT // 60} minutes after the DNS changed, and the new tunnel {temp} is not up, so the old one is NOT removed (its users would have nowhere to go). "
+                                       f"Remove it by hand when the new one runs (its menu → Remove tunnel).")
+                        errors.append(f"{snap['name']}: the old tunnel is still in use and the new one is not up, kept")
+                        continue
+
+                    autopilot._say(aid, f"{snap['name']}: users still use the old tunnel on {p['server']} {QUIET_LIMIT // 60} minutes after the DNS changed (clients that hold the old address, or a config that has the address itself): it is removed now, "
+                                   f"as the owner decided - an old tunnel lives on for half an hour at the most. Those users reconnect through the new tunnel {temp}; a copy of the old one is kept in the trash.")
 
                 try:
                     res = builder.delete_tunnel(old_id, trash=True)

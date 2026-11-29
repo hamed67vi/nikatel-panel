@@ -311,7 +311,7 @@ def _tunnel_move_fakes(monkeypatch, events, said, quiet):
 
     monkeypatch.setattr(autopilot, "_build_kind", build)
     monkeypatch.setattr(autopilot, "_wait", _finished(True))
-    monkeypatch.setattr(autopilot, "_wait_quiet", lambda aid, tid, limit=1800, **k: events.append(("quiet", tid, limit)) or quiet.pop(0))
+    monkeypatch.setattr(autopilot, "_wait_quiet", lambda aid, tid, limit=1800, **k: events.append(("quiet", tid, round(limit, -1))) or quiet.pop(0))          # (1.69.312: the wait is what is left of the half hour: about QUIET_LIMIT here, the sleep is faked)
     monkeypatch.setattr(builder, "delete_tunnel", delete)
     monkeypatch.setattr(failover, "_sleep", lambda secs: events.append(("sleep", secs)))
 
@@ -337,24 +337,52 @@ def test_the_old_tunnel_is_removed_only_when_nobody_uses_it_any_more(client, mon
     assert st.get("failover")["history"][-1]["ok"] is True
 
 
-def test_an_old_tunnel_that_is_still_in_use_is_kept_beside_the_new_one_and_the_owner_is_told(client, monkeypatch):
+def test_an_old_tunnel_that_is_still_in_use_is_removed_after_the_half_hour(client, monkeypatch):
+    """The owner, 2026-11-29: "keep the customer's old tunnel half an hour at the most, then remove the old, troubled one - even when customers are on it"."""
     ids = _servers_and_tunnels()
     _dns_world(monkeypatch)
     monkeypatch.setattr(get_settings(), "read_only", False)
     _ranking(monkeypatch, [_row(ids["ir2"], "ir2")])
     events, said = [], []
-    _tunnel_move_fakes(monkeypatch, events, said, [False])                                                 # clients that hold the old address keep it busy
+    _tunnel_move_fakes(monkeypatch, events, said, [False])                                                 # clients that hold the old address keep it busy to the end of the half hour
     r = client.post(f"/api/failover/move-tunnel/{ids['t2']}", json={"target_id": ids["ir2"], "tunnels": [ids["t2"]]})
     assert r.status_code == 202
-    assert ("quiet", ids["t2"], failover.QUIET_LIMIT) in events and not any(e[0] == "delete" for e in events)            # nothing is cut
-    assert FakeProv.calls == [("update", "arvan", "example.test", "r-b", ["203.0.113.9"], 120, True)]                      # the DNS did follow
-    assert any("NOT removed" in x and "t2-mv" in x for x in said)
+    assert ("quiet", ids["t2"], failover.QUIET_LIMIT) in events and ("delete", "t2", True) in events          # waited, then removed - with a copy in the trash
+    assert FakeProv.calls == [("update", "arvan", "example.test", "r-b", ["203.0.113.9"], 120, True)]          # the DNS did follow
+    assert any("removed now" in x and "t2-mv" in x for x in said) and not any("NOT removed" in x for x in said)
+
+    with session() as db:
+        assert sorted((t.name, t.iran_server_id) for t in db.scalars(select(Tunnel))) == [("t1", ids["ir1"]), ("t2", ids["ir2"]), ("t3", ids["ir1"])]       # only the new one is left, under the old name
+
+    assert st.get("failover")["history"][-1]["ok"] is True
+
+
+def test_an_old_tunnel_is_kept_when_the_new_one_is_not_up(client, monkeypatch):
+    """The half hour never removes the old tunnel when the new one is not up: its users would have nowhere to go."""
+    ids = _servers_and_tunnels()
+    _dns_world(monkeypatch)
+    monkeypatch.setattr(get_settings(), "read_only", False)
+    _ranking(monkeypatch, [_row(ids["ir2"], "ir2")])
+    events, said = [], []
+    _tunnel_move_fakes(monkeypatch, events, said, [False])
+    monkeypatch.setattr(failover, "_new_is_up", lambda name: False)
+    r = client.post(f"/api/failover/move-tunnel/{ids['t2']}", json={"target_id": ids["ir2"], "tunnels": [ids["t2"]]})
+    assert r.status_code == 202
+    assert not any(e[0] == "delete" for e in events)                                                           # nothing is cut
+    assert any("NOT removed" in x and "t2-mv" in x and "not up" in x for x in said)
 
     with session() as db:
         assert sorted((t.name, t.iran_server_id) for t in db.scalars(select(Tunnel))) == [("t1", ids["ir1"]), ("t2", ids["ir1"]), ("t2-mv", ids["ir2"]), ("t3", ids["ir1"])]       # both run
 
     h = st.get("failover")["history"][-1]
     assert h["ok"] is False and "still in use" in h["errors"][0]
+
+
+def test_the_half_hour_is_counted_from_the_change_of_the_dns():
+    f = failover.old_wait_left
+    assert f(100, 100) == failover.QUIET_LIMIT                                                                 # (nothing has passed)
+    assert f(100, 520) == failover.QUIET_LIMIT - 420                                                           # (the TTL wait is part of the half hour)
+    assert f(100, 100 + failover.QUIET_LIMIT + 5) == 0                                                         # (a second tunnel of the same move gets no fresh half hour)
 
 
 def _snap_of(tid):

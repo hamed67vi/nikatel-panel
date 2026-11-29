@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.313 - The old tunnel of a move lives on half an hour at the most, then it is removed even when users are on it
+
+> به زبان ساده: بعد از جابه‌جایی، tunnel قدیمی حداکثر نیم ساعت نگه داشته می‌شود. اگر مشتری‌ها زودتر از آن رفتند، همان موقع حذف می‌شود. اگر بعد از نیم ساعت هنوز کسی رویش بود، باز هم حذف می‌شود و آن مشتری‌ها از tunnel جدید وصل می‌شوند. فقط وقتی tunnel جدید بالا نباشد قدیمی حذف نمی‌شود.
+> In short: the old tunnel of a move is removed as soon as nobody uses it, and at the latest half an hour after the DNS changed even when users still hold it (they reconnect through the new tunnel; a copy stays in the trash); it is never removed while the new tunnel is not up.
+
+The owner decided (2026-11-29, after the automatic moves of the last days ended «Done with problems» because the old tunnel was kept while clients still held its address, so the server's RAM never fell): «keep the customer's old tunnel half an hour at the most, then remove the old, troubled one even when customers are on it». This replaces the rule of 2026-10-19 for moves («nobody is cut»): some customers whose client still holds the old address may feel a short cut and reconnect through the new tunnel.
+
+`failover`: `QUIET_LIMIT` (30 minutes) is now counted from the change of the DNS and includes the TTL wait (`old_wait_left`; a second tunnel of the same move gets no fresh half hour). When the wait for a quiet moment ends with users still on the old tunnel, the old tunnel is removed with a copy in the trash (`delete_tunnel(trash=True)`, the new tunnel takes its name) and the story says so; only when the new tunnel is not up (`_new_is_up`) the old one is kept and the story says why. A move that ends this way is a success, not «Done with problems». The text on the move page says the same. Not changed: the waits of the Doctor's other swaps (change of type beside the tunnel, capacity swap, comeback) still never cut open connections.
+
 ## 1.69.312 - The panel can ask whether IP protocols 51 (AH) and 89 (OSPF) cross the route between two servers
 
 > **In short:** the owner (2026-11-29), after a comparison with another tunnel product (PG TUNNEL), asked to add the types the panel does not have - DNS mimicry, SSH mimicry, xhttp / xhttps, IPX with AH and OSPF, dualway - and said "yes, start" to the plan whose first step is this one. Before a tunnel kind that rides on IP protocol 51 or 89 is worth building, the panel has to SEE whether such packets cross its own routes at all. Nothing is built on them yet: this is only the question.
