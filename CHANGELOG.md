@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.314 - The Doctor finds a route that holds back each connection
+
+> به زبان ساده: تست سرعت tunnelهای GRE با ۲ اتصال کار می‌کرد و اگر مسیر هر اتصال را جدا محدود می‌کرد، عدد کم می‌آمد و Doctor آن را «ok» می‌دانست. حالا اگر عدد کم باشد، دوباره با ۸ اتصال تست می‌شود. اگر خیلی بیشتر شد، panel و Doctor می‌گویند «هر اتصال حدود ۱۲ مگابیت گیر کرده، ولی اتصال‌های زیاد با هم نه». این محدودیت مسیر است و با restart یا عوض کردن نوع حل نمی‌شود.
+> In short: a low link test (two connections) is asked again with eight; when the many give much more, the tunnel's record, an event and the Doctor's look at a quiet tunnel say that the route holds back each connection (one big download is that slow, many connections together are not).
+
+Found on a live tunnel (2026-11-29, the owner asked why its bandwidth bar was so low and the Doctor did nothing): one connection gave 12 Mb/s, two 31, four 48, eight 102; the link test (two connections) read 25, was above the 20 Mb/s «very slow» line and equal to the tunnel's own usual level, so the state was «ok»; nobody used the tunnel, so the users' rule did not run. The Doctor's own pair tests showed the same ceiling for every type and from another Iran server, so a restart, another type or another Iran server of the same provider did not help; the door tests of the BackPack family use eight connections and read much higher on a comparable route, which made the link-test tunnels look worse than they are.
+
+`bandwidth.cap_wanted` / `cap_of` (pure): a link test under `CAP_SUSPECT_MBPS` = 80 is asked again with `CAP_STREAMS` = 8 connections (at most once per `CAP_EVERY` = 12 hours per tunnel); when the many give `CAP_GAIN` = 2.5 times the few and `CAP_MIN_GAIN_MBPS` = 30 more, `bw.cap` = {few, many, per, capped, text} is written (it survives the next samples), an event is raised when it appears or clears (not for a standby), and the Doctor's note on a quiet tunnel says «the tunnel itself is sound, but each connection is held at about N Mb/s … another Iran or foreign server is the cure». The sample that feeds the history is still the two-connection one (the scale does not change). Not changed: the Doctor does not MOVE or retype a tunnel because of this (a limit of the route is not cured by either; the pair tests did not find a better server), and the Tunnels list does not show the flag yet.
+
 ## 1.69.313 - The old tunnel of a move lives on half an hour at the most, then it is removed even when users are on it
 
 > به زبان ساده: بعد از جابه‌جایی، tunnel قدیمی حداکثر نیم ساعت نگه داشته می‌شود. اگر مشتری‌ها زودتر از آن رفتند، همان موقع حذف می‌شود. اگر بعد از نیم ساعت هنوز کسی رویش بود، باز هم حذف می‌شود و آن مشتری‌ها از tunnel جدید وصل می‌شوند. فقط وقتی tunnel جدید بالا نباشد قدیمی حذف نمی‌شود.

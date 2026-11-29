@@ -64,6 +64,11 @@ STALL_MBPS = 0.5             # a test that moved less than this moved NOTHING: t
 ALIVE_MBPS = 5.0             # a drop whose usual level is not known yet is over when a test moves at least this much
 SLOW_MBPS = 20.0             # a tunnel whose usual level is not known (or is under MIN_REF_MBPS) is VERY SLOW when two tests in a row give less than this (the owner, 2026-10-19: a tunnel that gave 0.6 and 0.8 Mb/s showed red and the Doctor did nothing: it never "dropped", it was slow from the first test; the other tunnels of that panel measure 137 - 1400)
 SLOW_OVER = 32.0             # a very slow tunnel is back when a test gives at least this much (1.6 x SLOW_MBPS: a gap, so that a tunnel at 20 does not flicker). 1.69.20: the line is 20 Mb/s (the owner: "if the bandwidth is under 20, the Doctor acts")
+CAP_SUSPECT_MBPS = 80.0      # (the next version) a link test under this is asked again with CAP_STREAMS connections: a route that holds back EACH connection reads low with two of them and much more with many
+CAP_STREAMS = 8              # (the door tests of the BackPack family already use 8 connections: this makes the two kinds of tunnel comparable)
+CAP_GAIN = 2.5               # many connections give at least this many times what the few gave ...
+CAP_MIN_GAIN_MBPS = 30.0     # ... and at least this much more: then the connections are held back one by one
+CAP_EVERY = 12 * 3600        # the check is repeated at most this often per tunnel
 STALL_FRESH = 2400          # a confirmed stall counts for the state of the tunnel this long after its last test (the job measures a dropped tunnel every twenty minutes)
 SINK_V = 2                   # the version of the sink on the foreign server: 2 echoes UDP too (the loss of a link that drops ICMP); a sink of an older version is put again at the next measurement
 UDP_PACKETS = 30             # the UDP packets that measure the loss (20 ms apart, about two seconds in all)
@@ -119,6 +124,27 @@ def recent_stats(hist: list | None, now: int) -> dict | None:
     n = len(s)
     med = s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
     return {"n": n, "med": round(med, 1), "lo": round(s[0], 1), "hi": round(s[-1], 1)}
+
+
+def cap_wanted(down: float | None, cap: dict | None, now: int) -> bool:
+    """Pure: should a link test that gave `down` Mb/s with STREAMS connections be asked again with CAP_STREAMS? Only a low reading is (a tunnel that gives CAP_SUSPECT_MBPS or more with two connections has no
+    cap that matters), and not again before CAP_EVERY has passed since the last check (`cap`: what the last check wrote)."""
+    if down is None or float(down) >= CAP_SUSPECT_MBPS:
+        return False
+
+    return not cap or now - int(cap.get("at") or 0) >= CAP_EVERY
+
+
+def cap_of(few: float, many: float, now: int, few_streams: int = STREAMS, many_streams: int = CAP_STREAMS) -> dict:
+    """Pure: what two readings of the same link say. `few` Mb/s with `few_streams` connections, `many` with `many_streams`. When the many give CAP_GAIN times the few (and CAP_MIN_GAIN_MBPS more) the route holds back
+    EACH connection - one big download is as slow as one connection, the many together are not - and `capped` is true with the sentence that says it (found on a live tunnel, 2026-11-29: 12 Mb/s for one connection,
+    31 for two, 48 for four, 102 for eight; the test of two connections called it «ok» at 25 and the Doctor never looked at it)."""
+    few, many = float(few), float(many)
+    per = few / max(1, few_streams)
+    capped = many >= CAP_GAIN * few and many - few >= CAP_MIN_GAIN_MBPS
+    text = (f"each connection is held at about {per:.0f} Mb/s ({few_streams} connections give {few:.0f}, {many_streams} give {many:.0f}): the route limits every single connection, so one big download is that slow "
+            "while many connections together are not") if capped else None
+    return {"at": int(now), "few": round(few, 1), "many": round(many, 1), "streams": [few_streams, many_streams], "per": round(per, 1), "capped": capped, "text": text}
 
 
 def verdict(down: float | None, ref: float | None, slow_line: float = SLOW_MBPS) -> str:
@@ -364,6 +390,10 @@ def _store(tunnel_id: int, down: float, up: float | None, how: str, ping: float 
         rec = dict(t.record or {})
         bw, change = add_sample(rec.get("bw"), now, down, up, how, ping, loss, live=live)
         bw = carry_notes(rec.get("bw"), bw, change)
+
+        if (rec.get("bw") or {}).get("cap"):
+            bw["cap"] = rec["bw"]["cap"]                      # (the last check of the per-connection cap stays until the next one)
+
         kept = bloat or (rec.get("bw") or {}).get("bloat")          # (1.69.256: the last reading of the latency under load stays until a speed test gives a new one)
 
         if kept:
@@ -523,7 +553,58 @@ def _measure(tunnel_id: int) -> tuple[dict, str]:
     if res is None:
         raise ValueError("tunnel not found")
 
+    cap = _cap_check(tunnel_id, iran, params, float(d["down_mbps"]), res[0].get("cap"))
+
+    if cap is not None:
+        res = ({**res[0], "cap": cap}, res[1])
+
     return res
+
+
+def _cap_check(tunnel_id: int, iran: Node, params: dict, few: float, old: dict | None) -> dict | None:
+    """A low link test is asked once more with CAP_STREAMS connections (`cap_wanted`): when the many give much more than the few, the route holds back each connection. What it found is written to the record
+    (`bw.cap`), the owner reads it as an event when it is new, and the Doctor's look at a quiet tunnel says it. A check that cannot be made (the sink did not answer) is not an error: None."""
+    from . import build_other
+
+    now = int(time.time())
+
+    if not cap_wanted(few, old, now):
+        return None
+
+    try:
+        with testbudget.purpose("bandwidth"), livebw.quiet(tunnel_id):
+            d = build_other.parse_probe(run_script(iran, "probe_run", {**params, "STREAMS": str(CAP_STREAMS)}, timeout=45))
+    except (RuntimeError, SSHError, ValueError) as e:
+        log.info("the many-connection check of tunnel %s did not run: %s", tunnel_id, str(e)[:120])
+        return None
+
+    if d.get("error") or d.get("down_mbps") is None:
+        return None
+
+    cap = cap_of(few, float(d["down_mbps"]), now)
+
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+
+        if t is None:
+            return cap
+
+        rec = dict(t.record or {})
+        bw = dict(rec.get("bw") or {})
+        before = bool((bw.get("cap") or {}).get("capped"))
+        bw["cap"] = cap
+        rec["bw"] = bw
+        t.record = rec
+
+        if not is_standby(t) and cap["capped"] != before:
+            label = f"{t.name} ({t.iran.name} ⇄ {t.foreign.name})"
+
+            if cap["capped"]:
+                emit(db, "warn", "tunnels", f"Tunnel {label}: {cap['text']}. A restart or another type does not cure a limit of the route; another Iran or foreign server does.", t.name)
+            else:
+                emit(db, "ok", "tunnels", f"Tunnel {label}: a single connection is not held back any more ({cap['many']:.0f} Mb/s with {cap['streams'][1]} connections, {cap['few']:.0f} with {cap['streams'][0]}).", t.name)
+
+    return cap
 
 
 def recheck(tunnel_id: int) -> None:
@@ -1349,8 +1430,15 @@ def _zero_look(tunnel_id: int, name: str, silent_for: int) -> None:
 
             note = f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}) and found: " + "; ".join(problems) + (". It is fixing it now." if fixing else ".")
         else:
-            note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}): nothing is wrong with the tunnel. If the users say it does not work, the problem is "
-                    "beyond it (their configs, the CDN in front of the Iran server, the foreign server's internet) - look at the configs that use this tunnel.")
+            cap = bw.get("cap") or {}
+
+            if cap.get("capped"):
+                note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}): the tunnel itself is sound, but {cap['text']}. "
+                        "A limit of the route like this is not cured by a restart or another type; a different Iran server or foreign server is the cure.")
+            else:
+                note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}): nothing is wrong with the tunnel. If the users say it does not work, the problem is "
+                        "beyond it (their configs, the CDN in front of the Iran server, the foreign server's internet) - look at the configs that use this tunnel.")
+
 
         now = int(time.time())
         _silent_set(tunnel_id, {"since": now - int(silent_for), "looked_at": now, "carries": carries, "ping": ping, "loss": loss, "user": user, "bad": bool(problems), "problems": problems, "fixing": fixing, "note": note})
