@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.315 - The WARP watch acts after four minutes and tries again every six
+
+> **In short:** the owner (2026-11-29), after AI-1 (the US node) had been down for about 35 minutes: the watch DID act - it reconnected the node at 13:04, 13:19 and 13:34, moved the config to another WARP account at 13:49, and again reconnected it at 15:19 and 15:34 - but it waits 7 minutes (15 minutes for a config that goes up and down) before the first reconnect and 15 minutes between two, so every incident cost 20 to 35 minutes. He asked "make the WARP watch faster: act after 4 minutes, retry every 6?" and said "yes, build it". The cause of the stuck WARP session itself is NOT solved by this.
+
+- **`DOWN_FOR` 420 -> 240 s, `COOLDOWN` 900 -> 360 s** (`services/warpwatch.py`): an AI config the monitor shows down for 4 minutes (its tunnel up, its node connected) gets its node reconnected, and the same node again six minutes later while it stays down.
+- **A config that goes up and down** is looked at over the last six minutes (`FLAP_WINDOW` 900 -> 360 s, `FLAP_MIN_ROWS` 6 -> 5; the share that must be up stays at most 34 %, and the three newest samples must not all be up): the first reconnect comes about when the config has failed for four to six minutes, not fifteen.
+- **Unchanged:** no cap per day; the move to another WARP account after three reconnects of one node in six hours (`SWITCH_AFTER`, `SWITCH_WINDOW`) and at most one move in six hours (`SWITCH_GAP`) - with the faster cadence that third reconnect now comes after about 16 minutes instead of 37; the daily "the cure does not hold" notice (`CHRONIC`).
+- **The price:** every reconnect of a node cuts its connections for a few seconds - all users of that node, not only the AI config - so a long incident now costs one such blip every six minutes instead of every fifteen.
+- **Not proved:** on a real incident (the tests use fake nodes); that a faster retry shortens the outage when the stuck session needs more than one reconnect to clear.
+- Tests: `tests/test_warpwatch.py` (the numbers of the cooldown, the flag's next try, the three-in-six-hours rule and the flapping window follow the new constants; a new case for the "it just came back" guard with two samples a minute).
+
 ## 1.69.314 - The Doctor finds a route that holds back each connection
 
 > به زبان ساده: تست سرعت tunnelهای GRE با ۲ اتصال کار می‌کرد و اگر مسیر هر اتصال را جدا محدود می‌کرد، عدد کم می‌آمد و Doctor آن را «ok» می‌دانست. حالا اگر عدد کم باشد، دوباره با ۸ اتصال تست می‌شود. اگر خیلی بیشتر شد، panel و Doctor می‌گویند «هر اتصال حدود ۱۲ مگابیت گیر کرده، ولی اتصال‌های زیاد با هم نه». این محدودیت مسیر است و با restart یا عوض کردن نوع حل نمی‌شود.

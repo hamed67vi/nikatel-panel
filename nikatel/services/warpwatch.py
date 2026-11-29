@@ -2,7 +2,7 @@
 still connects and still opens Instagram and Cloudflare pages, but Google, Telegram, YouTube and X time out - and nothing else notices: on 2026-11-05 AI-2 stayed like this for 85 minutes (03:40 - 05:06) and ONE reconnect of its node
 (4 s) cured it. So: an AI config the monitor shows down for DOWN_FOR seconds - both vantages agree, the monitor already weighed the witnesses - whose tunnel is not down and whose node is connected gets its node reconnected; every
 reconnect is an event.
-How often: as long as the config is down, with COOLDOWN seconds between two reconnects of one node. There is NO cap per day any more (the owner, 2026-11-19, after AI-2 had been down for three hours with the six tries of the day used up: "what is the
+How often: as long as the config is down, with COOLDOWN seconds between two reconnects of one node. Since 1.69.315 the first reconnect comes after DOWN_FOR = 4 minutes and the next one COOLDOWN = 6 minutes later (it was 7 and 15 minutes, 15 minutes of going up and down: the owner, 2026-11-29, after AI-1 was down for about 35 minutes with the watch acting at 15:19 and 15:34 - act after 4 minutes, retry every 6 - yes, build it). There is NO cap per day any more (the owner, 2026-11-19, after AI-2 had been down for three hours with the six tries of the day used up: "what is the
 daily cap for? remove it"). A cure that holds only for hours is repeated each time it stops holding: the config is down for minutes, not for the rest of the night.
 A cure that does not hold at all is not repeated for ever: when one node has been reconnected SWITCH_AFTER times in the last SWITCH_WINDOW seconds and the config is down again, the next step is not another reconnect but a MOVE to another WARP account
 (`_move`): the routing rule of the config's inbound in the shared core of the node is pointed at another WireGuard outbound of the same core (the one the fewest rules use), the core is saved by `pg_cores.save` (backup first, read back, put back by itself when the
@@ -34,8 +34,8 @@ from .events import emit
 
 log = get_logger("warpwatch")
 EVERY = 60
-DOWN_FOR = 420            # seconds an AI config is down (as the monitor shows it) before its node is touched
-COOLDOWN = 900            # seconds one node waits after a reconnect (or a move) before it is touched again; NO cap per day
+DOWN_FOR = 240            # seconds an AI config is down (as the monitor shows it) before its node is touched
+COOLDOWN = 360            # seconds one node waits after a reconnect (or a move) before it is touched again; NO cap per day
 SWITCH_AFTER = 3          # reconnects of one node within SWITCH_WINDOW that did not hold: the next step is a move to another WARP account
 SWITCH_WINDOW = 21600     # six hours
 SWITCH_GAP = 21600        # at most one move per config in this many seconds (a failed attempt counts too)
@@ -43,9 +43,9 @@ SWITCH_WAIT = 90          # seconds the node gets to come back after a move befo
 CHRONIC = 4               # reconnects of one node in 24 hours after which the owner is told once a day that the cure does not hold
 CHRONIC_EVERY = 86400
 BACK_FOR = 600            # seconds an AI config must stay up before its flag goes and an event says it recovered
-FLAP_WINDOW = 900         # seconds looked back at a config that keeps going up and down
+FLAP_WINDOW = 360         # seconds looked back at a config that keeps going up and down
 FLAP_UP_MAX = 0.34        # ... it counts as down when at most this share of the samples of that window is up
-FLAP_MIN_ROWS = 6         # ... judged on at least this many samples (a test every two minutes, a witness adds its own)
+FLAP_MIN_ROWS = 5         # ... judged on at least this many samples (a test every two minutes, a witness adds its own)
 _AI = re.compile(r"^AI-?\d", re.IGNORECASE)
 
 
@@ -382,6 +382,6 @@ def run() -> None:
 
             with session() as db:
                 emit(db, "warn", "configs", f"The cure of {d['name']} does not hold: its node {w.get('node_name') or '?'} was reconnected {len(mine)} times in the last 24 hours and the config keeps going down. The WARP session of that node's Xray keeps breaking - "
-                                            "the watch carries on (a reconnect every quarter of an hour while it is down, a move to another WARP account when the reconnects do not hold), but the cause wants a real fix: look at the WARP account and the node's Xray.", d["name"])
+                                            "the watch carries on (a reconnect every " f"{COOLDOWN // 60} minutes while it is down, a move to another WARP account when the reconnects do not hold), but the cause wants a real fix: look at the WARP account and the node's Xray.", d["name"])
 
     st.put("warpwatch", {"done": done, "told": told, "flags": flags, "moved": moved})

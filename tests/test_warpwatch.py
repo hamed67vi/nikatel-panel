@@ -1,4 +1,4 @@
-"""The WARP watch (services/warpwatch.py, 1.69.228; no daily cap and a move to another WARP account since 1.69.292): an AI config down for 7 minutes with its tunnel and node up gets that node reconnected - as long as it is down, a quarter of an hour apart,
+"""The WARP watch (services/warpwatch.py, 1.69.228; no daily cap and a move to another WARP account since 1.69.292): an AI config down for 4 minutes with its tunnel and node up gets that node reconnected - as long as it is down, six minutes apart,
 never a guess; when the reconnects do not hold (three in six hours) the config is moved to another WARP account in the core; the Doctor page carries a flag for every config it works on, and a config that stays up drops its flag."""
 import copy
 import time
@@ -31,12 +31,12 @@ def test_a_config_is_acted_on_only_after_it_was_down_long_enough_and_everything_
     assert todo == {} and "tunnel is down" in held[0][1] and held[0][2] == ""                               # a dead tunnel is not the node's fault
 
 
-def test_a_node_waits_a_quarter_of_an_hour_after_a_reconnect_and_there_is_no_cap_per_day():
-    todo, held, _ = warpwatch.decide([down()], PLACED, {"1:11": [NOW - 600]}, NOW)
-    assert todo == {} and "10 minutes ago" in held[0][1] and held[0][2] == "working"
+def test_a_node_waits_six_minutes_after_a_reconnect_and_there_is_no_cap_per_day():
+    todo, held, _ = warpwatch.decide([down()], PLACED, {"1:11": [NOW - 200]}, NOW)
+    assert todo == {} and "3 minutes ago" in held[0][1] and held[0][2] == "working"
     again = {"1:11": ["AI-2"]}
-    assert warpwatch.decide([down()], PLACED, {"1:11": [NOW - 901]}, NOW)[0] == again                       # fifteen minutes after the last one, whatever came before
-    eight = {"1:11": [NOW - 80000, NOW - 70000, NOW - 60000, NOW - 50000, NOW - 40000, NOW - 30000, NOW - 25000, NOW - 901]}
+    assert warpwatch.decide([down()], PLACED, {"1:11": [NOW - warpwatch.COOLDOWN - 1]}, NOW)[0] == again          # six minutes after the last one, whatever came before
+    eight = {"1:11": [NOW - 80000, NOW - 70000, NOW - 60000, NOW - 50000, NOW - 40000, NOW - 30000, NOW - 25000, NOW - warpwatch.COOLDOWN - 1]}
     assert warpwatch.decide([down()], PLACED, eight, NOW) == (again, [], {})                                # eight tries in a day are no reason to stop (the old cap would have said "needs a hand"): only the last six hours count for a move
     assert warpwatch.decide([down()], PLACED, {"1:11": [*eight["1:11"][:-1], NOW - 22000]}, NOW) == (again, [], {})
 
@@ -44,7 +44,7 @@ def test_a_node_waits_a_quarter_of_an_hour_after_a_reconnect_and_there_is_no_cap
 def test_three_reconnects_that_did_not_hold_in_six_hours_make_the_next_step_a_move_to_another_account():
     three = {"1:11": [NOW - 20000, NOW - 12000, NOW - 4000]}
     assert warpwatch.decide([down()], PLACED, three, NOW) == ({}, [], {"AI-2": "1:11"})
-    assert warpwatch.decide([down()], PLACED, {"1:11": [NOW - 20000, NOW - 12000, NOW - 500]}, NOW)[2] == {}          # the last one is fresh: wait and see whether it holds
+    assert warpwatch.decide([down()], PLACED, {"1:11": [NOW - 20000, NOW - 12000, NOW - 200]}, NOW)[2] == {}          # the last one is fresh: wait and see whether it holds
     assert warpwatch.decide([down()], PLACED, {"1:11": [NOW - 40000, NOW - 12000, NOW - 4000]}, NOW)[0] == {"1:11": ["AI-2"]}   # only two in the last six hours: reconnect again
     assert warpwatch.decide([down()], PLACED, three, NOW, {"AI-2": {"at": NOW - 3600}})[0] == {"1:11": ["AI-2"]}      # moved an hour ago: no second move, the reconnects go on
     assert warpwatch.decide([down()], PLACED, three, NOW, {"AI-2": {"at": NOW - warpwatch.SWITCH_GAP - 1}})[2] == {"AI-2": "1:11"}      # a move six hours ago: another one is allowed
@@ -52,7 +52,7 @@ def test_three_reconnects_that_did_not_hold_in_six_hours_make_the_next_step_a_mo
 
 def test_the_flag_says_the_tries_used_and_when_the_next_one_is_allowed():
     f = warpwatch.flag_of("working", "", PLACED["AI-2"], [NOW - 5000, NOW - 100], NOW - 7000)
-    assert f == {"state": "working", "node": "DE2", "since": NOW - 7000, "tries": 2, "max": 0, "last": NOW - 100, "next": NOW - 100 + 900, "why": ""}
+    assert f == {"state": "working", "node": "DE2", "since": NOW - 7000, "tries": 2, "max": 0, "last": NOW - 100, "next": NOW - 100 + warpwatch.COOLDOWN, "why": ""}
     assert warpwatch.flag_of("held", "y", None, [], NOW) == {"state": "held", "node": "", "since": NOW, "tries": 0, "max": 0, "last": 0, "next": 0, "why": "y"}
 
 
@@ -125,7 +125,7 @@ def test_an_ai_config_down_for_ten_minutes_gets_its_node_reconnected_once(client
     assert watch == [(1, 11)]                                                                 # the cooldown holds: one blip, not one a minute
     assert len(st.get("warpwatch")["done"]["1:11"]) == 1
     f = st.get("warpwatch")["flags"]["AI-2"]                                                  # the Doctor page shows what the watch does about it
-    assert f["state"] == "working" and f["node"] == "DE2" and f["tries"] == 1 and f["max"] == 0 and 880 < f["next"] - int(time.time()) <= 900
+    assert f["state"] == "working" and f["node"] == "DE2" and f["tries"] == 1 and f["max"] == 0 and warpwatch.COOLDOWN - 20 < f["next"] - int(time.time()) <= warpwatch.COOLDOWN
 
 
 def test_nothing_happens_for_a_short_outage_a_read_only_panel_or_a_switch_that_is_off(client, watch, monkeypatch):
@@ -234,15 +234,16 @@ def samples(ups, step=60):
     return [(NOW - (len(ups) - 1 - i) * step, u) for i, u in enumerate(ups)]
 
 
-def test_a_config_that_goes_up_and_down_counts_as_down_when_most_of_a_quarter_of_an_hour_is_down():
+def test_a_config_that_goes_up_and_down_counts_as_down_when_most_of_the_last_six_minutes_is_down():
     # (1.69.229: on 2026-11-05 AI-2 passed 6-8 % of its tests from 17:00, an odd good one reset the seven minutes every time, and nothing happened until 17:53)
     assert warpwatch.flapping(samples([False] * 5 + [True] + [False] * 4 + [True] + [False] * 4), NOW)                  # 2 of 15 up
     assert not warpwatch.flapping(samples([True, True, True, True, False] * 3), NOW)                                    # 12 of 15 up: a mild dip, not an outage
-    assert warpwatch.flapping(samples([False] * 6), NOW) and not warpwatch.flapping(samples([False] * 5), NOW)       # at least six samples
+    assert warpwatch.flapping(samples([False] * 5), NOW) and not warpwatch.flapping(samples([False] * 4), NOW)       # at least five samples
     assert warpwatch.flapping(samples([False, False, True] * 5), NOW)                                                   # 5 of 15 = 33 %: the edge
     assert not warpwatch.flapping(samples([False, False, True, False, True] * 3), NOW)                                  # 6 of 15 = 40 %
-    assert not warpwatch.flapping(samples([False] * 12 + [True] * 3), NOW)                                              # the three newest are up: it just came back
-    assert warpwatch.flapping(samples([False] * 12 + [True, True, False]), NOW)
+    assert not warpwatch.flapping(samples([False] * 12 + [True] * 3), NOW)                                              # the six newest hold half of them up
+    assert not warpwatch.flapping(samples([False] * 9 + [True] * 3, step=30), NOW)                                      # 3 of 12 up (25 %) but the three newest are up: it just came back
+    assert warpwatch.flapping(samples([False] * 12 + [True, True, False]), NOW) and warpwatch.flapping(samples([False] * 9 + [True, True, False], step=30), NOW)
     assert not warpwatch.flapping(samples([False] * 10, step=300), NOW)                                                 # older than the window does not count
     assert not warpwatch.flapping([], NOW)
 
