@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.317 - Xray xhttps: the panel may write its files (the first real build stopped there)
+
+> **In short:** the owner (2026-11-30) pressed Update and said to try Xray xhttps on a pair with no customers. The pair test went through the panel's own build for the first time and stopped at the first file it wrote: `bad value for PATH: '/etc/nikatel-xtun/<name>.kharej.json'`. The reviewed action `put_file` only writes under a list of directories, and 1.69.316 did not add the directory of the new type to it. The build rolled back what it had made. This version adds the directory.
+
+- **The fix** (`ssh.py`, `_PATH`): `/etc/nikatel-xtun/` joins the directories `put_file` may write to (the two configs of the tunnel; the units go to `/etc/systemd/system/` as before).
+- **Why the tests did not see it:** the build test of 1.69.316 replaced `_put` and `run_action` with fakes, so the road from the build to the reviewed scripts (their parameter rules) was never walked - the same kind of gap as the IPsec key file that the first live run of the link probe found (2026-10-17). The scripts themselves had been rendered and run by hand, which does not go through `put_file` either.
+- **Not proved:** the rest of the build through the panel (units start, the test door, the speed test), the health check, removal through the panel - the first real run ended before them. The next pair test shows it.
+- Tests: `tests/test_xtun.py::test_every_file_and_script_of_an_xray_build_passes_its_reviewed_validator` - a whole Xray build with ONLY the connection (`ssh._exec`) faked, so every file, action and script goes through its real validator.
+
 ## 1.69.316 - A new tunnel type: Xray xhttps (the Iran server dials, one long HTTPS POST per connection)
 
 > **In short:** the owner (2026-11-29), after a comparison with another tunnel product (PG TUNNEL) listed the types the panel lacks and asked to add them, then - when asked what xhttps is for - said "xhttps - build it, for now". It is for a route (or a CDN) that does not pass WebSocket; the panel's other types still win on speed (about 60 % of a direct line on the one route measured), so this is one more way through, not a faster one.

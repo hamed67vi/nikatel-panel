@@ -218,3 +218,57 @@ def test_the_api_offers_the_kind_and_the_pair_test_groups_it(client):
     r = client.post("/api/tunnels", json={"iran_id": 1, "foreign_id": 2, "ports": "8072", "kind": "xray", "transport": "xhttps"})
     assert r.status_code == 400 and "read-only" in r.json()["error"]                                                                                 # (accepted by the form, refused by the read-only panel)
     assert client.post("/api/tunnels", json={"iran_id": 1, "foreign_id": 2, "ports": "8072", "kind": "xhttp"}).status_code == 422
+
+
+# ------------------------------------------------------------------ the road to the server (1.69.317)
+def test_every_file_and_script_of_an_xray_build_passes_its_reviewed_validator(monkeypatch):
+    """Found by the first pair test through the panel (2026-11-30): `put_file` refused /etc/nikatel-xtun/ ("bad value for PATH") - the path list of the action did not know the new directory, and the build test above mocks `_put`
+    and `run_action`, so the road to the server was never walked. Here ONLY the last step (`ssh._exec`, the one that opens a connection) is a fake: every file, action and script of the build goes through its real validator."""
+    import re
+
+    monkeypatch.setattr(get_settings(), "read_only", False)
+
+    with session() as db:
+        ir, fr = Server(name="ir1", host="203.0.113.7", role="iran"), Server(name="fr1", host="198.51.100.7", role="foreign")
+        db.add_all([ir, fr])
+        db.flush()
+        db.expunge(ir)
+        db.expunge(fr)
+
+    sent, story = [], []
+
+    def fake_exec(node, script, timeout):
+        sent.append((node.host, script))
+
+        if "__NK_SINK__" in script:
+            return "SINK_OK\n"
+
+        if "tls hash --cert" in script:
+            return f"PIN={PIN}\n"
+
+        if "__NK_PY__" in script:
+            return 'NKPROBE {"latency_ms": 12.5, "jitter_ms": 1.0, "loss_pct": 0}\n'
+
+        m = re.search(r'echo "UNIT (\S+) \$\(', script)
+        return f"UNIT {m.group(1)} active\n" if m else ""
+
+    facts = {"units": [], "tcp": set(), "udp": set(), "ufw": True, "root": True, "python": True, "arch": "x86_64", "ips": []}
+    monkeypatch.setattr(ssh, "_exec", fake_exec)
+    monkeypatch.setattr(bo.time, "sleep", lambda s: None)
+    monkeypatch.setattr(bo, "_preflight", lambda b, i, f: (dict(facts), dict(facts)))
+    monkeypatch.setattr(bo.engines, "ensure_on_node", lambda n, e: False)
+    monkeypatch.setattr(bo, "check_tunnel", lambda tid: None)
+    monkeypatch.setattr(bo, "_say", lambda aid, line, done=None, ok=None: story.append(line))
+    b = bo.Build(aid=1, kind="xray", iran=ir, foreign=fr, ports=parse_ports("443=2096"), transport="xhttps", name="", opts={})
+    bo._build(b)
+    text = "\n".join(s for _, s in sent)
+    name = re.search(r"/etc/nikatel-xtun/([a-z0-9-]+)\.iran\.json", text).group(1)
+
+    for path in (f"/etc/nikatel-xtun/{name}.iran.json", f"/etc/nikatel-xtun/{name}.kharej.json", f"/etc/systemd/system/xtun-{name}.service", f"/etc/systemd/system/xtun-{name}-kharej.service"):
+        assert f'echo "WROTE {path}"' in text, path
+
+    assert f"UNIT xtun-{name}.service" in text and f"UNIT xtun-{name}-kharej.service" in text                                                         # (both units were started through the reviewed action)
+    assert {host for host, _ in sent} == {"203.0.113.7", "198.51.100.7"} and "foreign side running, certificate pinned on the Iran side" in story
+
+    with session() as db:
+        assert db.scalar(select(Tunnel)).type == "xtun"
