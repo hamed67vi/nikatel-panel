@@ -73,6 +73,9 @@ def kind_of(typ: str, transport: str, record: dict) -> str:
     if typ == "paqet":
         return "paqet"
 
+    if typ == "xtun":
+        return "xr:" + (transport or "xhttps")
+
     if typ == "chisel":
         return {"fws": "chisel:fwd", "fwss": "chisel:fwdtls"}.get(transport) or ("chisel:tls" if transport in ("wss", "chisel-tls") else "chisel")
 

@@ -10,6 +10,7 @@ Unit names follow the conventions of the servers (see docs/tunnels.md):
     backpack : backpack-<name>  /  backpack-<name>-kharej
     paqet    : paqet-<name> on both
     chisel   : chisel-<name>  /  chisel-<name>-kharej
+    xtun     : xtun-<name>  /  xtun-<name>-kharej   (Xray xhttps)
 """
 from __future__ import annotations
 
@@ -196,6 +197,9 @@ def _plan_for(t: Tunnel) -> Plan:
 
     if typ == "chisel":
         return Plan([f"chisel-{name}.service"], [f"chisel-{name}-kharej.service"], ports=ports, ping_iface=p_iface, ping=p_addr)
+
+    if typ == "xtun":
+        return Plan([f"xtun-{name}.service"], [f"xtun-{name}-kharej.service"], ports=ports, ping_iface=p_iface, ping=p_addr)
 
     return Plan([f"backpack-{name}.service"], [f"backpack-{name}-kharej.service"], ports=ports, ping_iface=p_iface, ping=p_addr)
 
@@ -457,7 +461,7 @@ def no_service(prev: dict, targets: list[int], answer: dict[int, bool], now: int
 
 
 TCP_REVERSE = frozenset({"bp:tcpmux", "bp:tcp", "bp:stealth", "bp:wss", "bp:wssmux", "bp:ws", "bp:wsmux", "chisel", "chisel:tls"})      # the control port is a TCP port on the IRAN server and the FOREIGN server dials it
-TCP_FORWARD = frozenset({"chisel:fwd", "chisel:fwdtls"})                                                                              # the control port is a TCP port on the FOREIGN server and the IRAN server dials it
+TCP_FORWARD = frozenset({"chisel:fwd", "chisel:fwdtls", "xr:xhttps"})                                                                              # the control port is a TCP port on the FOREIGN server and the IRAN server dials it
 
 
 def tcp_target(kind: str, port: int, iran_host: str, foreign_host: str) -> tuple[str, str, int] | None:

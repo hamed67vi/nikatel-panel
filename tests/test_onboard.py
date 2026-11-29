@@ -158,8 +158,8 @@ def test_install_on_reports_what_happened_to_each_core(sid, monkeypatch):
     monkeypatch.setattr(engines, "ensure_on_node", fake)
     steps = []
     res = engines.install_on(sid, step=lambda t, i, n: steps.append((t, i, n)))
-    assert res == {"backhaul": "installed", "backpack": "installed", "paqet": "failed: no GitHub from here", "chisel": "present", "xray": "installed"}
-    assert done == list(engines.ENGINES) and steps[0] == ("Backhaul", 1, 5) and steps[-1] == ("Xray", 5, 5)
+    assert res == {"backhaul": "installed", "backpack": "installed", "paqet": "failed: no GitHub from here", "chisel": "present", "xray": "installed", "xtun": "installed"}
+    assert done == list(engines.ENGINES) and steps[0] == ("Backhaul", 1, 6) and steps[-1] == ("Xray tunnel", 6, 6)
     assert all(flags)                                                                                  # only what is NOT there is put: a core that is there is left as it is
     assert engines.install_on(sid, ["paqet", "nope"]) == {"paqet": "failed: no GitHub from here"}      # an unknown name is left out
     monkeypatch.setattr(get_settings(), "read_only", True)

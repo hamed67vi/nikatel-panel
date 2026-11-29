@@ -262,3 +262,13 @@ such packets cross its own routes. `POST /api/doctor/knowledge/protos` (`service
 each sends the other ten different packets (three bursts), and a protocol passes when both ends heard at least six. It takes 16 seconds, builds no tunnel or link, adds a tagged firewall rule for exactly that peer and
 protocol for the run and takes it away again. Only 51 and 89 are accepted: a raw socket on GRE, IPIP or ESP would copy every packet of a live tunnel. "Does not pass" says the route or a firewall of a server drops it (the
 probe cannot tell which). The answers are kept in the setting `protoprobe` and shown by `GET /api/doctor/knowledge/protos`; the Doctor does not use them.
+
+## Xray xhttps (1.69.316)
+
+A tunnel type the panel took from the comparison with another product (the owner, 2026-11-29): **Xray · xhttps**. The **Iran server dials** the foreign server: VLESS with the `xhttp` transport inside TLS - every connection is one
+long HTTPS POST, no WebSocket - built from Xray-core (the same release as the panel's gateway, installed as its own copy, `/usr/local/bin/nikatel-xray`, units `xtun-<name>` on the Iran side and `xtun-<name>-kharej` on the foreign one,
+configs in `/etc/nikatel-xtun/`). Xray 26 refuses VLESS without TLS, so the tunnel is always `xhttps`: the foreign server makes a self-signed certificate and the Iran config **pins its hash**. The Iran config holds one `dokodemo-door`
+for every forwarded port (and the test door on the loopback); the foreign config holds one user (an id and a path that are the secret of the tunnel) and a `freedom` outbound that may reach **the loopback of the foreign server only**
+(allow 127.0.0.1, block the rest). The TLS hello names `www.example.com` unless Create tunnel gives another name (option `sni`, it must look like a domain): on the route measured, a hello with no name or a one-word name was reset by the filter, and a name with a dot passed. Create tunnel -> Xray, or the pair test kind `xr:xhttps` (Compare). The Doctor knows it (the owner's rule: every new type is taught to it): in the standard order it comes after the xDi kinds and before the link kinds (`knowledge.PRIOR`), among the forward kinds (the Iran server dials: `FORWARD_KINDS`) it comes after the faster ones and before the xDi carrier (`CUT_FORWARD`), and the night survey tests it in its second tier. Ports can be changed (the Iran config is rewritten, the
+unit restarts, every port must listen, else the old file is put back). Measured once on a route of 75 ms (2026-11-29): about 60 % of a direct download (14.6 - 15.9 against 23 - 27 MB/s), upload 2.6 - 7.7 against 10 - 11, 60 new
+connections 15 at a time all fine (median 0.10 s). Not in this version: UDP, a CDN in front.

@@ -650,7 +650,7 @@ function ttypeScenario(value) {
 
   if (/wgchisel|l2tpv3|xdi|spoof/.test(tr)) return "sc-red";                          // survives when almost everything is cut
 
-  if (eng === "backpack_direct" || eng === "paqet" || (eng === "chisel" && tr.startsWith("fws"))) return "sc-blue";      // the Iran server dials out (forward)
+  if (eng === "backpack_direct" || eng === "paqet" || (eng === "chisel" && tr.startsWith("fws")) || eng === "xtun") return "sc-blue";      // the Iran server dials out (forward)
 
   if (eng === "backpack" || eng === "chisel" || (eng === "backhaul" && tr.includes(":"))) return "sc-amber";            // the foreign server dials in (reverse), or Backhaul over another link
 
@@ -1605,8 +1605,8 @@ window.deleteServer = async (id, name) => {
 };
 
 /* ---- tunnels */
-const TUN_TYPES = ["backhaul", "gre", "backpack", "chisel", "paqet", "other"];
-const TUN_LABEL = {backhaul: "Backhaul over GRE", gre: "Plain GRE", backpack: "Backpack", chisel: "Chisel", paqet: "Paqet", other: "Other"};
+const TUN_TYPES = ["backhaul", "gre", "backpack", "chisel", "paqet", "xtun", "other"];
+const TUN_LABEL = {backhaul: "Backhaul over GRE", gre: "Plain GRE", backpack: "Backpack", chisel: "Chisel", paqet: "Paqet", xtun: "Xray", other: "Other"};
 const tunType = t => TUN_TYPES.includes((t.type || "").toLowerCase()) ? (t.type || "").toLowerCase() : "other";
 PAGES.tunnels = async () => {
   renderSub();
@@ -1888,7 +1888,7 @@ function tunPeakHtml(u, cap) {      // the card of the Monitor tab: four tiles, 
   state.chartCache = state.chartCache || {}; state.chartCache["t" + id + ":" + state.mrange] = box.innerHTML;
 }/* Create tunnel: five engines, each with its transports and options; the form keeps its values when the engine changes */
 const bk = {kinds: null, kind: localStorage.getItem("nk.bk.kind") || "backhaul", transport: "", v: {}, guide: true};
-const BK_ICON = {auto: "★", backhaul: "⇄", backpack: "🎒", backpack_direct: "🧭", paqet: "📦", chisel: "⛏"};
+const BK_ICON = {auto: "★", backhaul: "⇄", backpack: "🎒", backpack_direct: "🧭", paqet: "📦", chisel: "⛏", xray: "✳"};
 const BK_AUTO = {key: "auto", title: "Automatic", transports: [{key: "trident", label: "Trident"}]};      // (the owner, 2026-10-24: "remove the Best of the day option" - the menu keeps Trident only; the server still builds kind "auto" for a stored choice or an API call; 2026-10-19: "a tunnel mode that puts the best tunnel of the day on it": the panel picks the type - knowledge.best_kind - when Build is pressed; 2026-10-23: "give our three-layer tunnel a cool technical name and put it there" - Trident: Best of the day, then its two other strands beside it, services/trident.py)
 /* what to pick, and why - the defaults below every engine are already the many-users settings (mux, 8 mux channels, 16-24 pool, keepalive 75 s, heartbeat 20 s, BBR + fq on both kernels) */
 window.bkPick = (k, t) => { bk.kind = k; bk.transport = t; localStorage.setItem("nk.bk.kind", k); };
@@ -1905,6 +1905,7 @@ const BK_GUIDE = [
   ["Provider stalls ordinary TCP", "Paqet · KCP over raw sockets", "paqet", "kcp", "one KCP session in raw packets, aes-128-gcm; good on lossy routes, needs raw sockets on both sides."],
   ["Small group, simplest setup", "Chisel · TLS WebSocket", "chisel", "wss", "one HTTPS port on the Iran server, key pinned; fine for tens of users, CDN-able."],
   ["Customers' downloads are slow", "Chisel · Forward WebSocket", "chisel", "fws", "the Iran server dials the foreign one. On the route we measured, the data that flows away from the side that opened the connection is slowed: all customers of a reverse tunnel together got 20 - 130 Mb/s down, a forward one 400 - 730. Test your pair first."],
+  ["WebSocket is blocked or refused (a CDN, a filter)", "Xray · xhttps", "xray", "xhttps", "the Iran server dials the foreign one; every connection is one long HTTPS POST, no WebSocket, TLS with a pinned certificate. About 60 % of a direct line on the route we measured; new, test it first."],
   ["Everything else is blocked", "BackPack · xDi (ICMP)", "backpack", "xdi", "KCP inside ping packets; slow, last resort."],
 ];
 const SPOOF_PROFILES = [["udp", "plain datagrams · the default"], ["icmp", "for paths that filter UDP"], ["tcp", "looks like a TCP flow"], ["icmpv6", "ICMPv6 echo in an IPv4 packet"], ["proto58", "bare protocol 58"], ["ipip", "IP-in-IP (protocol 4)"], ["gre", "GRE (protocol 47)"]];      // (the packet profiles of BackPack's IP spoofing carrier: docs/ip-spoofing.md of the project)
@@ -1914,7 +1915,7 @@ const BK_FOR = {"auto:best": "the type that connects best between these two serv
   "backpack:tcpmux": "many users, GRE blocked", "backpack:tcp": "few users, GRE blocked", "backpack:stealth": "very heavy filtering", "backpack:pck": "Iran stalls plain TCP (root)", "backpack:kcp": "lossy route, games", "backpack:udp": "UDP-only services", "backpack:quic": "UDP open, wants QUIC", "backpack:ws": "behind your own TLS", "backpack:wsmux": "WebSocket + many users", "backpack:wss": "must look like HTTPS", "backpack:wssmux": "heavy filtering + many users", "backpack:xdi": "Iran blocks almost everything",
   "backpack_direct:udp": "low latency, voice, games", "backpack_direct:quic": "low latency, UDP open", "backpack_direct:pck": "Iran throttles TCP (root)", "backpack_direct:sni": "fake TLS hello: only a domain passes (root)", "backpack_direct:spoof": "forged source address (root)", "backpack_direct:xdi": "UDP and TCP both blocked",
   "paqet:kcp": "ordinary TCP stalls, raw sockets", "chisel:ws": "small group, simplest", "chisel:wss": "small group, looks like HTTPS",
-  "chisel:fws": "Iran dials: fast downloads", "chisel:fwss": "Iran dials: fast downloads, TLS"};
+  "chisel:fws": "Iran dials: fast downloads", "chisel:fwss": "Iran dials: fast downloads, TLS", "xray:xhttps": "WebSocket blocked, Iran dials, TLS"};
 async function buildFormHtml() {
   const [servers, kd, av, dacc] = await Promise.all([api("/api/servers"), bk.kinds ? Promise.resolve({kinds: bk.kinds}) : api("/api/tunnels/kinds"), api("/api/settings/arvan").catch(() => ({})), api("/api/dns/accounts").catch(() => ({accounts: []}))]);
   bk.kinds = kd.kinds.some(k => k.key === "auto") ? kd.kinds : [BK_AUTO, ...kd.kinds]; bk.arvan = ARVAN_UI && (!!av.has_api_key || (dacc.accounts || []).length > 0); bk.arvanMode = av.mode || "off";      // the DNS names can be in any DNS account (ArvanCloud or Cloudflare)
@@ -2066,7 +2067,7 @@ window.openBuilding = async t => {
 window.startTest = async e => {
   const form = e.target.closest("form"), f = new FormData(form);
   const trn = bk.transport || f.get("transport") || "tcpmux";
-  const kind = bk.kind === "backhaul" ? trn : bk.kind === "backpack" ? "bp:" + trn : bk.kind === "backpack_direct" ? "bpd:" + trn : bk.kind === "paqet" ? "paqet" : ({wss: "chisel:tls", fws: "chisel:fwd", fwss: "chisel:fwdtls"}[trn] || "chisel");
+  const kind = bk.kind === "backhaul" ? trn : bk.kind === "backpack" ? "bp:" + trn : bk.kind === "backpack_direct" ? "bpd:" + trn : bk.kind === "paqet" ? "paqet" : bk.kind === "xray" ? "xr:" + trn : ({wss: "chisel:tls", fws: "chisel:fwd", fwss: "chisel:fwdtls"}[trn] || "chisel");
   const box = $("#build-story"); box.classList.remove("hidden");
   if (bk.kind === "auto") { box.innerHTML = `<div class="fx-line plan"><b>›</b>${bk.transport === "trident" ? "Trident" : "Best of the day"} is chosen when you press Build; to test one type between these two servers, pick that type.</div>`; return; }
   let iranId = +f.get("iran_id") || 0;
@@ -2263,7 +2264,7 @@ function storyHtml(s) {
 /* ---- Tunnel Doctor: what needs attention, the network advisor ("which tunnel is best today"), the history ---- */
 const ARVAN_UI = true;    // the DNS accounts (ArvanCloud, Cloudflare) live under Tunnels → CDN; the Doctor (Tunnels → Tunnel Doctor) decides when a server is replaced
 
-const AP_LABEL = {tcpmux: "Backhaul · TCP Mux (GRE)", "bp:tcpmux": "BackPack · TCP Mux", "bp:wssmux": "BackPack · WebSocket TLS Mux", "chisel:tls": "Chisel · TLS WebSocket", "bpd:udp": "BackPack Direct · UDP", tcp: "Backhaul · TCP", wsmux: "Backhaul · WS Mux", wssmux: "Backhaul · WSS Mux", paqet: "Paqet · KCP", chisel: "Chisel · WebSocket", "chisel:fwd": "Chisel · forward WebSocket", "chisel:fwdtls": "Chisel · forward TLS WebSocket", "bp:stealth": "BackPack · Stealth", "bp:tcp": "BackPack · TCP", "bp:wss": "BackPack · WebSocket TLS", "bp:ws": "BackPack · WebSocket", "bp:wsmux": "BackPack · WebSocket Mux", "bp:kcp": "BackPack · UDP + KCP", "bp:quic": "BackPack · UDP + QUIC", "bp:pck": "BackPack · TCP + PCK", "bp:xdi": "BackPack · xDi (ICMP)", "bpd:quic": "BackPack Direct · QUIC", "bpd:pck": "BackPack Direct · PCK", "bpd:xdi": "BackPack Direct · xDi (ICMP)"};
+const AP_LABEL = {tcpmux: "Backhaul · TCP Mux (GRE)", "bp:tcpmux": "BackPack · TCP Mux", "bp:wssmux": "BackPack · WebSocket TLS Mux", "chisel:tls": "Chisel · TLS WebSocket", "xr:xhttps": "Xray · xhttps", "bpd:udp": "BackPack Direct · UDP", tcp: "Backhaul · TCP", wsmux: "Backhaul · WS Mux", wssmux: "Backhaul · WSS Mux", paqet: "Paqet · KCP", chisel: "Chisel · WebSocket", "chisel:fwd": "Chisel · forward WebSocket", "chisel:fwdtls": "Chisel · forward TLS WebSocket", "bp:stealth": "BackPack · Stealth", "bp:tcp": "BackPack · TCP", "bp:wss": "BackPack · WebSocket TLS", "bp:ws": "BackPack · WebSocket", "bp:wsmux": "BackPack · WebSocket Mux", "bp:kcp": "BackPack · UDP + KCP", "bp:quic": "BackPack · UDP + QUIC", "bp:pck": "BackPack · TCP + PCK", "bp:xdi": "BackPack · xDi (ICMP)", "bpd:quic": "BackPack Direct · QUIC", "bpd:pck": "BackPack Direct · PCK", "bpd:xdi": "BackPack Direct · xDi (ICMP)"};
 const apName = k => AP_LABEL[k] || k;
 /* the history lists only PROBLEMS and how they ended: a look that found nothing, a dry run and a tunnel that needed nothing are not shown */
 const histRows = list => list.filter(a => !a.dry_run && (["fix", "autopilot", "balance", "underuse", "move"].includes(a.action) || (a.action === "speed" && /Where the problem is/.test((a.story || []).join(" ")))) && !/nothing to do|nothing to repair|is healthy|only watching|looks fine|nothing to look/i.test((a.story || []).slice(-2).join(" ")));      // (a look at a dropped bandwidth is history too: it says where the problem is)

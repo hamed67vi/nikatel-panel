@@ -32,7 +32,7 @@ KEEP = 5                  # the measured ratios of one type kept per pair
 MODEL = {"tcpmux": 1.06, "tcp": 1.06, "wsmux": 1.08, "wssmux": 1.10,
          "bp:tcpmux": 1.04, "bp:tcp": 1.04, "bp:ws": 1.06, "bp:wsmux": 1.06, "bp:wss": 1.08, "bp:wssmux": 1.08, "bp:stealth": 1.08,
          "bp:pck": 1.06, "bpd:pck": 1.06, "bpd:udp": 1.07, "bp:quic": 1.12, "bpd:quic": 1.12, "bp:kcp": 1.60, "bp:xdi": 1.90, "bpd:xdi": 1.90,
-         "paqet": 1.40, "chisel": 1.12, "chisel:tls": 1.13, "chisel:fwd": 1.10, "chisel:fwdtls": 1.12}
+         "paqet": 1.40, "chisel": 1.12, "chisel:tls": 1.13, "chisel:fwd": 1.10, "chisel:fwdtls": 1.12, "xr:xhttps": 1.25}
 LINK = {"gre": 1.05, "ipip": 1.03, "ipipfou": 1.05, "ipipgue": 1.05, "fou": 1.05, "gue": 1.05, "ipsec": 1.07, "ipsecnat": 1.09, "wg": 1.07, "l2tpv3": 1.05, "gretap": 1.07, "vxlan": 1.07, "geneve": 1.07}
 TRANSPORT = {"tcpmux": 0.01, "tcp": 0.01, "wsmux": 0.03, "wssmux": 0.05}          # what the Backhaul transport adds over a link
 CARRIED = {"wgchisel": 1.21, "wgchiselfwd": 1.19}          # WireGuard carried inside Chisel's TLS: both layers

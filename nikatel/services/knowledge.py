@@ -45,7 +45,7 @@ GRE_KINDS = ("tcpmux", "tcp", "wsmux", "wssmux")          # the Backhaul kinds: 
 # What the real tests said (docs/tunnels.md, 2026-10-16): the side that DIALS decides what a customer downloads, so the kinds where the Iran server dials come first; the kinds where the foreign
 # server dials (reverse - they are the way when the Iran server cannot dial out) follow; the odd ones are last. It is the order for a pair nobody tested yet, and the tie-break.
 PRIOR = ["tcpmux", "bpd:pck", "chisel:fwd", "paqet", "bpd:udp", "chisel:fwdtls", "bp:wssmux", "bp:tcpmux", "chisel:tls", "bp:stealth", "bp:wss", "bp:tcp",
-         "wssmux", "tcp", "wsmux", "bp:pck", "chisel", "bp:ws", "bp:wsmux", "bp:kcp", "bpd:quic", "bp:quic", "bpd:xdi", "bp:xdi",
+         "wssmux", "tcp", "wsmux", "bp:pck", "chisel", "bp:ws", "bp:wsmux", "bp:kcp", "bpd:quic", "bp:quic", "bpd:xdi", "bp:xdi", "xr:xhttps",
          "ipip:tcpmux", "ipipfou:tcpmux", "ipsec:tcpmux", "ipipgue:tcpmux", "ipsecnat:tcpmux", "wg:tcpmux", "wg:tcp", "fou:tcpmux", "gue:tcpmux",
          "l2tpv3:tcpmux", "gretap:tcpmux", "vxlan:tcpmux", "geneve:tcpmux"]      # (1.66.0 / 1.69.0: Backhaul over the other eight link models - last in the standard order, and in the order they measured on the test route, 2026-10-17: IPIP 1307 / 1290 Mb/s, IPIP in FOU 1228 / 736, IPsec ESP 1055 / 778, the rest 2 - 43 Mb/s towards the foreign server; 1.69.x: the L2 carriers of C-Tunnel - L2TPv3 (protocol 115) passes a route that drops TCP / UDP / ICMP while letting GRE, ESP and L2TPv3 through; GRE-TAP needs protocol 47 like GRE; VXLAN / Geneve need a UDP port; what the survey finds to connect on a pair is tried first by `candidates`)
 LINK_KINDS = ("ipip:tcpmux", "ipipfou:tcpmux", "ipsec:tcpmux", "ipipgue:tcpmux", "ipsecnat:tcpmux", "wg:tcpmux", "fou:tcpmux", "gue:tcpmux", "wg:tcp",
@@ -668,13 +668,13 @@ def no_tools_on(d: dict | None, iran_id: int, foreign_id: int, now: int) -> bool
 
 
 REVERSE_KINDS = frozenset({"bp:tcpmux", "bp:tcp", "bp:stealth", "bp:wss", "bp:wssmux", "bp:ws", "bp:wsmux", "bp:kcp", "bp:quic", "bp:pck", "bp:xdi", "chisel", "chisel:tls"})      # the FOREIGN server dials the Iran server
-FORWARD_KINDS = frozenset({"bpd:udp", "bpd:quic", "bpd:pck", "bpd:xdi", "paqet", "chisel:fwd", "chisel:fwdtls"})                                                                   # the IRAN server dials the foreign server
+FORWARD_KINDS = frozenset({"bpd:udp", "bpd:quic", "bpd:pck", "bpd:xdi", "paqet", "chisel:fwd", "chisel:fwdtls", "xr:xhttps"})                                                                   # the IRAN server dials the foreign server
 CARRIED_REVERSE = frozenset(f"{link}:{tr}" for link, who in linkmodels.CARRIER_DIAL.items() if who == "foreign" for tr in linkmodels.TRANSPORTS)      # WireGuard carried in Chisel: whoever opens the TCP connection of the carrier (never in the cut order: the owner builds them - the last resort of a cut)
 CARRIED_FORWARD = frozenset(f"{link}:{tr}" for link, who in linkmodels.CARRIER_DIAL.items() if who == "iran" for tr in linkmodels.TRANSPORTS)
 # For a tunnel that is CUT the first thing is to connect, so the order is by robustness against filtering, not by speed: TLS WebSocket kinds look like HTTPS, the foreign server dialling in works when the
 # foreign address is filtered from Iran (only the connections that START in Iran are cut), plain kinds next, UDP / raw / ICMP kinds last.
 CUT_REVERSE = ["bp:wssmux", "chisel:tls", "bp:tcpmux", "bp:wss", "bp:tcp", "chisel", "bp:stealth", "bp:wsmux", "bp:ws", "bp:kcp", "bp:pck", "bp:quic", "bp:xdi"]
-CUT_FORWARD = ["bpd:pck", "chisel:fwd", "paqet", "chisel:fwdtls", "bpd:udp", "bpd:quic", "bpd:xdi"]
+CUT_FORWARD = ["bpd:pck", "chisel:fwd", "paqet", "chisel:fwdtls", "bpd:udp", "bpd:quic", "xr:xhttps", "bpd:xdi"]
 CUT_GRE = ["tcpmux", "wssmux", "tcp", "wsmux"]
 CUT_LINKS = list(LINK_KINDS)       # Backhaul over a link that is not native GRE: last in the static order (a pair whose survey found one connecting has it first anyway, see `candidates`)
 

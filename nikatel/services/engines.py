@@ -37,6 +37,8 @@ ENGINES = {
                "arm64": {"asset": r"^chisel_.*_linux_arm64\.gz$", "member": "chisel"}},
     "xray": {"title": "Xray", "repo": "XTLS/Xray-core", "asset": r"^Xray-linux-64\.zip$", "member": "xray", "bin": "/opt/nikatel-xgw/xray", "units": "nikatel-xgw.service",
              "arm64": {"asset": r"^Xray-linux-arm64-v8a\.zip$", "member": "xray"}},
+    "xtun": {"title": "Xray tunnel", "repo": "XTLS/Xray-core", "asset": r"^Xray-linux-64\.zip$", "member": "xray", "bin": "/usr/local/bin/nikatel-xray", "units": "xtun-*.service",          # (1.69.316) the core of the xhttps tunnel: the same release as the gateway, its own file
+             "arm64": {"asset": r"^Xray-linux-arm64-v8a\.zip$", "member": "xray"}},
 }
 # (1.69.302, the owner, 2026-11-24: «wssmux worked before the BackPack 2 update») a transport that the newest release of a core broke stays on the release that worked. BackPack v2.0.0 serves a mux transport
 # (tcpmux, wsmux, wssmux) badly under many new connections - on a test tunnel with 250 new connections a second it answered ~740 of 15 000 and logged "forwarded port: the queue is full, dropping a client",

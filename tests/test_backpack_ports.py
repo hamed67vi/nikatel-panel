@@ -95,7 +95,7 @@ def test_other_kinds_are_refused_and_the_actions_are_guarded(client):
 
 def test_the_menu_offers_ports_for_every_kind_that_has_them():
     js = (Path(builder.__file__).parent.parent / "web" / "lab.js").read_text(encoding="utf-8")
-    assert '["backhaul", "backpack", "paqet", "chisel"].includes(t.type) ? [labIt("Ports…"' in js
+    assert '["backhaul", "backpack", "paqet", "chisel", "xtun"].includes(t.type) ? [labIt("Ports…"' in js
 
 
 def _rewrite(action, text, tmp_path, new):

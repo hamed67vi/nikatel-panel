@@ -47,7 +47,7 @@ def test_the_candidates_of_a_cut_tunnel_put_what_is_known_to_connect_first_and_w
     assert got[:2] == ["bp:tcpmux", "chisel:tls"]                                                                       # known to connect (even poor): first, the better score first
     assert "bpd:udp" not in got and "tcpmux" not in got                                                                 # what failed lately and the GRE kinds (GRE is the cause): left out
     assert got[2] == "bp:wssmux"                                                                                        # the unknown kinds follow in the order ...
-    assert got[-6:] == ["bpd:pck", "chisel:fwd", "paqet", "chisel:fwdtls", "bpd:quic", "bpd:xdi"]                       # ... and the forward ones (the Iran server cannot dial) come last, without the one that failed
+    assert got[-7:] == ["bpd:pck", "chisel:fwd", "paqet", "chisel:fwdtls", "bpd:quic", "xr:xhttps", "bpd:xdi"]                       # ... and the forward ones (the Iran server cannot dial) come last, without the one that failed
     hinted = knowledge.candidates({}, "", False, False, NOW, limit=5, base=order, prefer=["paqet", "bpd:xdi"])
     assert hinted[:2] == ["paqet", "bpd:xdi"]                                                                           # what the other pairs of the same foreign server connect with comes before what nobody tried
     only_blocked = knowledge.candidates({"kinds": {k: knowledge.merge(None, {"kind": k, "ok": False, "error": "x"}, "latency", NOW) for k in knowledge.PRIOR}}, "", False, False, NOW)
@@ -195,7 +195,7 @@ def test_a_filtered_route_is_not_tried_with_the_same_method_again_the_first_type
     kinds = [a[0] for a in attempts]
     assert kinds[0] == "bpd:pck" and kinds[-1] == "bp:wssmux" and "tcpmux" not in kinds and "wssmux" not in kinds              # the Iran server can dial: the fast kinds first; the one that connects stays; no GRE kind
     assert [a[1] for a in attempts] == [True] + [False] * (len(attempts) - 1) and not any(a[2] for a in attempts)               # the tunnel is removed once, and the old type is not built again while another one is tried
-    assert any("any tunnel type that connects is better than none" in ln for ln in said) and any(ln.startswith("Trying bp:wssmux (6 of ") for ln in said)
+    assert any("any tunnel type that connects is better than none" in ln for ln in said) and any(ln.startswith("Trying bp:wssmux (7 of ") for ln in said)
     assert not any("A new GRE link" in ln or "No other tunnel type works well" in ln for ln in said)
     p = knowledge.pair(ir, fr)
     assert knowledge.verdict(p["kinds"]["bpd:pck"]) == "failed" and knowledge.verdict(p["kinds"]["bp:wssmux"]) == "poor"    # what each one answered is kept: the next time the ones that failed are not tried, the one that worked is

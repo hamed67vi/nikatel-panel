@@ -13,6 +13,7 @@ import re
 import secrets
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 
 from sqlalchemy import select
@@ -65,8 +66,9 @@ BP_DIRECT = {
     "xdi": ("xDi (ICMP)", "inside ping, for routes that filter UDP and TCP (root)", True, False),
 }
 SPOOF_PROFILES = ("udp", "icmp", "tcp", "icmpv6", "proto58", "ipip", "gre")      # the packet disguises of the IP spoofing carrier (both ends use the same one)
-KINDS = ("backpack", "backpack_direct", "paqet", "chisel")
-KIND_TITLE = {"backpack": "BackPack", "backpack_direct": "BackPack Direct", "paqet": "Paqet", "chisel": "Chisel"}
+KINDS = ("backpack", "backpack_direct", "paqet", "chisel", "xray")
+KIND_TITLE = {"backpack": "BackPack", "backpack_direct": "BackPack Direct", "paqet": "Paqet", "chisel": "Chisel", "xray": "Xray"}
+XRAY_TRANSPORTS = ("xhttps",)          # the Iran server dials the foreign one: one long HTTPS POST per connection (xhttp) inside TLS, the certificate pinned
 CHISEL_TRANSPORTS = ("ws", "wss", "fws", "fwss")          # ws / wss: reverse (the foreign server dials the Iran server); fws / fwss: forward (the Iran server dials the foreign server)
 _LOCK = threading.Lock()
 _BUILDING: set[str] = set()
@@ -538,6 +540,55 @@ WantedBy=multi-user.target
 """
 
 
+XTUN_BIN = "/usr/local/bin/nikatel-xray"
+XTUN_DIR = "/etc/nikatel-xtun"
+XTUN_POLICY = {"levels": {"0": {"connIdle": 3600}}}          # (Xray closes a connection that moved nothing for 300 s by default: a tunnel keeps its users' idle connections for an hour)
+
+
+def xtun_texts(foreign_host: str, port: int, user: str, path: str, pin: str, ports: list[PortMap], test_port: int, name: str, sni: str = "www.example.com") -> tuple[str, str]:
+    """(1.69.316) (the config of the Iran side, the config of the foreign side) of an Xray xhttps tunnel. Iran side: one `dokodemo-door` for every forwarded port (and the test door on the loopback) -> one VLESS outbound, xhttp inside TLS,
+    the certificate of the foreign server PINNED by its hash (Xray 26 refuses VLESS without TLS; real tests, 2026-11-29). Foreign side: the VLESS inbound with the self-signed certificate and ONE user, the `freedom` outbound that may
+    reach the loopback of this server only (a rule that allows 127.0.0.1, then one that blocks everything else: without them a VLESS inbound reaches every public address, and nothing private). `path` is part of the secret."""
+    xpath = "/" + path.lstrip("/")
+    inbounds = []
+
+    for listen, target, _proto in forward_rows(ports, test_port, False):
+        lhost, _, lport = listen.rpartition(":")
+        thost, _, tport = target.rpartition(":")
+        inbounds.append({"tag": f"in-{lport}", "listen": lhost, "port": int(lport), "protocol": "dokodemo-door", "settings": {"address": thost, "port": int(tport), "network": "tcp"}})
+
+    iran = {"log": {"loglevel": "warning"}, "policy": XTUN_POLICY, "inbounds": inbounds,
+            "outbounds": [{"tag": "tun", "protocol": "vless", "settings": {"vnext": [{"address": foreign_host, "port": int(port), "users": [{"id": user, "encryption": "none"}]}]},
+                           "streamSettings": {"network": "xhttp", "security": "tls", "tlsSettings": {"serverName": sni, "pinnedPeerCertSha256": pin, "alpn": ["h2", "http/1.1"]}, "xhttpSettings": {"path": xpath, "mode": "auto"}}}]}
+    foreign = {"log": {"loglevel": "warning"}, "policy": XTUN_POLICY,
+               "inbounds": [{"tag": "tun-in", "listen": "0.0.0.0", "port": int(port), "protocol": "vless", "settings": {"clients": [{"id": user}], "decryption": "none"},
+                             "streamSettings": {"network": "xhttp", "security": "tls", "tlsSettings": {"certificates": [{"certificateFile": f"{XTUN_DIR}/{name}.crt", "keyFile": f"{XTUN_DIR}/{name}.key"}], "alpn": ["h2", "http/1.1"]},
+                                               "xhttpSettings": {"path": xpath, "mode": "auto"}}}],
+               "outbounds": [{"tag": "out", "protocol": "freedom", "settings": {"finalRules": [{"action": "allow", "network": "tcp", "ip": ["127.0.0.1/32"]}, {"action": "block"}]}}]}
+    return json.dumps(iran, indent=1) + "\n", json.dumps(foreign, indent=1) + "\n"
+
+
+def xtun_unit(name: str, side: str) -> str:
+    """The unit of one side of an Xray xhttps tunnel (`side` iran or foreign): the core runs the config of that side."""
+    cfg = f"{XTUN_DIR}/{name}.{'iran' if side == 'iran' else 'kharej'}.json"
+    return f"""[Unit]
+Description=Nikatel Xray xhttps tunnel {name} ({side})
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart={XTUN_BIN} run -c {cfg}
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 def free_port(lo: int, hi: int, taken: set[int]) -> int:
     return next((p for p in range(lo, hi) if p not in taken), 0)
 
@@ -627,6 +678,14 @@ def start_build(iran_id: int, foreign_id: int, ports_text: str, kind: str, trans
             opts.update(spoof_profile=profile, spoof_src_ip=forged, spoof_interface=nic)
     elif kind == "paqet":
         transport = "kcp"
+    elif kind == "xray":
+        transport = "xhttps"
+        sni = str(opts.get("sni") or "").strip()
+
+        if sni and (not re.fullmatch(r"[A-Za-z0-9.\-]{1,80}", sni) or "." not in sni):
+            raise ValueError("the server name (SNI) of the TLS hello must look like a domain, with a dot: a hello with no name or a one-word name was reset by the filter on the route we measured")
+
+        opts["sni"] = sni
     elif transport in CHISEL_TRANSPORTS:
         pass
     else:
@@ -709,7 +768,7 @@ def _worker(b: Build, pair: str) -> None:
 
 
 def _engine(kind: str) -> str:
-    return {"backpack": "backpack", "backpack_direct": "backpack", "paqet": "paqet", "chisel": "chisel"}[kind]
+    return {"backpack": "backpack", "backpack_direct": "backpack", "paqet": "paqet", "chisel": "chisel", "xray": "xtun"}[kind]
 
 
 def _rollback(b: Build) -> None:
@@ -827,6 +886,9 @@ def _plan(b: Build, fi: dict, ff: dict) -> None:
     elif b.kind == "paqet":
         b.port = free_port(9700, 9800, taken_f)                   # raw port on the foreign server
         b.test_port = free_port(39200, 39300, taken_i | {b.port})
+    elif b.kind == "xray":
+        b.port = free_port(9400, 9500, taken_f)                   # the xhttps port on the foreign server (the Iran server dials it)
+        b.test_port = free_port(39700, 39800, taken_i | {b.port})
     else:
         b.port = free_port(9600, 9700, taken_f if chisel_mode(b.transport)[1] else taken_i)       # control port: on the Iran server, on the foreign one when the Iran server dials (forward)
         b.test_port = free_port(39000, 39100, taken_i | {b.port})
@@ -834,7 +896,7 @@ def _plan(b: Build, fi: dict, ff: dict) -> None:
     if not b.port or not b.test_port:
         raise RuntimeError("no free control / test port")
 
-    where = "the foreign server" if b.kind in ("backpack_direct", "paqet") or (b.kind == "chisel" and chisel_mode(b.transport)[1]) else "the Iran server"
+    where = "the foreign server" if b.kind in ("backpack_direct", "paqet", "xray") or (b.kind == "chisel" and chisel_mode(b.transport)[1]) else "the Iran server"
     _say(b.aid, f"Plan: {b.name}, {'UDP' if b.udp else 'TCP'} port {b.port} on {where}, test door {b.test_port}" + (f", tunnel network 10.10.{b.net}.0/30" if b.net else ""))
 
 
@@ -1123,6 +1185,35 @@ def _build(b: Build) -> None:
         _wait_for_data(b, iran, key, f"Raw sockets can be blocked by the provider, or TCP port {b.port} is closed between the servers.", iran, f"paqet-{b.name}.service", why=lambda: _paqet_why(b, foreign))
         direction, tlabel = "direct", "Paqet · KCP"
 
+    elif b.kind == "xray":
+        _say(aid, "Xray · xhttps: the Iran server dials the foreign server, one long HTTPS POST per connection, TLS with a pinned certificate")
+        user, path, sni = str(uuid.uuid4()), secrets.token_hex(6), str(b.opts.get("sni") or "www.example.com")
+        _install_sink(b, foreign, key)
+        b.created.append(foreign)
+        out = run_action(foreign, "xtun_prepare", {"NAME": b.name}, timeout=60)
+        m = re.search(r"PIN=([0-9a-f]{64})", out or "")
+
+        if not m:
+            raise RuntimeError("the certificate of the foreign server could not be made (openssl and the Xray core are needed there): " + (out or "").strip()[-160:])
+
+        peer_pin = m.group(1)
+        iran_cfg, foreign_cfg = xtun_texts(b.foreign.host, b.port, user, path, peer_pin, b.ports, b.test_port, b.name, sni)
+        _put(foreign, f"{XTUN_DIR}/{b.name}.kharej.json", foreign_cfg, "0600")
+        _put(foreign, f"/etc/systemd/system/xtun-{b.name}-kharej.service", xtun_unit(b.name, "foreign"), "0644")
+
+        if ff["ufw"]:
+            run_action(foreign, "ufw_allow", {"PORT": str(b.port), "PROTO": "tcp"})
+
+        _start(foreign, "foreign", f"xtun-{b.name}-kharej.service", b)
+        _say(aid, "foreign side running, certificate pinned on the Iran side")
+        _put(iran, f"{XTUN_DIR}/{b.name}.iran.json", iran_cfg, "0600")
+        _put(iran, f"/etc/systemd/system/xtun-{b.name}.service", xtun_unit(b.name, "iran"), "0644")
+        _start(iran, "Iran", f"xtun-{b.name}.service", b)
+        token = f"{user}:{path}"          # (the one secret of the tunnel: the user id and the path of the xhttp requests)
+        b.extra_record = {**b.extra_record, "pin": peer_pin, "sni": sni}
+        _wait_for_data(b, iran, key, f"The xhttps port {b.port} may be closed between the servers (it is on the foreign server), or the Xray core did not start there.", iran, f"xtun-{b.name}.service")
+        direction, tlabel = "forward", "Xray · xhttps"
+
     else:
         tls, fwd = chisel_mode(b.transport)
         wire = "TLS WebSocket" if tls else "HTTP WebSocket"
@@ -1193,8 +1284,10 @@ def set_ports(tunnel_id: int, ports_text: str) -> dict:
         rec = t.record or {}
         kind = rec.get("kind")
 
-        if kind not in ("backpack", "backpack_direct", "paqet", "chisel"):
+        if kind not in ("backpack", "backpack_direct", "paqet", "chisel", "xray"):
             raise ValueError("the ports of this kind of tunnel cannot be changed here")
+
+        xt = {"host": t.foreign.host, "port": int(t.port or 0), "token": str((t.secrets or {}).get("token") or ""), "pin": str(rec.get("pin") or ""), "sni": str(rec.get("sni") or "www.example.com")}          # (an xhttps tunnel rewrites its whole Iran config)
 
         iran, foreign, name, test_port = _node(t.iran), _node(t.foreign), sname(t), int(rec.get("test_port") or 0)
         udp, forward = bool((rec.get("opts") or {}).get("accept_udp")), rec.get("direction") == "forward"
@@ -1208,6 +1301,14 @@ def set_ports(tunnel_id: int, ports_text: str) -> dict:
         body = "\n".join(f'  - listen: "{ls}"\n    target: "{tg}"\n    protocol: "{pr}"' for ls, tg, pr in forward_rows(ports, test_port, udp))
         out = run_action(iran, "set_ports_paqet", {"CFG": name, "B64": b64(body), "CHECK": check}, timeout=60)
         done = "PORTS_OK" in out
+    elif kind == "xray":
+        user, _, path = xt["token"].partition(":")
+        body = xtun_texts(xt["host"], xt["port"], user, path, xt["pin"], ports, test_port, name, xt["sni"])[0]
+        out = run_action(iran, "set_ports_xtun", {"NAME": name, "B64": b64(body)}, timeout=60)
+        done = "EDITED" in out and "LISTENING" in run_action(iran, "ports_wait", {"CHECK": check}, timeout=40)
+
+        if not done and "EDITED" in out:
+            run_action(iran, "xtun_restore", {"NAME": name}, timeout=60)
     elif kind == "chisel":
         client, unit = (iran, f"chisel-{name}.service") if forward else (foreign, f"chisel-{name}-kharej.service")          # (the side that dials holds the remotes)
         out = run_action(client, "set_ports_chisel", {"UNIT": unit, "B64": b64(" ".join(f"'{r}'" for r in chisel_remotes(ports, test_port, udp, forward)))}, timeout=60)

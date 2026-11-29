@@ -785,7 +785,7 @@ def set_ports(tunnel_id: int, ports_text: str) -> dict:
         if t is None:
             raise ValueError("tunnel not found")
 
-        if (t.type or "").lower() in ("backpack", "paqet", "chisel"):
+        if (t.type or "").lower() in ("backpack", "paqet", "chisel", "xtun"):
             from . import build_other
 
             return build_other.set_ports(tunnel_id, ports_text)
@@ -902,7 +902,7 @@ def pending_drop(name: str) -> None:
 
 def pending_item(name: str, iran_id: int, foreign_id: int, typ: str, transport: str, rec: dict, ports_text: str, opts: dict | None = None) -> dict:
     """Pure: what `resume_pending` needs to build a tunnel again, from the record it had (a rebuild, or a repair that removes the tunnel before it builds another one)."""
-    other = typ in ("backpack", "paqet", "chisel")
+    other = typ in ("backpack", "paqet", "chisel", "xtun")
     transport = transport or "tcpmux"
     kind = rec.get("kind") or ("backpack_direct" if transport.startswith("l3:") else typ)
     return {"name": name, "kind": "other" if other else "backhaul",
@@ -1538,7 +1538,7 @@ def rebuild_tunnel(tunnel_id: int, fresh_link: bool = False, check: bool = True)
     if check and (off := servers_off_of(iran_id, foreign_id)):
         raise ValueError("; ".join(off) + ": the tunnel is not removed - it would only be taken away and could not be built again. Rebuild it when the server answers.")
 
-    other = typ in ("backpack", "paqet", "chisel")
+    other = typ in ("backpack", "paqet", "chisel", "xtun")
     kind = rec.get("kind") or ("backpack_direct" if transport.startswith("l3:") else typ)
     opts = dict(rec.get("opts") or {})
 

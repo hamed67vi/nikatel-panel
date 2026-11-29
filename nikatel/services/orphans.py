@@ -52,7 +52,7 @@ _LOCK = threading.Lock()
 _TNAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,14}$")
 _BH_IRAN = re.compile(r"^backhaul-iran-(?:tcp|tcpmux|wsmux|wssmux)-\d{1,5}\.service$")
 _BH_KHAREJ = re.compile(r"^backhaul-kharej-(tcp|tcpmux|wsmux|wssmux)-(\d{1,5})\.service$")
-_ENGINE = re.compile(r"^(backpack|paqet|chisel)-([a-z0-9][a-z0-9-]*?)(-kharej)?\.service$")
+_ENGINE = re.compile(r"^(backpack|paqet|chisel|xtun)-([a-z0-9][a-z0-9-]*?)(-kharej)?\.service$")
 _GRE = re.compile(r"^nikatel-(?:gre-check|gre)-([a-z0-9][a-z0-9-]*)\.(?:service|timer)$")
 _SINK = re.compile(r"^nikatel-sink-([a-z0-9][a-z0-9-]*)\.service$")
 _GHOST = re.compile(r"^[a-z0-9@._-]{1,90}\.(?:service|timer)$")
@@ -238,7 +238,7 @@ def _world() -> dict | None:
             for sid, units in ((t.iran_server_id, p.iran_units or []), (t.foreign_server_id, p.foreign_units or [])):
                 for u in units:
                     expected.setdefault(sid, set()).add(u)
-                    m = re.match(r"^(?:backpack|paqet|chisel)-(.+?)(?:-kharej)?\.service$", u)
+                    m = re.match(r"^(?:backpack|paqet|chisel|xtun)-(.+?)(?:-kharej)?\.service$", u)
 
                     if m:
                         slugs.setdefault(sid, set()).add(m.group(1))

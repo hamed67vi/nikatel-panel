@@ -29,7 +29,7 @@ class BuildIn(BaseModel):
     iran_id: int = Field(ge=0)                                  # 0 = the smart choice: the Iran server that ranks best for this foreign server
     foreign_id: int
     ports: str = Field(min_length=1, max_length=300)
-    kind: str = Field("backhaul", pattern=r"^(auto|trident|backhaul|backpack|backpack_direct|paqet|chisel)$")          # auto = "Best of the day": the panel picks the type that connects best between the two servers (knowledge.best_kind); trident = Best of the day, then the tunnel is marked for a Trident (services/trident.py: its two other strands are built beside it)
+    kind: str = Field("backhaul", pattern=r"^(auto|trident|backhaul|backpack|backpack_direct|paqet|chisel|xray)$")          # auto = "Best of the day": the panel picks the type that connects best between the two servers (knowledge.best_kind); trident = Best of the day, then the tunnel is marked for a Trident (services/trident.py: its two other strands are built beside it)
     transport: str = Field("tcpmux", pattern=r"^[a-z0-9:]{0,24}$")
     mtu: int = Field(0, ge=0, le=1476)
     keepalive: int = Field(75, ge=10, le=600)
@@ -182,6 +182,8 @@ def tunnel_kinds():
         {"key": "chisel", "title": "Chisel", "note": "one WebSocket port: on the Iran server (reverse, the foreign server dials) or on the foreign server (forward, the Iran server dials)", "direction": "reverse",
          "transports": [{"key": "ws", "label": "HTTP WebSocket", "note": "reverse, clear text"}, {"key": "wss", "label": "TLS WebSocket", "note": "reverse, self-signed certificate, key pinned"},
                         {"key": "fws", "label": "Forward HTTP WebSocket", "note": "the Iran server dials: the customers' downloads run at full speed"}, {"key": "fwss", "label": "Forward TLS WebSocket", "note": "the Iran server dials, TLS, key pinned"}]},
+        {"key": "xray", "title": "Xray", "note": "xhttps: the Iran server dials the foreign one, every connection is one long HTTPS POST (no WebSocket), TLS with a pinned self-signed certificate", "direction": "direct",
+         "transports": [{"key": "xhttps", "label": "xhttps (TLS)", "note": "the Iran server dials, key pinned; for a route that does not pass WebSocket"}]},
     ]}
 
 

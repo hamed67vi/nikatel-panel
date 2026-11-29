@@ -266,6 +266,9 @@ def _traits(kind: str) -> dict:
     if head == "chisel":
         return {"family": "tcp", "l4": "tcp", "dial": "iran" if tail.startswith("fwd") else "foreign", "tls": "tls" in tail}
 
+    if head == "xr":                                            # Xray xhttps: one long HTTPS POST per connection inside TLS, the Iran server dials
+        return {"family": "tcp", "l4": "tcp", "dial": "iran", "tls": True}
+
     return {"family": "tcp", "l4": "tcp", "dial": "foreign", "tls": False}
 
 

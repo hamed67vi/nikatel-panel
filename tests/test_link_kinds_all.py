@@ -29,7 +29,7 @@ def test_the_l2_carriers_are_kinds_in_the_group_of_the_other_links_and_are_not_a
             row = next((k for k in tt.KINDS if k[0] == f"{link}:{tr}"), None)
             assert row is not None and row[3] == "Backhaul over another link" and row[4] is False
             assert "Backhaul" in row[1] and linkmodels.NAMES[link] in row[1]
-    assert {k[3] for k in tt.KINDS} == {"Backhaul over GRE", "Backhaul over another link", "BackPack", "BackPack Direct", "Paqet", "Chisel"}
+    assert {k[3] for k in tt.KINDS} == {"Backhaul over GRE", "Backhaul over another link", "BackPack", "BackPack Direct", "Paqet", "Chisel", "Xray"}
 
 
 def test_the_night_survey_keeps_its_own_short_list():

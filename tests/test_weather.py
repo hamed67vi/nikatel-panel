@@ -38,7 +38,7 @@ def test_families_of_links_and_kinds():
     assert weather.family_of_link("l2tpv3") == "l2tp" and weather.family_of_link("gretap") == "gre" and weather.family_of_link("vxlan") == "udp" and weather.family_of_link("geneve") == "udp"
     assert weather.family_of_kind("l2tpv3:tcpmux") == "l2tp" and weather.family_of_kind("gretap:wssmux") == "gre" and weather.family_of_kind("vxlan:tcp") == "udp"
     assert set(linkmodels.ALL_LINKS) <= set(weather.LINK_FAMILY) and set(weather.LINK_FAMILY.values()) <= set(weather.FAMILIES)                      # every link model the builder knows has a family the weather fuses
-    assert all(weather.family_of_kind(k[0]) in weather.FAMILIES for k in tunnel_test.KINDS) and len(tunnel_test.KINDS) == 80                           # ... and so has every one of the 80 kinds
+    assert all(weather.family_of_kind(k[0]) in weather.FAMILIES for k in tunnel_test.KINDS) and len(tunnel_test.KINDS) == 81                           # ... and so has every one of the 80 kinds
     assert all(weather.LINK_FAMILY[link] == trident._LINK_FAMILY[link] for link in trident._LINK_FAMILY if link in weather.LINK_FAMILY)                 # the two tables agree
     assert "l2tpv3" in weather.PROBE_LINKS and "gre" in weather.PROBE_LINKS                                                                           # the link probe asks for an L2TPv3 link too
 

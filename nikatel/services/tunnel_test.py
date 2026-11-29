@@ -414,6 +414,7 @@ KINDS = [
     ("chisel:tls", "Chisel · TLS WebSocket", "TLS WebSocket, one inbound port", "Chisel", False),
     ("chisel:fwd", "Chisel · forward WebSocket", "the Iran server dials: a customer's download is fast", "Chisel", True),
     ("chisel:fwdtls", "Chisel · forward TLS WebSocket", "the Iran server dials, TLS", "Chisel", False),
+    ("xr:xhttps", "Xray · xhttps", "the Iran server dials: one long HTTPS POST per connection, no WebSocket, TLS with a pinned certificate", "Xray", False),
 ]
 # Every Backhaul transport over every link model (the owner, 2026-10-20: "test the kinds of GRE with the Backhaul tunnel"): the list above has the models with TCP Mux (the one the Doctor uses) and WireGuard with TCP; the rest of the
 # 9 x 4 grid is made here, so that the pair test (Compare, the API) can build and measure any of them. The night survey keeps its own short list (knowledge.READY): these kinds are tested when the owner asks.
@@ -490,6 +491,9 @@ def kind_parts(kind: str) -> tuple[str, str]:
 
     if kind == "paqet":
         return "paqet", "kcp"
+
+    if kind.startswith("xr:"):
+        return "xray", kind[3:]
 
     return "chisel", {"chisel:tls": "wss", "chisel:fwd": "fws", "chisel:fwdtls": "fwss"}.get(kind, "ws")
 

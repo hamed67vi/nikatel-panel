@@ -153,6 +153,7 @@ echo "ENGINE xray $([ -x /opt/nikatel-xgw/xray ] && /opt/nikatel-xgw/xray versio
 echo "ENGINE backpack $([ -x /usr/local/bin/backpack ] && /usr/local/bin/backpack -v 2>&1 | head -1 || echo NONE)"
 echo "ENGINE paqet $([ -x /usr/local/bin/paqet ] && /usr/local/bin/paqet version 2>&1 | head -1 || echo NONE)"
 echo "ENGINE chisel $([ -x /usr/local/bin/nikatel-chisel ] && /usr/local/bin/nikatel-chisel --version 2>&1 | head -1 || echo NONE)"
+echo "ENGINE xtun $([ -x /usr/local/bin/nikatel-xray ] && /usr/local/bin/nikatel-xray version 2>&1 | head -1 || echo NONE)"
 echo "WGTOOL $(command -v wg >/dev/null 2>&1 && echo 1 || echo 0)"
 modprobe wireguard 2>/dev/null; echo "WGMOD $( (lsmod | grep -q '^wireguard' || [ -d /sys/module/wireguard ]) && echo 1 || echo 0)"
 echo "WGAPT $(command -v apt-get >/dev/null 2>&1 && echo 1 || echo 0)"
@@ -2171,6 +2172,27 @@ if [ '@TLS@' = 1 ]; then [ -f $B/@NAME@.crt ] || openssl req -x509 -newkey ec -p
 chmod 600 $B/@NAME@.*; echo PREPARED
 """, {"NAME": _TNAME, "TLS": r"^[01]$"}),
 
+    # (1.69.316) the Xray xhttps tunnel, the FOREIGN server: its directory, a self-signed certificate (the Iran side pins it) and the hash the Iran config pins, printed as PIN=<sha256 of the leaf certificate> (made by the core itself)
+    "xtun_prepare": (r"""set -e; B=/etc/nikatel-xtun; install -d -m 700 $B
+[ -f $B/@NAME@.crt ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj /CN=nikatel -keyout $B/@NAME@.key -out $B/@NAME@.crt >/dev/null 2>&1
+chmod 600 $B/@NAME@.key $B/@NAME@.crt
+echo "PIN=$(/usr/local/bin/nikatel-xray tls hash --cert $B/@NAME@.crt 2>/dev/null | grep -o '[0-9a-f]\{64\}' | head -n 1)"
+""", {"NAME": _TNAME}),
+
+    # (the ports of an xhttps tunnel) the Iran config holds every listening port: the new one replaces it (the old one is kept for `xtun_restore`), the unit restarts
+    "set_ports_xtun": (r"""set -e; f='/etc/nikatel-xtun/@NAME@.iran.json'
+[ -f "$f" ] || { echo "NOFILE"; exit 2; }
+cp "$f" "$f.bak-ports"
+echo '@B64@' | base64 -d > "$f.new"
+mv -f "$f.new" "$f"; chmod 600 "$f"
+systemctl restart 'xtun-@NAME@.service'; echo EDITED
+""", {"NAME": _TNAME, "B64": r"^[A-Za-z0-9+/=]{1,60000}$"}),
+
+    "xtun_restore": (r"""f='/etc/nikatel-xtun/@NAME@.iran.json'
+[ -f "$f.bak-ports" ] || { echo "NOBACKUP"; exit 2; }
+cp "$f.bak-ports" "$f"; systemctl restart 'xtun-@NAME@.service'; echo RESTORED
+""", {"NAME": _TNAME}),
+
     # remove everything a BackPack / Paqet / Chisel tunnel (and its test sink) left on a server
     # a tunnel TEST that was cut short (a restart of the panel in the middle of it) leaves its temporary units behind: the test-* units of every engine, the sink,
     # the GRE link, and a backhaul unit whose config forwards the reserved test port. Removing them is safe: no real tunnel is named test-* or forwards that port.
@@ -2178,10 +2200,10 @@ chmod 600 $B/@NAME@.*; echo PREPARED
     # the device and the firewall rules of a cut-short L2TPv3 probe stayed for ever (found on an Iran server, 2026-11-15). Now the sessions of the lp-* / test-* devices go first (the tunnel left empty goes in the next
     # line) and so do the firewall rules whose comment is the tag of such a link (`nikatel-gre-lp-*` / `nikatel-gre-test-*`: the exact tag, with the space that ends it - test-1 is not test-10).
     "purge_test_leftovers": (r"""tp='@TESTPORT@'; n=0
-for u in $(systemctl list-units --all --no-legend --plain 'backpack-test-*' 'paqet-test-*' 'chisel-test-*' 'nikatel-carrier-test-*' 'nikatel-carrier-lp-*' 'nikatel-gre-test-*' 'nikatel-gre-check-test-*' 'nikatel-sink-test-*' 2>/dev/null | awk '{print $1}'); do systemctl disable --now "$u" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/$u"; systemctl reset-failed "$u" >/dev/null 2>&1 || true; n=$((n+1)); done
+for u in $(systemctl list-units --all --no-legend --plain 'backpack-test-*' 'paqet-test-*' 'chisel-test-*' 'xtun-test-*' 'nikatel-carrier-test-*' 'nikatel-carrier-lp-*' 'nikatel-gre-test-*' 'nikatel-gre-check-test-*' 'nikatel-sink-test-*' 2>/dev/null | awk '{print $1}'); do systemctl disable --now "$u" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/$u"; systemctl reset-failed "$u" >/dev/null 2>&1 || true; n=$((n+1)); done
 for f in $(grep -lE "\"$tp(=|\")|\"$tp:" /etc/backhaul/*.toml 2>/dev/null); do b=$(basename "$f" .toml); systemctl disable --now "backhaul-$b.service" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/backhaul-$b.service" "$f"; n=$((n+1)); done
 for s in /usr/local/sbin/nikatel-gre-up-test-* /usr/local/sbin/nikatel-gre-down-test-* /usr/local/sbin/nikatel-gre-check-test-* /usr/local/sbin/nikatel-bpfw-test-* /usr/local/sbin/nikatel-paqet-fw-test-* /usr/local/sbin/nikatel-sink-test-*; do [ -e "$s" ] && rm -f "$s"; done
-rm -f /etc/backpack/test-*.toml /etc/backpack/test-*.metrics.json /etc/paqet/test-*.yaml /etc/nikatel-chisel/test-*.key /etc/nikatel-chisel/test-*.crt /etc/nikatel-chisel/test-*.env 2>/dev/null
+rm -f /etc/backpack/test-*.toml /etc/backpack/test-*.metrics.json /etc/paqet/test-*.yaml /etc/nikatel-chisel/test-*.key /etc/nikatel-chisel/test-*.crt /etc/nikatel-chisel/test-*.env /etc/nikatel-xtun/test-* 2>/dev/null
 for i in $(ip -o link show type gre 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(test|lp)-'); do ip tunnel del "$i" 2>/dev/null || true; done
 for i in $(ip -o link show type wireguard 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(test|lp)-'); do ip link del "$i" 2>/dev/null || true; done
 for i in $(ip -o link show type ipip 2>/dev/null | awk -F': ' '{print $2}' | cut -d@ -f1 | grep -E '^(test|lp)-'); do ip link del "$i" 2>/dev/null || true; done
@@ -2201,13 +2223,14 @@ case "$k" in
   backpack) U="backpack-$n.service backpack-$n-kharej.service"; F="/etc/backpack/$n.toml /etc/backpack/$n-kharej.toml /etc/backpack/$n.metrics.json /etc/backpack/$n-kharej.metrics.json";;
   paqet) U="paqet-$n.service"; F="/etc/paqet/$n.yaml";;
   chisel) U="chisel-$n.service chisel-$n-kharej.service"; F="/etc/nikatel-chisel/$n.key /etc/nikatel-chisel/$n.crt /etc/nikatel-chisel/$n.tls.key /etc/nikatel-chisel/$n.srv.env /etc/nikatel-chisel/$n.cli.env";;
+  xtun) U="xtun-$n.service xtun-$n-kharej.service"; F="/etc/nikatel-xtun/$n.iran.json /etc/nikatel-xtun/$n.iran.json.bak-ports /etc/nikatel-xtun/$n.iran.json.new /etc/nikatel-xtun/$n.kharej.json /etc/nikatel-xtun/$n.crt /etc/nikatel-xtun/$n.key";;
 esac
 for u in $U nikatel-sink-$n.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; rm -f "/etc/systemd/system/$u"; done
 for s in nikatel-bpfw-$n nikatel-paqet-fw-$n; do [ -x "/usr/local/sbin/$s" ] && "/usr/local/sbin/$s" down >/dev/null 2>&1 || true; rm -f "/usr/local/sbin/$s"; done
 rm -f $F "/usr/local/sbin/nikatel-sink-$n.py"
 [ "$p" != 0 ] && command -v ufw >/dev/null 2>&1 && ufw delete allow "$p/$pr" >/dev/null 2>&1 || true
 systemctl daemon-reload; echo "REMOVED $n"
-""", {"NAME": _TNAME, "KIND": r"^(backpack|paqet|chisel)$", "PORT": r"^\d{1,5}$", "PROTO": r"^(tcp|udp)$"}),
+""", {"NAME": _TNAME, "KIND": r"^(backpack|paqet|chisel|xtun)$", "PORT": r"^\d{1,5}$", "PROTO": r"^(tcp|udp)$"}),
 
     # Abuse-Defender (foreign servers only): drop outgoing traffic to a public list of abused ranges,
     # the panel's own servers / tunnel links / DNS / gateway stay whitelisted; refreshed nightly by cron.

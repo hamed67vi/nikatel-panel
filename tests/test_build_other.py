@@ -112,7 +112,7 @@ def test_parsers_and_score():
 def test_kinds_and_actions():
     assert tt.kind_parts("tcpmux") == ("backhaul", "tcpmux") and tt.kind_parts("bp:stealth") == ("backpack", "stealth")
     assert tt.kind_parts("bpd:xdi") == ("backpack_direct", "xdi") and tt.kind_parts("paqet") == ("paqet", "kcp") and tt.kind_parts("chisel:tls") == ("chisel", "wss")
-    assert {k[3] for k in tt.KINDS} == {"Backhaul over GRE", "Backhaul over another link", "BackPack", "BackPack Direct", "Paqet", "Chisel"}
+    assert {k[3] for k in tt.KINDS} == {"Backhaul over GRE", "Backhaul over another link", "BackPack", "BackPack Direct", "Paqet", "Chisel", "Xray"}
     assert "nikatel-sink-fi-ir1.py 39101 abcdef0123456789 " in render_action("sink_install", {"NAME": "fi-ir1", "PORT": "39101", "KEY": "abcdef0123456789", "BIND": ""})
     rm = render_action("other_remove", {"NAME": "fi-ir1", "KIND": "backpack", "PORT": "9901", "PROTO": "udp"})
     assert "n='fi-ir1'" in rm and "backpack-$n-kharej.service" in rm and "pr='udp'" in rm
@@ -135,7 +135,7 @@ def test_build_other_refused_in_read_only(client):
     assert r.status_code == 400 and "read-only" in r.json()["error"]
     assert client.post("/api/tunnels", json={"iran_id": 1, "foreign_id": 2, "ports": "8072", "kind": "rocket"}).status_code == 422
     kinds = client.get("/api/tunnels/kinds").json()["kinds"]
-    assert [k["key"] for k in kinds] == ["backhaul", "backpack", "backpack_direct", "paqet", "chisel"] and len(kinds[1]["transports"]) == 12
+    assert [k["key"] for k in kinds] == ["backhaul", "backpack", "backpack_direct", "paqet", "chisel", "xray"] and len(kinds[1]["transports"]) == 12
     groups = {k["group"] for k in client.get("/api/tunnel-test/kinds").json()["kinds"]}
     assert "Paqet" in groups and "BackPack Direct" in groups
 

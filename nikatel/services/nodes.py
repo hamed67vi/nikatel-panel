@@ -28,14 +28,14 @@ ABUSE_LIST_URL = "https://raw.githubusercontent.com/Kiya6955/Abuse-Defender/main
 PRESETS = {
     "logs": ("Last logs", "journalctl -n 60 --no-pager -o short-iso | cut -c1-220"),
     "ports": ("Listening ports", "ss -ltnp | awk 'NR==1 || /LISTEN/' | cut -c1-200"),
-    "failed": ("Failed services", "systemctl --failed --no-legend --plain; echo; systemctl list-units --no-legend --plain 'backhaul-*' 'nikatel-*' 'backpack-*' 'chisel-*' 'paqet-*' | cut -c1-160"),
+    "failed": ("Failed services", "systemctl --failed --no-legend --plain; echo; systemctl list-units --no-legend --plain 'backhaul-*' 'nikatel-*' 'backpack-*' 'chisel-*' 'paqet-*' 'xtun-*' | cut -c1-160"),
     "top": ("Busiest processes", "ps -eo pid,comm,pcpu,pmem,etime --sort=-pcpu | head -15"),
     "disk": ("Disk", "df -h / /var /opt 2>/dev/null | awk '!a[$1]++'; echo; du -xsh /var/log /root 2>/dev/null"),
     "net": ("Network and ports", "ip -br addr; echo; ip route; echo; ss -s; echo; echo 'Listening ports:'; ss -ltnp | awk 'NR>1 && /LISTEN/' | cut -c1-160"),
     "health": ("Health", "uptime; echo; free -h; echo; df -h / | tail -2"),
     "who": ("Who is logged in", "who; echo; last -n 8 -a | head -10"),
     "time": ("Clock", "date; echo; timedatectl 2>/dev/null | head -6"),
-    "tunnels": ("Tunnel units", "systemctl list-units --all --no-legend --plain 'backhaul-*' 'nikatel-gre-*' 'backpack-*' 'chisel-*' 'paqet-*' | cut -c1-160; echo; ip -br link show type gre 2>/dev/null"),
+    "tunnels": ("Tunnel units", "systemctl list-units --all --no-legend --plain 'backhaul-*' 'nikatel-gre-*' 'backpack-*' 'chisel-*' 'paqet-*' 'xtun-*' | cut -c1-160; echo; ip -br link show type gre 2>/dev/null"),
 }
 
 

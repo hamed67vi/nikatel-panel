@@ -46,7 +46,7 @@ def writable(monkeypatch):
 # ------------------------------------------------------------------ the kinds
 def test_every_one_of_the_80_kinds_has_traits_and_the_families_are_what_a_filter_sees():
     kinds = [k[0] for k in tunnel_test.KINDS]
-    assert len(kinds) == 80          # 64 + the four C-Tunnel L2 carriers x 4 transports
+    assert len(kinds) == 81          # 64 + the four C-Tunnel L2 carriers x 4 transports + Xray xhttps
 
     for k in kinds:
         t = trident.traits(k)
@@ -60,6 +60,7 @@ def test_every_one_of_the_80_kinds_has_traits_and_the_families_are_what_a_filter
     assert trident.traits("bpd:pck")["dial"] == "iran" and trident.traits("bpd:udp")["family"] == "udp"
     assert trident.traits("chisel:fwdtls") == {"family": "tcp", "l4": "tcp", "dial": "iran", "tls": True, "enc": True, "over": 0} and trident.traits("chisel")["dial"] == "foreign"
     assert trident.traits("paqet")["dial"] == "iran" and trident.traits("wgchiselfwd:tcpmux")["dial"] == "iran" and trident.traits("something-new")["family"] == "tcp"
+    assert trident.traits("xr:xhttps") == {"family": "tcp", "l4": "tcp", "dial": "iran", "tls": True, "enc": True, "over": 0}
 
 
 def test_a_strand_is_chosen_to_share_the_least_fate_with_the_ones_that_are_there():
@@ -1332,7 +1333,7 @@ def test_every_kind_has_a_wire_overhead_and_kcp_with_its_error_correction_is_the
     assert o("tcpmux") == pytest.approx(0.06) and o("fou:tcpmux") == pytest.approx(0.06)                                                       # Backhaul inside GRE / a FOU link: the stream plus the link's bytes
     assert o("bpd:udp") == pytest.approx(0.07) and o("bpd:pck") == pytest.approx(0.06)                                                         # raw packets and a UDP carrier with its acknowledgements
     assert o("bp:kcp") == pytest.approx(0.60) and o("bp:xdi") > o("bp:kcp") > o("paqet") > o("bp:quic") > o("bp:tcpmux")                     # KCP with forward error correction (3 parity packets for every 10, the resends) - the Doctor's model (services/overhead.py, 1.69.223)
-    assert all(o(k[0]) == pytest.approx(overhead.model_cost(k[0]) - 1.0) and 0.0 <= o(k[0]) < 1.0 for k in tunnel_test.KINDS) and len(tunnel_test.KINDS) == 80          # one table for the Trident and the Doctor; every kind answers
+    assert all(o(k[0]) == pytest.approx(overhead.model_cost(k[0]) - 1.0) and 0.0 <= o(k[0]) < 1.0 for k in tunnel_test.KINDS) and len(tunnel_test.KINDS) == 81          # one table for the Trident and the Doctor; every kind answers
 
 
 def test_a_heavier_kind_gets_less_of_the_share_and_lean_holds_the_best_strand_at_94_and_the_rest_at_3():
