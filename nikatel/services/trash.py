@@ -14,7 +14,7 @@ from . import settings as st
 
 TTL = 30 * 86400
 MAX = 30
-OTHER = ("backpack", "paqet", "chisel")
+OTHER = ("backpack", "paqet", "chisel", "xtun")          # (1.69.319: a copy of an Xray tunnel is restored by the BackPack / Paqet / Chisel / Xray builder, not the Backhaul one)
 
 
 def snapshot(t: Tunnel) -> dict:

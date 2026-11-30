@@ -173,7 +173,7 @@ W=0; L=''; for fd in $(find /proc/[0-9]*/fd -lname '@BIN@' 2>/dev/null); do p=${
     # what the BackPack / Paqet / Chisel builders must know about a server
     "simple_facts": (r"""echo "LISTEN=$(ss -ltnH 2>/dev/null | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
 echo "LISTENU=$(ss -lunH 2>/dev/null | awk '{print $5}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
-echo "UNITS=$(systemctl list-unit-files --no-legend 2>/dev/null | awk '{print $1}' | grep -E '^(backpack|paqet|chisel|nikatel-sink)' | tr '\n' ' ')"
+echo "UNITS=$(systemctl list-unit-files --no-legend 2>/dev/null | awk '{print $1}' | grep -E '^(backpack|paqet|chisel|xtun|nikatel-sink)' | tr '\n' ' ')"
 echo "IPS=$(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | tr '\n' ' ')"
 echo "ARCH=$(uname -m)"
 echo "ID=$(id -u)"

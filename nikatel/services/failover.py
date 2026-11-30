@@ -1312,7 +1312,7 @@ def _new_is_up(name: str) -> bool:
 def _leftover(snap: dict, server_id: int) -> dict:
     """What a tunnel left on an Iran server that was off when the tunnel was moved away: enough to purge it when the server is back."""
     rec = snap.get("record") or {}
-    other = (snap.get("type") or "").lower() in ("backpack", "paqet", "chisel")
+    other = (snap.get("type") or "").lower() in ("backpack", "paqet", "chisel", "xtun")
     return {"server_id": server_id, "name": snap["name"], "slug": str(rec.get("slug") or snap["name"]), "port": int(rec.get("port") or snap.get("port") or 0), "transport": (snap.get("transport") or "tcpmux"),
             "other": other, "type": snap.get("type") or "", "proto": "udp" if rec.get("udp_carrier") else "tcp"}
 

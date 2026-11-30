@@ -1455,7 +1455,7 @@ def _delete_tunnel(tunnel_id: int, keep_record: bool = False, trash: bool = Fals
         on_server = sname(t)           # what the servers know it as
         off = {side for side, s in (("Iran", t.iran), ("foreign", t.foreign)) if skip_offline and s is not None and s.online is False}
         nodes = [("Iran", _node(t.iran)), ("foreign", _node(t.foreign))]
-        other = (t.type or "").lower() in ("backpack", "paqet", "chisel")
+        other = (t.type or "").lower() in ("backpack", "paqet", "chisel", "xtun")          # (1.69.319: `xtun` too - the Backhaul remover was asked for an Xray tunnel and left its units)
         rec_now = dict(t.record or {})          # (the bandwidth sink of a GRE tunnel is on the foreign server: it goes with the tunnel)
         quiet = is_standby(t)                   # (a warm standby that is removed or built again is not an event: nobody is told that a spare was replaced)
         snap = trash_snapshot(t) if trash and not keep_record else None

@@ -272,3 +272,33 @@ def test_every_file_and_script_of_an_xray_build_passes_its_reviewed_validator(mo
 
     with session() as db:
         assert db.scalar(select(Tunnel)).type == "xtun"
+
+
+# ------------------------------------------------------------------ removal, restore and leftovers (1.69.319)
+def test_removing_an_xray_tunnel_asks_the_xtun_remover_and_its_copy_in_the_trash_is_restored_as_an_xray_build(monkeypatch):
+    """Found by the second pair test through the panel (2026-11-30): it said "Everything temporary was removed" and the units of the test tunnel were still running on both servers - `builder.delete_tunnel` asked the BACKHAUL
+    remover (`remove_tunnel_files`) for a tunnel of the new type: its list of the "other" engines had no `xtun`. The same list was missing in `trash.OTHER` (a restore went to the Backhaul builder) and in `failover._leftover`."""
+    from nikatel.services import failover, trash
+
+    monkeypatch.setattr(get_settings(), "read_only", False)
+
+    with session() as db:
+        ir, fr = Server(name="ir-xd", host="203.0.113.91", role="iran", online=True), Server(name="fr-xd", host="198.51.100.91", role="foreign", online=True)
+        db.add_all([ir, fr])
+        db.flush()
+        t = Tunnel(name="xd1", type="xtun", engine="xtun", transport="xhttps", port=9401, iran_server_id=ir.id, foreign_server_id=fr.id, state="down", forwarded_ports=[8072], record={"kind": "xray", "port_mapping": "8072"})
+        db.add(t)
+        db.flush()
+        tid = t.id
+
+    asked = []
+    monkeypatch.setattr(bo, "run_action", lambda node, name, params=None, timeout=90: asked.append((node.host, name, dict(params or {}))) or "")
+    monkeypatch.setattr(builder, "run_action", lambda node, name, params=None, timeout=90: asked.append((node.host, "BACKHAUL " + name, dict(params or {}))) or "", raising=False)
+    res = builder.delete_tunnel(tid, trash=True)
+    assert res == ["Iran: removed", "foreign: removed"] and [(a[1], a[2].get("KIND"), a[2]["NAME"], a[2]["PORT"]) for a in asked] == [("other_remove", "xtun", "xd1", "9401")] * 2
+    assert {a[0] for a in asked} == {"203.0.113.91", "198.51.100.91"}                                                                                  # (both servers were asked)
+    item = next(i for i in trash.items() if i["name"] == "xd1")
+    assert item["args"]["other"] is True and item["args"]["kind"] == "xray" and item["args"]["transport"] == "xhttps"          # (a restore builds an Xray tunnel, not a Backhaul one named "xhttps")
+    left = failover._leftover({"name": "xd1", "type": "xtun", "transport": "xhttps", "port": 9401, "record": {}}, 7)
+    assert left["other"] is True and left["type"] == "xtun"
+    assert "^(backpack|paqet|chisel|xtun|nikatel-sink)" in ssh.SCRIPTS["simple_facts"][0]                                                              # (a leftover unit of an interrupted run is seen before a build)
