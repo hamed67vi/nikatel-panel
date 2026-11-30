@@ -91,7 +91,7 @@ def repair(monkeypatch, *, cause: str, kind: str = "tcpmux", level: str = "switc
     monkeypatch.setattr(autopilot, "_switch_cut", lambda aid, snap, kinds: run.calls.append(f"switch-cut:{','.join(kinds)}") or switch_cut)
     monkeypatch.setattr(autopilot, "probe_other_iran", lambda aid, snap, k: run.calls.append("probe-other"))
     monkeypatch.setattr(autopilot.freshlook, "look", lambda snap, *a, **k: run.calls.append("fresh-look") or {"text": "fresh look"})
-    monkeypatch.setattr(tunnel_test, "quality", lambda tunnel_id: {"latency_ms": None, "score": now_score})
+    monkeypatch.setattr(tunnel_test, "quality", lambda tunnel_id, speed=True: {"latency_ms": None, "score": now_score})
     monkeypatch.setattr(knowledge, "plan_for", lambda *a, **k: (["tcp", "tcpmux"], []))
     monkeypatch.setattr(knowledge, "recent_failure", lambda *a, **k: False)
     monkeypatch.setattr(knowledge, "remember", lambda *a, **k: None)

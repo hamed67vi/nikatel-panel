@@ -3,6 +3,8 @@ it (latency, jitter, loss over GRE; real download speed through a forwarded port
 Nothing stays on the servers; the result is kept in action_log."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import re
 import threading
 import time
@@ -223,6 +225,23 @@ def purge_leftovers(iran_id: int, foreign_id: int) -> None:
             log.warning("could not purge test leftovers on %s: %s", node.host, e)
 
 
+PULL_CAPPED = (4, 96_000_000)          # (1.69.318) the pull of a Backhaul pair test the Doctor asks for by itself: seconds and bytes at the most (by hand: curl for 12 s, as before)
+_PULL: contextvars.ContextVar[tuple] = contextvars.ContextVar("pair_pull", default=(False, "pair-test"))
+PULL_OF: dict[int, tuple] = {}          # test action id -> (capped?, the name its volume is counted under)
+
+
+@contextlib.contextmanager
+def pull_mode(capped: bool, what: str = "pair-test"):
+    """(1.69.318) Inside the block a Backhaul pair test that is started (`start`) pulls for PULL_CAPPED at the most when `capped`, and its volume is counted under `what`. Every Backhaul pair test pulled one connection for
+    12 seconds with no limit of bytes - 51 pulls and 6 GB in one day, up to 683 MB a pull - and none of it was counted in the day's volume of the tests."""
+    token = _PULL.set((bool(capped), str(what)))
+
+    try:
+        yield
+    finally:
+        _PULL.reset(token)
+
+
 def start(iran_id: int, foreign_id: int, transport: str = "tcpmux", link: str = "gre", install_wg: bool = False) -> int:
     """Validate and start; returns the action id of the test (the build has its own id in the story). `link`: what Backhaul runs over (gre, fou, wg); `install_wg`: the owner asked for this test, so
     wireguard-tools may be installed on a server that lacks it."""
@@ -247,6 +266,7 @@ def start(iran_id: int, foreign_id: int, transport: str = "tcpmux", link: str = 
 
     BUILD_OF[aid] = build_aid
 
+    PULL_OF[aid] = _PULL.get()
     threading.Thread(target=_worker, args=(aid, build_aid, name, iran_id, foreign_id), name=f"tunnel-test-{name}", daemon=True).start()
     return aid
 
@@ -337,6 +357,8 @@ def _run(aid: int, build_aid: int, name: str) -> tuple[bool, str]:
     if build_aid in builder.CANCEL:
         return False, "Stopped by you."
 
+    from . import testbudget
+
     _say(aid, "Built; measuring…")
 
     with session() as db:
@@ -356,8 +378,16 @@ def _run(aid: int, build_aid: int, name: str) -> tuple[bool, str]:
     try:
         run_action(foreign, "speed_sink", {"PORT": str(TEST_PORT)})
         time.sleep(1)
-        pulled = run_script(iran, "speed_pull", {"PORT": str(TEST_PORT)}, timeout=40).strip()
+        capped, what = PULL_OF.pop(aid, (False, "pair-test"))
+
+        if capped:          # (1.69.318: the Doctor's own test - four seconds and 96 MB at the most)
+            pulled = run_script(iran, "speed_pull_capped", {"PORT": str(TEST_PORT), "SECS": str(PULL_CAPPED[0]), "BYTES": str(PULL_CAPPED[1])}, timeout=40).strip()
+        else:
+            pulled = run_script(iran, "speed_pull", {"PORT": str(TEST_PORT)}, timeout=40).strip()
+
         m = re.search(r"SPEED=([\d.]+)", pulled)
+        size = re.search(r"SIZE=(\d+)", pulled)
+        testbudget.spend(int(size.group(1)) if size else 0, what)          # (the pull is test traffic too: it was never counted)
         _say(aid, "Pull: " + " ".join(pulled.split())[:220])              # bytes, seconds, who was on the socket: a number that is too good to be true can be checked
 
         if m and float(m.group(1)) > 0:
@@ -621,7 +651,7 @@ def explain_failure(kind: str, error: str) -> str:
 def compare_start(iran_id: int, foreign_id: int, kinds: list[str], measure: str = "full", source: str = "manual", install_wg: bool = False) -> str:
     """Build the kinds one after the other and measure each. `install_wg`: the OWNER started this (the Compare form, a test in Create tunnel, Test now): a WireGuard kind may install wireguard-tools on a
     server that lacks it. The Doctor's own tests and the night survey never do."""
-    from . import license
+    from . import build_other, license
 
     kinds = [k for k in kinds if k in {k_[0] for k_ in KINDS}] or ["tcpmux"]
     allowed = [k for k in kinds if license.tunnel_kind_allowed(k)]
@@ -644,7 +674,7 @@ def compare_start(iran_id: int, foreign_id: int, kinds: list[str], measure: str 
             jid += "x"
 
         job = {"id": jid, "iran_id": iran_id, "foreign_id": foreign_id, "measure": measure, "source": source, "kinds": kinds, "results": [], "current": "", "current_aid": None, "done": False, "stop": False, "started": int(time.time()),
-               "install_wg": bool(install_wg), "capped": source in CAPPED_SOURCES}
+               "install_wg": bool(install_wg), "capped": source in CAPPED_SOURCES or build_other.automatic_now()}
         _COMPARE[jid] = job
 
         for old in [k for k, v in _COMPARE.items() if v["done"] and time.time() - v["started"] > 7200]:
@@ -668,7 +698,8 @@ def _compare_worker(job: dict) -> None:
             job["current"] = kind
 
             try:
-                aid = start(job["iran_id"], job["foreign_id"], kind_parts(kind)[1], kind_link(kind), bool(job.get("install_wg"))) if kind_parts(kind)[0] == "backhaul" else start_other(job["iran_id"], job["foreign_id"], kind, job.get("measure", "full"), **({"capped": True} if job.get("capped") else {}))
+                with pull_mode(bool(job.get("capped")) or job.get("source") in ("survey", "survey-cold", "survey-verify"), "pair-survey" if str(job.get("source") or "").startswith("survey") else "pair-test"):
+                    aid = start(job["iran_id"], job["foreign_id"], kind_parts(kind)[1], kind_link(kind), bool(job.get("install_wg"))) if kind_parts(kind)[0] == "backhaul" else start_other(job["iran_id"], job["foreign_id"], kind, job.get("measure", "full"), **({"capped": True} if job.get("capped") else {}))
             except (ValueError, RuntimeError, OverflowError) as e:          # (an id the database cannot hold killed this thread: the comparison stayed "running" for ever)
                 job["results"].append({"kind": kind, "ok": False, "error": str(e)[:160]})
                 continue

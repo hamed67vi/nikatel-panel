@@ -64,7 +64,8 @@ def _wire(monkeypatch, tid, quality, bw, mode="fix"):
     monkeypatch.setattr(actions, "doctor_mode", lambda: mode)
     monkeypatch.setattr(livebw, "view", lambda: {str(tid): {"down": 0.0, "up": 0.0, "age": 3}})
     monkeypatch.setattr(tunnels, "check_tunnel", lambda i, fresh_ext=False, quick=False: calls["checked"].append((i, fresh_ext)))
-    monkeypatch.setattr(tunnel_test, "quality", lambda i: quality)
+    monkeypatch.setattr(tunnel_test, "quality", lambda i, speed=True: quality)
+    monkeypatch.setattr(bandwidth, "_proof", lambda i: None)          # (no small pull could be asked: the full measurement decides, as before 1.69.318 - the light look has its own tests)
     monkeypatch.setattr(bandwidth, "measure", lambda i: bw)
     monkeypatch.setattr(bandwidth, "_investigate_later", lambda i: calls["looked"].append(i))
     monkeypatch.setattr(autopilot, "smart_fix_start", lambda i, level="switch", source="manual": calls["fixed"].append((i, level, source)) or 7)
@@ -110,7 +111,7 @@ def test_the_users_coming_back_clear_the_mark_and_a_failed_ping_test_does_not_st
     view = {str(tid): {"down": 0.0, "up": 0.0, "age": 3}}
     calls = _wire(monkeypatch, tid, {}, ({"down": 500.0, "state": "ok"}, ""))
     monkeypatch.setattr(livebw, "view", lambda: view)
-    monkeypatch.setattr(tunnel_test, "quality", lambda i: (_ for _ in ()).throw(ValueError("no GRE link to measure")))
+    monkeypatch.setattr(tunnel_test, "quality", lambda i, speed=True: (_ for _ in ()).throw(ValueError("no GRE link to measure")))
     bandwidth._zero_watch()
 
     with session() as db:

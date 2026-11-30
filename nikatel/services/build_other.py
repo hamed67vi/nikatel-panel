@@ -8,6 +8,8 @@ measured through the real tunnel at any time.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import re
 import secrets
@@ -723,7 +725,7 @@ def start_build(iran_id: int, foreign_id: int, ports_text: str, kind: str, trans
             db.add(entry)
             db.flush()
             aid = entry.id
-            b = Build(aid, kind, iran, foreign, ports, transport, opts, name=forced_name, measure=measure, capped=bool(capped), standby_of=standby_of, hidden_key=hidden_key, extra_record=dict(extra_record or {}))
+            b = Build(aid, kind, iran, foreign, ports, transport, opts, name=forced_name, measure=measure, capped=bool(capped or _AUTO.get()), standby_of=standby_of, hidden_key=hidden_key, extra_record=dict(extra_record or {}))
             db.expunge(iran)
             db.expunge(foreign)
 
@@ -1023,6 +1025,38 @@ PAIR_STREAM_CAP = (24_000_000, 20_000_000)
 PAIR_ONE_CAP = (96_000_000, 32_000_000)
 
 
+_DOOR_CAP: contextvars.ContextVar[bool] = contextvars.ContextVar("door_cap", default=False)
+_AUTO: contextvars.ContextVar[bool] = contextvars.ContextVar("automatic_build", default=False)
+
+
+@contextlib.contextmanager
+def automatic():
+    """(1.69.318) Inside the block a build or a pair test is the Doctor's OWN (a repair, a change of type, a move): the speed test of what it starts stops a stream by bytes too (`capped`, PAIR_STREAM_CAP / PAIR_ONE_CAP: 480 MB
+    a test at the most, where a line of 1 Gb/s moved well over 1 GB). What the owner starts by hand (Create tunnel, Compare, Test now) is outside it and keeps its full size."""
+    token = _AUTO.set(True)
+
+    try:
+        yield
+    finally:
+        _AUTO.reset(token)
+
+
+def automatic_now() -> bool:
+    return _AUTO.get()
+
+
+@contextlib.contextmanager
+def capped_door():
+    """(1.69.318) Inside the block the speed test through the test door of a LIVE tunnel (`quality`) stops a stream by BYTES as well as by seconds (PAIR_STREAM_CAP, the cap the Doctor's own pair tests have had since 1.69.282:
+    eight connections read the same as the whole four seconds within the run-to-run noise). The bandwidth job and the look into a silent tunnel ask it; a test the owner asks for by hand does not."""
+    token = _DOOR_CAP.set(True)
+
+    try:
+        yield
+    finally:
+        _DOOR_CAP.reset(token)
+
+
 def _measure(b: Build, iran: Node, key: str) -> None:
     from . import testbudget
 
@@ -1264,6 +1298,15 @@ def _build(b: Build) -> None:
                  + (f", {b.quality.get('latency_ms')} ms" if b.quality.get("latency_ms") is not None else "") + ".", b.name)
 
     check_tunnel(tid)
+
+    if b.measure == "full" and not is_temp(b.name) and not b.standby_of and b.quality.get("down_mbps") is not None:          # (1.69.318: the speed test of the build IS the first bandwidth sample of the tunnel - the bandwidth
+        try:                                                                                                                    # job used to ask the same test again a minute later, because the row had "no number yet")
+            from . import bandwidth
+
+            bandwidth.note_quality(tid, b.quality)
+        except Exception:
+            log.exception("the first bandwidth sample of tunnel %s could not be kept", tid)
+
     _say(aid, f"Tunnel {b.name} is ready.", done=True, ok=True)
 
 
@@ -1399,7 +1442,7 @@ def quality(tunnel_id: int, secs: float = 4) -> dict:
     from . import testbudget
 
     with testbudget.purpose("tunnel-test"), livebw.quiet(tunnel_id, 60 if secs > 0 else 1):                     # (the test moves data over the link: that is not the users' - the live numbers wait for it; pings move nothing)
-        q = _probe(iran, port, key, secs=secs, streams=8, pings=30, to=2.5)
+        q = _probe(iran, port, key, secs=secs, streams=8, pings=30, to=2.5, **({"cap": PAIR_STREAM_CAP} if secs > 0 and _DOOR_CAP.get() else {}))
 
     if q.get("error") or q.get("latency_ms") is None:
         raise RuntimeError("no data passes through the tunnel right now" + (f" ({q['error']})" if q.get("error") else ""))

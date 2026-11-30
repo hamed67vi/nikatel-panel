@@ -291,7 +291,7 @@ def test_a_cut_tunnel_that_the_smart_repair_swaps_to_another_type_keeps_the_wish
     monkeypatch.setattr(ap, "_build_kind", lambda *a, **k: 1)
     monkeypatch.setattr(failover, "after_ladder", lambda *a, **k: False)
     monkeypatch.setattr(ap, "probe_other_iran", lambda *a, **k: None)
-    monkeypatch.setattr(tunnel_test, "quality", lambda tid: {})
+    monkeypatch.setattr(tunnel_test, "quality", lambda tid, speed=True: {})
     tid, _, _ = tunnel("cb-cut", kind=("backhaul", "tcpmux"), state="down")
     assert ap.smart_fix(9, tid, "switch", "auto") is True
     e = comeback.wants()["cb-cut"]

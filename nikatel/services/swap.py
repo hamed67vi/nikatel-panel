@@ -451,7 +451,7 @@ def _work(aid: int, snap: dict, cur: str, kind: str, why: str, before: float, sa
         with session() as db:
             new_id = db.scalar(select(Tunnel.id).where(Tunnel.name == name))
 
-        bw, _ = bandwidth.measure(new_id)
+        bw, _ = bandwidth.measure_or_recent(new_id)
         got = float(bw.get("down") or 0)
         after = f" It gives {got:g} Mb/s in the Doctor's test now (before: {before:g})."
 

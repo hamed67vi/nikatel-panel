@@ -667,7 +667,8 @@ def _build_kind(snap: dict, iran_id: int, foreign_id: int, kind: str, opts: dict
 
         return _start_when_free(lambda: builder.start_build(iran_id, foreign_id, snap["ports"], tr, forced_name=snap["name"], opts=o))
 
-    return _start_when_free(lambda: build_other.start_build(iran_id, foreign_id, snap["ports"], k, tr, opts or {}, forced_name=snap["name"]))
+    with build_other.automatic():          # (1.69.318: the Doctor's own build - its speed test stops a stream by bytes too)
+        return _start_when_free(lambda: build_other.start_build(iran_id, foreign_id, snap["ports"], k, tr, opts or {}, forced_name=snap["name"]))
 
 
 def _replace(aid: int, tunnel_id: int, iran_id: int, foreign_id: int, kind: str, why: str, skip_offline: bool = False, snap: dict | None = None, first: bool = True, restore: bool = True,
@@ -974,7 +975,9 @@ def _recommend_now(aid: int, iran_id: int, foreign_id: int, kinds: list[str], pa
         knowledge.yield_slot()               # (a survey of the pair gives the place up: the repair is more urgent than knowing)
 
         try:
-            jid = tunnel_test.compare_start(iran_id, foreign_id, kinds, measure=measure)
+            with build_other.automatic():          # (1.69.318: the pair test of a repair is the Doctor's own - capped, and the pull of a Backhaul kind is short)
+                jid = tunnel_test.compare_start(iran_id, foreign_id, kinds, measure=measure)
+
             break
         except (ValueError, RuntimeError) as e:
             if "still running" not in str(e) or time.time() > end_wait:
@@ -1392,7 +1395,7 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
                 healed, step_kind = True, fast_kind
             elif lossy:
                 try:
-                    q = tunnel_test.quality(tunnel_id)
+                    q = tunnel_test.quality(tunnel_id, speed=False)          # (1.69.318: no speed is read from it - the pings only)
                     current = tunnel_test.score(q.get("latency_ms"), q.get("jitter_ms"), q.get("loss_pct"), None) if q.get("latency_ms") is not None else q.get("score")      # (by delay and loss, like the candidates: no speed in it)
                     _say(aid, f"The current tunnel scores {current}/100 by delay and loss; a candidate must beat it by {BETTER_BY} points.")
                 except (ValueError, SSHError, RuntimeError) as e:          # (no data passes right now: the live measurement refuses - the repair goes on)
@@ -1530,7 +1533,9 @@ def probe_other_iran(aid: int, snap: dict, kind: str) -> None:
 
     for _ in range(60):                                   # one tunnel test at a time
         try:
-            jid = tunnel_test.compare_start(other["id"], snap["foreign_id"], [test_kind], measure="full")
+            with build_other.automatic():
+                jid = tunnel_test.compare_start(other["id"], snap["foreign_id"], [test_kind], measure="full")
+
             break
         except (ValueError, RuntimeError) as e:
             if "still running" not in str(e):

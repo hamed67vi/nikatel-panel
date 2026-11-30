@@ -806,12 +806,13 @@ def test_a_test_of_five_to_nineteen_is_very_slow_now_and_the_ratio_of_faster_kin
 def test_a_tunnel_with_a_problem_is_not_left_for_the_next_turn_of_ninety_minutes(monkeypatch):
     """The owner, 2026-10-19: "when a tunnel has a problem, do not wait for the next sample - do the tests". A very slow test nobody has judged, and a tunnel the quality test calls poor, are measured again soon."""
     later = NOW + 5000
-    young, _, _, _ = make_tunnel("pb-young", bw={**good_history(0.7, n=3), "state": "learning", "down": 0.7, "at": NOW - 400, "next_at": later})            # (the schedule of before 1.69.15: 90 minutes)
+    young, _, _, _ = make_tunnel("pb-young", bw={**good_history(0.7, n=3), "state": "learning", "suspect": True, "down": 0.7, "at": NOW - 400, "next_at": later})            # (the schedule of before 1.69.15: 90 minutes)
+    proven, _, _, _ = make_tunnel("pb-proven", bw={**good_history(0.7, n=3), "state": "learning", "suspect": False, "down": 0.7, "at": NOW - 400, "next_at": later})          # (1.69.318: the little test reads low while the users carry more: no test every minute)
     poor, _, _, _ = make_tunnel("pb-poor", bw={**good_history(300.0), "at": NOW - 700, "next_at": later}, record={"quality": {"score": 25, "latency_ms": 360.0}})
     fine, _, _, _ = make_tunnel("pb-fine", bw={**good_history(300.0), "at": NOW - 700, "next_at": later}, record={"quality": {"score": 60}})
     slow_known, _, _, _ = make_tunnel("pb-slow", bw={**good_history(0.7, n=3), "state": "slow", "slow": {"since": NOW - 900, "now": 0.7}, "down": 0.7, "at": NOW - 700, "next_at": later}, record={"quality": {"score": 20}})
     fast, _, _, _ = make_tunnel("pb-fast", bw={**good_history(300.0), "at": NOW - 100, "next_at": later}, record={"quality": {"score": 20}})                  # (measured 100 s ago: not yet)
-    assert sorted(bandwidth._due(NOW)) == sorted([young, poor])                                                                                            # young: 3 min after its test; poor: 10 min after its test
+    assert proven not in bandwidth._due(NOW) and sorted(bandwidth._due(NOW)) == sorted([young, poor])                                                                                            # young: 3 min after its test; poor: 10 min after its test
     assert sorted(bandwidth._due(NOW + 300)) == sorted([young, poor, fast]) or sorted(bandwidth._due(NOW + 300)) == sorted([young, poor])
     assert fine not in bandwidth._due(NOW + 4000) and slow_known not in bandwidth._due(NOW)                                                                # (a good score waits its turn; a confirmed slow one is on its own 20-minute watch)
 

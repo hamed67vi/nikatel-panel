@@ -217,7 +217,7 @@ def _spawn(name: str, tunnel_id: int) -> int:
 
 def _score_of(tunnel_id: int) -> float | None:
     """The running tunnel's score by delay and loss alone (the way the candidates are scored, so the two numbers can be compared)."""
-    q = tunnel_test.quality(tunnel_id)
+    q = tunnel_test.quality(tunnel_id, speed=False)          # (1.69.318: the score is made of the delay and the loss - through a test door the default asked a full speed test for it)
     return tunnel_test.score(q.get("latency_ms"), q.get("jitter_ms"), q.get("loss_pct"), None) if q.get("latency_ms") is not None else q.get("score")
 
 

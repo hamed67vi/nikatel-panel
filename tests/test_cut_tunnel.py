@@ -236,7 +236,7 @@ def test_a_lossy_tunnel_whose_own_measurement_refuses_is_still_repaired(monkeypa
     tid, _, _ = world("fl-ir1")
     said, attempts = fake_repair(monkeypatch, {**GRE_CUT, "cause": "lossy_route", "state": "degraded", "kind": "bp:wssmux", "where": "pair_route"}, works={"chisel:tls"})
     tests = []
-    monkeypatch.setattr(tunnel_test, "quality", lambda tid: (_ for _ in ()).throw(RuntimeError("no data passes through the tunnel right now")))
+    monkeypatch.setattr(tunnel_test, "quality", lambda tid, speed=True: (_ for _ in ()).throw(RuntimeError("no data passes through the tunnel right now")))
     monkeypatch.setattr(ap, "_wait_quiet", lambda aid, tid: True)
     monkeypatch.setattr(ap, "_recommend_now", lambda aid, iran_id, foreign_id, kinds, patience=1200, first_ok=False: tests.append((list(kinds), first_ok)) or [
         {"kind": "chisel:tls", "ok": False, "score": 39, "latency_ms": 160.0, "loss_pct": 0.0}])

@@ -881,6 +881,30 @@ ping -c 30 -i $V -W 1 $I '@PEER@' 2>&1 | grep -E 'time=|packets transmitted'
 echo "WHO $(ss -tnpH state established '( dport = :@PORT@ or sport = :@PORT@ )' 2>/dev/null | head -3 | tr '\n' ';')"
 """, {"PORT": r"^\d{1,5}$"}),
 
+    # (1.69.318) the same pull with a limit of seconds AND of bytes (the Doctor's own pair tests): python3, because curl cannot stop an endless answer by its size. Same line of numbers as speed_pull.
+    "speed_pull_capped": (r"""python3 - '@PORT@' '@SECS@' '@BYTES@' <<'__NK_PY__'
+import socket, sys, time
+port, secs, cap = int(sys.argv[1]), float(sys.argv[2]), int(sys.argv[3])
+n, t0, code = 0, time.time(), "000"
+try:
+    s = socket.create_connection(("127.0.0.1", port), timeout=5)
+    s.settimeout(3)
+    s.sendall(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+    t0 = time.time()
+    while n < cap and time.time() - t0 < secs:
+        d = s.recv(262144)
+        if not d:
+            break
+        n += len(d)
+        code = "200"
+    s.close()
+except OSError:
+    pass
+dt = max(time.time() - t0, 0.001)
+print("SPEED=%.0f SIZE=%d TIME=%.3f CODE=%s" % (n / dt, n, dt, code))
+__NK_PY__
+""", {"PORT": r"^\d{1,5}$", "SECS": r"^\d{1,2}$", "BYTES": r"^\d{1,10}$"}),
+
     # the last log lines of a unit
     "unit_log": (r"""journalctl -u '@UNIT@' -n 8 --no-pager 2>/dev/null | cut -c1-180
 """, {"UNIT": r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\.service|\.timer)?$"}),

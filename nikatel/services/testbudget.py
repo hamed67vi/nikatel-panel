@@ -83,7 +83,7 @@ def limit_bytes() -> int:
 
 def spend(nbytes, what: str = "probe", now: int | None = None) -> None:
     """Count what a test moved, under the name of what asked for it (1.69.282: `bandwidth` the job that measures a tunnel, `pair-survey` the Doctor's speed test of a pair, `pair-test` and `new-tunnel` the tests the owner asked for
-    or a repair needed, `tunnel-test`, `tunnel-speed`; the tests are counted too, per name). Never raises: a speed test is not stopped by its own bookkeeping."""
+    or a repair needed, `tunnel-test`, `tunnel-speed`, `silent-look` the small pull of the look into a tunnel nobody uses; the tests are counted too, per name). Never raises: a speed test is not stopped by its own bookkeeping."""
     try:
         n = int(nbytes or 0)
     except (TypeError, ValueError):

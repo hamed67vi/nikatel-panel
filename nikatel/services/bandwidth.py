@@ -165,6 +165,23 @@ def verdict(down: float | None, ref: float | None, slow_line: float = SLOW_MBPS)
     return "drop" if ratio < DROP_RATIO else "low" if ratio < LOW_RATIO else "ok"
 
 
+WATCH_HOUR = 3600            # (1.69.318) a drop (or a very slow tunnel) that is older than an hour is measured this often ...
+WATCH_OLD = 6 * 3600         # ... until it is this old ...
+WATCH_LONG = 3 * 3600        # ... and this often after that
+
+
+def watch_after(since, now: int, down: float | None = None) -> int:
+    """Pure (1.69.318): seconds until the next measurement of a tunnel whose drop (or very slow state) began at `since`: WATCH_AFTER (20 minutes) in its first hour, an hour until it is six hours old, three hours after. Every
+    watch of a tunnel with a test door is a full speed test (a third of a GB and more through a fast door), and a drop that lasted a day was measured 72 times to hear the same answer (the owner, 2026-11-30: "the same things
+    must not be tested again and again"). A STALL (nothing moves: `down` under STALL_MBPS) keeps the 20 minutes - its test moves nothing, and the state of the tunnel leans on a fresh one (STALL_FRESH). The users bring the
+    test of an old drop forward themselves: when they carry the usual level again it is measured an hour after its last test, not three (`_due`)."""
+    if down is not None and float(down) < STALL_MBPS:
+        return WATCH_AFTER
+
+    age = int(now) - int(since or now)
+    return WATCH_AFTER if age < WATCH_HOUR else WATCH_HOUR if age < WATCH_OLD else WATCH_LONG
+
+
 def add_sample(bw: dict | None, now: int, down: float, up: float | None, how: str, ping: float | None = None, loss: float | None = None, slow_line: float = SLOW_MBPS, live: float | None = None) -> tuple[dict, str]:
     """Pure: (the new `bw` of the tunnel, what changed: "" | "drop" | "slow" | "recovered") after one sample. The sample is judged against the level BEFORE it, so a drop never pulls its own reference down.
     "slow": the tunnel is VERY slow (two tests in a row under SLOW_MBPS, no usual level that could call it a drop) - it was never fast, so nothing dropped; it ends when a test gives SLOW_OVER."""
@@ -192,7 +209,7 @@ def add_sample(bw: dict | None, now: int, down: float, up: float | None, how: st
             else:
                 drop = {**drop, "now": round(down, 1)}
 
-            suspect, next_at = False, now + WATCH_AFTER
+            suspect, next_at = False, now + watch_after((drop or slow).get("since"), now, down)
         else:
             suspect, next_at = True, now + CONFIRM_AFTER           # the first sample under the line: measured again soon before anybody is told
     elif v == "slow" and not drop:
@@ -203,7 +220,7 @@ def add_sample(bw: dict | None, now: int, down: float, up: float | None, how: st
             else:
                 slow = {**slow, "now": round(down, 1)}
 
-            suspect, next_at = False, now + WATCH_AFTER
+            suspect, next_at = False, now + watch_after((drop or slow).get("since"), now, down)
         else:
             suspect, next_at = True, now + SLOW_CONFIRM_AFTER      # the first very slow sample: measured again within a minute, nobody is told yet
     else:
@@ -213,14 +230,14 @@ def add_sample(bw: dict | None, now: int, down: float, up: float | None, how: st
             drop, change = None, "recovered"
         elif drop:
             drop = {**drop, "now": round(down, 1)}
-            next_at = now + WATCH_AFTER
+            next_at = now + watch_after(drop.get("since"), now, down)
 
         if slow and not drop:
             if down >= max(SLOW_OVER, 1.6 * slow_line):
                 slow, change = None, "recovered"
             else:
                 slow = {**slow, "now": round(down, 1)}
-                next_at = now + WATCH_AFTER
+                next_at = now + watch_after(slow.get("since"), now)
 
     hist.append([now, round(down, 1), None if up is None else round(up, 1)])
     hist = hist[-KEEP:]
@@ -485,6 +502,23 @@ def measure(tunnel_id: int) -> tuple[dict, str]:
             _MEASURING.discard(tunnel_id)
 
 
+FRESH_REUSE = 600            # (1.69.318) a number this young is used as it is by a flow that has just built the tunnel (`measure_or_recent`)
+
+
+def measure_or_recent(tunnel_id: int) -> tuple[dict, str]:
+    """(1.69.318) The bandwidth of a tunnel for a flow that has just built it (a swap, a move): its own build measured it through the test door a moment ago and that number is its first sample - it is used as it is when it
+    is the build's own (taken through the door, after the row was made: never a number carried over from an older tunnel of the same name) and younger than FRESH_REUSE; otherwise one measurement (`measure`)."""
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id) if tunnel_id is not None else None
+        bw = dict((t.record or {}).get("bw") or {}) if t is not None else {}
+        made = int(t.created_at or 0) if t is not None else 0
+
+    if bw.get("down") is not None and bw.get("how") == "door" and int(bw.get("at") or 0) >= made and time.time() - int(bw.get("at") or 0) <= FRESH_REUSE:
+        return bw, ""
+
+    return measure(tunnel_id)
+
+
 def _measure(tunnel_id: int) -> tuple[dict, str]:
     from . import build_other
 
@@ -685,7 +719,7 @@ def _users_suffer(tunnel_id: int) -> bool:
 def _due(now: int) -> list[int]:
     """The tunnels to measure, the one that waited longest first: up, with a GRE link or a test door, not measured for `every()` (10 days, 1.69.280; or asked for sooner by `next_at`) - and, on the usual
     rhythm, not proven by their own users (`users_prove`): a drop, a very slow tunnel, a poor score and a tunnel never measured are looked at whatever the users carry."""
-    out, usual = [], {}
+    out, usual, waiting = [], {}, {}
 
     with session() as db:
         for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True), Tunnel.state.in_(("up", "degraded")))):         # (a tunnel that is only unstable carries its users: its bandwidth is the thing to see)
@@ -702,13 +736,17 @@ def _due(now: int) -> list[int]:
             if at:
                 q = (t.record or {}).get("quality") or {}
 
-                if bw.get("state") == "learning" and float(bw.get("down") if bw.get("down") is not None else 99) < SLOW_MBPS:
+                if bw.get("state") == "learning" and bw.get("suspect", True) and float(bw.get("down") if bw.get("down") is not None else 99) < SLOW_MBPS:          # (1.69.318: only a sample that WAITS for its second one - a little test that
+                    # reads low while the users carry more ("learning" with `suspect` False: add_sample) was asked again every minute for ever, 100 tests a day on one tunnel; a sample of before the flag existed has no key: as before)
                     nxt, early = min(nxt, at + SLOW_CONFIRM_AFTER), True               # a very slow test that nobody has judged (the first of a pair, or one of a schedule from before 1.69.15) is not left for the next turn
                 elif bw.get("state") not in ("drop", "slow") and poor_after(q.get("score"), bw.get("q")) is not None:
                     nxt, early = min(nxt, at + poor_after(q.get("score"), bw.get("q"))), True        # a tunnel the quality test calls poor is measured again soon: "when a tunnel has a problem, do not wait for the next sample" (the owner, 2026-10-19) - 1.69.282: soon when it is NEWLY poor, every POOR_AGAIN when it was poor at its last test too
 
             if at and not early:
                 nxt, early = users_due(((t.record or {}).get("ux") or {}), at, nxt, now)          # (1.69.310: users who suffer: a fresh number every few hours, not every 10 days)
+
+            if at and bw.get("state") in ("drop", "slow") and at + WATCH_HOUR <= now < nxt:          # (1.69.318: the watch of an old drop comes every three hours - an hour after its last test when the users themselves say it is over)
+                waiting[t.id] = (at, max(ALIVE_MBPS, LOW_RATIO * float((bw.get("drop") or {}).get("from") or bw.get("ref") or 0)) if bw.get("state") == "drop" else SLOW_OVER)
 
             if now >= nxt:
                 out.append((at, t.id))
@@ -717,7 +755,8 @@ def _due(now: int) -> list[int]:
                     usual[t.id] = bw.get("ref") or bw.get("down")           # (on the usual rhythm: the users may prove it; a new tunnel has no users to prove it by)
 
     proven = {tid for tid, ref in usual.items() if users_prove(ref, _live_peak(tid, now))}
-    return [i for _, i in sorted(out) if i not in proven]
+    back = [(at, tid) for tid, (at, level) in waiting.items() if (_live_peak(tid, now) or 0.0) >= level]          # (the users carry the usual level again: the drop is probably over - measured now, not two hours later)
+    return [i for _, i in sorted(out + back) if i not in proven]
 
 
 def _no_sample(tunnel_id: int) -> bool:
@@ -759,7 +798,7 @@ def run() -> None:
     if get_settings().read_only or jobs.stopping():
         return
 
-    from . import autopilot
+    from . import autopilot, build_other
 
     quiet = autopilot.quiet_now()
 
@@ -801,7 +840,9 @@ def run() -> None:
             _RUNNING.add(tid)
 
         try:
-            bw, change = measure(tid)
+            with build_other.capped_door():          # (1.69.318: the job's own test of a tunnel with a test door stops a stream by bytes too - a test the owner asks for does not)
+                bw, change = measure(tid)
+
             log.info("bandwidth of tunnel %s: %s Mb/s (usual %s) %s", tid, bw.get("down"), bw.get("ref"), bw.get("state"))
 
             if quiet:
@@ -1306,13 +1347,16 @@ def _upgrade_check(tunnel_id: int) -> None:
 # ------------------------------------------------------------------ a tunnel that nobody uses
 ZERO_MBPS = 0.05          # what the users use under this: nobody uses the tunnel
 ZERO_AFTER = 5 * 60       # ... for this long (the live reader reads every 30 s even when nobody looks at the page)
-ZERO_GAP = 3 * 3600       # a silent tunnel is looked into again at most this often (a test carries up to 120 MB: an idle tunnel must not be tested all day)
+ZERO_GAP = 3 * 3600       # a silent tunnel is looked into again at most this often ...
+ZERO_CALM = 6 * 3600      # (1.69.318) ... and this often when the last look found nothing wrong
+PROOF_BYTES = (4_000_000, 1_000_000)          # (1.69.318) the small pull of that look: a connection pulls (and, through a door, pushes) this much at most ...
+PROOF_SECS = 2            # ... for this long at most: about 10 MB in all, where the full speed test of a fast door moves a third of a GB and more
 LOSS_BAD = 5.0            # packets lost (%): a problem
 PING_HIGH_RATIO, PING_HIGH_EXTRA_MS = 2.0, 60.0          # the ping is a problem when it is this many times its usual AND this much more
 _ZERO: dict[int, dict] = {}
 
 
-def zero_step(entry: dict | None, now: int, use: float | None, up: bool) -> tuple[dict | None, bool]:
+def zero_step(entry: dict | None, now: int, use: float | None, up: bool, last: int | None = None, gap: int = ZERO_GAP) -> tuple[dict | None, bool]:
     """Pure: one turn of the watch for one tunnel - (its new state, look now?). The state is None while the tunnel is down, has no reading, or its users use something (the silence starts again); otherwise
     {"since": when the silence began, "looked": when the Doctor last looked into it}. Look when the silence has lasted ZERO_AFTER and the last look is older than ZERO_GAP."""
     if not up or use is None or use >= ZERO_MBPS:
@@ -1320,7 +1364,9 @@ def zero_step(entry: dict | None, now: int, use: float | None, up: bool) -> tupl
 
     e = dict(entry or {})
     e.setdefault("since", now)
-    look = now - int(e["since"]) >= ZERO_AFTER and ("looked" not in e or now - int(e["looked"]) >= ZERO_GAP)
+    looked = max(int(e.get("looked") or 0), int(last or 0))          # (1.69.318: `last` = the last look as the RECORD of the tunnel keeps it - the entry is dropped whenever the silence is interrupted for a moment and at every restart
+    # of the panel, and a look came again five minutes later: 174 looks in one day on 13 tunnels; `gap` = ZERO_CALM after a look that found nothing wrong)
+    look = now - int(e["since"]) >= ZERO_AFTER and (not looked or now - looked >= gap)
 
     if look:
         e["looked"] = now
@@ -1381,12 +1427,57 @@ def _usual_ping(tunnel_id: int) -> float | None:
     return rtts[len(rtts) // 2] if len(rtts) >= 20 else None
 
 
+def _zero_note(tunnel_id: int, now: int, clean: bool | None) -> None:
+    """(1.69.318) When the Doctor last looked into this tunnel while nobody used it, and whether it found nothing wrong (`clean`; None = the look has only started: the last word stays) - kept in the RECORD of the tunnel,
+    key `zero`, so that the next look waits its ZERO_GAP / ZERO_CALM whatever happens to the memory of the watch."""
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+
+        if t is not None:
+            old = dict((t.record or {}).get("zero") or {})
+            t.record = {**(t.record or {}), "zero": {"at": int(now), "clean": bool(old.get("clean")) if clean is None else bool(clean)}}
+
+
+def _proof(tunnel_id: int) -> float | None:
+    """(1.69.318) The small pull of the look into a tunnel nobody uses: does data MOVE through it? Two connections pull PROOF_BYTES[0] each at most (through a test door they also push PROOF_BYTES[1]), for PROOF_SECS at most:
+    about 10 MB, where the full test of a fast door moves a third of a GB and more. The number is NOT a sample of the bandwidth (a short pull reads low on a fast line): the look only compares it with SLOW_MBPS, and asks
+    the full measurement when it is under it. None: it could not be asked (no door and no sink yet, or no answer) - the full measurement decides then, as before."""
+    from . import build_other
+
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+
+        if t is None:
+            return None
+
+        rec, sec = t.record or {}, t.secrets or {}
+        door = bool(rec.get("test_port") and sec.get("test_key"))
+        port, key, bw_key = int(rec.get("test_port") or 0), str(sec.get("test_key") or ""), str(sec.get("bw_key") or "")
+        target = _target(t)
+        iran = Node(t.iran.host, t.iran.ssh_user, t.iran.ssh_port)
+
+    try:
+        with testbudget.purpose("silent-look"), livebw.quiet(tunnel_id, 10):
+            if door:
+                d = build_other._probe(iran, port, key, secs=PROOF_SECS, streams=2, pings=1, to=2.5, cap=PROOF_BYTES)
+            elif target is not None and bw_key:
+                params = {"PORT": str(LINK_PORT), "SECS": str(PROOF_SECS), "STREAMS": "2", "PINGS": "1", "KEY": bw_key, "TO": "2.0", "HOST": target["peer"], "BYTES": str(PROOF_BYTES[0]), "DIR": "d", "UDPN": "0"}
+                d = build_other.parse_probe(run_script(iran, "probe_run", params, timeout=30))
+            else:
+                return None
+    except (RuntimeError, SSHError, ValueError) as e:
+        log.info("the small pull through the silent tunnel %s: %s", tunnel_id, str(e)[:120])
+        return None
+
+    return None if d.get("error") or d.get("down_mbps") is None else float(d["down_mbps"])
+
+
 def _zero_look(tunnel_id: int, name: str, silent_for: int) -> None:
     """The Doctor looks FULLY into a tunnel that is up but that nobody uses (the owner, 2026-10-21: "a tunnel nobody uses may be at an hour when the users are truly not there - check and test it completely, and if it
     really has a problem, fix it"; a config was cut and its tunnel said connected): a fresh look at the tunnel with the test of another Iran server through its port, the pings (latency, jitter, loss) and, where the
     tunnel has a test door, the speed a user gets, what it can carry now, and the ping against its usual. Something wrong: the Doctor fixes it now (restart, rebuild, another type - the best for the USER first, see
     `userscore`) - nobody is on it to be cut. Nothing wrong: it says so, with the numbers, and that the users are quiet or their trouble is beyond the tunnel."""
-    from . import autopilot, tunnel_test, userscore
+    from . import autopilot, build_other, tunnel_test, userscore
     from .tunnels import check_tunnel
 
     with _LOCK:
@@ -1396,6 +1487,7 @@ def _zero_look(tunnel_id: int, name: str, silent_for: int) -> None:
         _RUNNING.add(tunnel_id)
 
     try:
+        _zero_note(tunnel_id, int(time.time()), None)          # (the look counts from its START: one that fails half way is not asked again five minutes later)
         check_tunnel(tunnel_id, fresh_ext=True)
 
         with session() as db:
@@ -1403,12 +1495,26 @@ def _zero_look(tunnel_id: int, name: str, silent_for: int) -> None:
             state, err, rtt, d = (t.state, t.last_error, t.rtt_ms, dict(t.detail or {})) if t is not None else ("", "", None, {})
 
         try:
-            q = tunnel_test.quality(tunnel_id)
+            q = tunnel_test.quality(tunnel_id, speed=False)          # (1.69.318: the pings only - the speed of the last full test stays in it; this look used to ask a full speed test here AND a second one in `measure` below)
         except (ValueError, RuntimeError, SSHError) as e:
             log.info("the pings of the silent tunnel %s: %s", tunnel_id, str(e)[:120])
             q = {}
 
-        bw, change = measure(tunnel_id)
+        proof = _proof(tunnel_id)
+
+        with session() as db:
+            t = db.get(Tunnel, tunnel_id)
+            last = dict((t.record or {}).get("bw") or {}) if t is not None else {}
+
+        full = not (proof is not None and proof >= SLOW_MBPS and last.get("down") is not None and last.get("state") not in ("drop", "slow"))          # (a speed test only when it is needed: the small pull moved too little,
+        # could not be asked, or the tunnel has no number yet / is in a drop already)
+
+        if full:
+            with build_other.capped_door():
+                bw, change = measure(tunnel_id)
+        else:
+            bw, change = last, ""
+
         ping = q.get("latency_ms") if q.get("latency_ms") is not None else rtt
         loss = q.get("loss_pct") if q.get("loss_pct") is not None else d.get("loss_pct")
         carries = bw.get("down")
@@ -1417,7 +1523,9 @@ def _zero_look(tunnel_id: int, name: str, silent_for: int) -> None:
         problems = silent_problems(f)
         user = userscore.user_score({"latency_ms": ping, "jitter_ms": q.get("jitter_ms"), "loss_pct": loss, "down_mbps": q.get("down_mbps") if q.get("down_mbps") is not None else carries, "down1_mbps": q.get("down1_mbps")})
         mins = max(1, int(silent_for) // 60)
-        said = f"ping {_mbps_text(ping)} ms, {_mbps_text(loss) if loss is not None else '?'} % lost, it carries {_mbps_text(carries)} Mb/s, what a user gets {user}/100"
+        said = (f"ping {_mbps_text(ping)} ms, {_mbps_text(loss) if loss is not None else '?'} % lost, " + (f"it carries {_mbps_text(carries)} Mb/s" if full else f"a small pull moved data ({_mbps_text(proof)} Mb/s over a few MB), its last speed test gave {_mbps_text(carries)} Mb/s")
+                + f", what a user gets {user}/100")
+        how = "checked it fully" if full else "checked it"
         fixing = False
 
         if problems:
@@ -1428,19 +1536,20 @@ def _zero_look(tunnel_id: int, name: str, silent_for: int) -> None:
                 except (ValueError, RuntimeError) as e:
                     log.info("the fix of the silent tunnel %s did not start: %s", tunnel_id, str(e)[:120])
 
-            note = f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}) and found: " + "; ".join(problems) + (". It is fixing it now." if fixing else ".")
+            note = f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor {how} ({said}) and found: " + "; ".join(problems) + (". It is fixing it now." if fixing else ".")
         else:
             cap = bw.get("cap") or {}
 
             if cap.get("capped"):
-                note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}): the tunnel itself is sound, but {cap['text']}. "
+                note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor {how} ({said}): the tunnel itself is sound, but {cap['text']}. "
                         "A limit of the route like this is not cured by a restart or another type; a different Iran server or foreign server is the cure.")
             else:
-                note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor checked it fully ({said}): nothing is wrong with the tunnel. If the users say it does not work, the problem is "
+                note = (f"Nobody has used it for {mins} minutes (it may be a quiet hour). The Doctor {how} ({said}): nothing is wrong with the tunnel. If the users say it does not work, the problem is "
                         "beyond it (their configs, the CDN in front of the Iran server, the foreign server's internet) - look at the configs that use this tunnel.")
 
 
         now = int(time.time())
+        _zero_note(tunnel_id, now, not problems)
         _silent_set(tunnel_id, {"since": now - int(silent_for), "looked_at": now, "carries": carries, "ping": ping, "loss": loss, "user": user, "bad": bool(problems), "problems": problems, "fixing": fixing, "note": note})
 
         with session() as db:
@@ -1475,15 +1584,15 @@ def _zero_watch() -> None:
     view = livebw.view()
 
     with session() as db:
-        rows = [(t.id, t.name, bool((t.record or {}).get("silent"))) for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True), Tunnel.state == "up")) if not is_standby(t) and not is_temp(t.name)]
+        rows = [(t.id, t.name, bool((t.record or {}).get("silent")), dict((t.record or {}).get("zero") or {})) for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True), Tunnel.state == "up")) if not is_standby(t) and not is_temp(t.name)]
 
     seen = set()
 
-    for tid, name, marked in rows:
+    for tid, name, marked, z in rows:
         seen.add(tid)
         r = view.get(str(tid))
         use = max(float(r.get("down") or 0), float(r.get("up") or 0)) if r and float(r["age"] if r.get("age") is not None else 999) <= 120 else None          # (an age of 0.0 s is a reading from this very moment, not "no age")
-        entry, look = zero_step(_ZERO.get(tid), now, use, True)
+        entry, look = zero_step(_ZERO.get(tid), now, use, True, last=z.get("at"), gap=ZERO_CALM if z.get("clean") else ZERO_GAP)
 
         if entry is None:
             _ZERO.pop(tid, None)

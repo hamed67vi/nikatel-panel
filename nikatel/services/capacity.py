@@ -360,7 +360,7 @@ def _lane_swap(aid: int, tunnel_id: int, info: dict, lane: dict) -> None:
         with session() as db:
             new_id = db.scalar(select(Tunnel.id).where(Tunnel.name == name))
 
-        bw, _ = bandwidth.measure(new_id)
+        bw, _ = bandwidth.measure_or_recent(new_id)
         down = float(bw.get("down") or 0)
         after = f" It gives {down:g} Mb/s in the Doctor's test now (before: {info['cap']:g})."
 

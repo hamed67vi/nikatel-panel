@@ -180,7 +180,7 @@ def test_an_unprotected_lossy_tunnel_is_repaired_as_before(monkeypatch):
     said, calls = fake(monkeypatch, LOSSY)
     asked = fresh_link(monkeypatch, 0.0)
 
-    def no_data(tid_):
+    def no_data(tid_, speed=True):
         raise ValueError("no data passes right now")
 
     monkeypatch.setattr(tunnel_test, "quality", no_data)
