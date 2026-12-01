@@ -109,3 +109,9 @@ When the Doctor itself changes the type of a dropped or very slow tunnel, it no 
 ## The Trident (1.69.124)
 
 A tunnel can also be marked for a **Trident** ([trident.md](trident.md)): the tunnel, this standby and one more tunnel of a third kind share the users' NEW connections by live quality in one NAT chain. While the Trident is active (marked, a plan put, its job answered in the last minute) it is the only writer of the users' ports: this job does not hand the ports over by itself and `Switch now` is refused; a handover that stands is still given back when the tunnel has held. When the Trident is not active (or its job stands still) the handover works exactly as described above.
+
+## The fit of a standby (1.69.321)
+
+The type of a standby is chosen by `standby.fit`, compared from the left (False before True): its family is not blocked on the route today; it is not UNSTEADY on this pair (`grade`: at least `STEADY_MIN_TESTS` tests kept and a stability under `STEADY_OK`); it is of ANOTHER FAMILY than the tunnel (`weather.family_of_kind`: gre, udp, tcp, esp, ipip, l2tp - one filter on a family cuts both); it has another carrier; it is PROVEN steady. Then the old rules: another dial side, known to connect on the pair, the order of the Doctor's list.
+
+A standby that is in the family of its tunnel or unsteady is built again as a known, not unsteady type of a strictly better fit, at most every `WEAK_AFTER` (6 hours), by the same calm rules as a standby that shares the carrier of its tunnel. A proven steady standby is never traded for an unproven one, and one unsteady type is never traded for another. The panel has no button to choose the type of a standby by hand.

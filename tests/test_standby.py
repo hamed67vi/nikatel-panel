@@ -139,11 +139,11 @@ def test_a_standby_does_not_need_the_same_server_to_dial_as_its_tunnel():
     """(the owner, 2026-11-02, tunnels no longer behind a CDN: what is ready must stand when the Iran server is cut from abroad, when the foreign server is filtered from Iran, or both. Two types where the foreign
     server dials in, whatever their carriers, both stop when the Iran server is cut from abroad - the standby takes the other side, or a kernel link)"""
     good = lambda kind, score=70: knowledge.merge(None, {"kind": kind, "ok": True, "score": score, "latency_ms": 120.0, "loss_pct": 0.0}, "latency", NOW)
-    kinds = ["bp:wssmux", "chisel:tls", "paqet", "bpd:pck", "ipsec:tcpmux"]
+    kinds = ["bp:wssmux", "chisel:tls", "paqet", "bpd:pck"]          # (one family: since 1.69.321 another family comes before the dial side - see the fit tests)
 
     kind, why = standby.choose_kind(kinds, "bp:tcp", {}, NOW)
     assert kind == "paqet" and "does not need the same server to dial" in why                                      # a BackPack tunnel (the foreign server dials in): not Chisel reverse, which also needs the foreign server to dial in
-    assert standby.choose_kind(["bpd:pck", "chisel:fwd", "bp:wssmux", "tcpmux"], "paqet", {}, NOW)[0] == "bp:wssmux"          # an Iran-dials tunnel: not BackPack Direct or Chisel forward, which stop with it when the foreign server is filtered
+    assert standby.choose_kind(["bpd:pck", "chisel:fwd", "bp:wssmux"], "paqet", {}, NOW)[0] == "bp:wssmux"          # an Iran-dials tunnel: not BackPack Direct or Chisel forward, which stop with it when the foreign server is filtered
     assert standby.choose_kind(["chisel:tls", "paqet"], "tcpmux", {}, NOW)[0] == "chisel:tls"                      # a kernel-link tunnel dials nowhere: nothing changes, the order of the list decides
     assert standby.choose_kind(["chisel:tls", "paqet"], "bp:tcp", {"kinds": {"chisel:tls": good("chisel:tls", 90)}}, NOW)[0] == "paqet"          # the other side beats a known type of the same side (as another carrier beats a known one of the same carrier)
     assert standby.choose_kind(["chisel:tls"], "bp:tcp", {}, NOW)[0] == "chisel:tls"                              # only the same side is left: better than none
@@ -165,6 +165,69 @@ def test_a_standby_on_the_carrier_of_its_tunnel_is_replaced_only_by_a_known_type
     assert better(kinds, "tcpmux", "wssmux", pair, NOW, allowed=lambda k: k not in ("bp:wssmux", "chisel:tls")) == ""    # the licence decides what may be built
     assert better(["bp:wss", "wssmux"], "bp:wssmux", "bp:wss", {"kinds": {"wssmux": good("wssmux")}}, NOW) == "wssmux"       # a BackPack tunnel and a BackPack standby: the first known type that is not BackPack
     assert better(["tcpmux", "wssmux"], "tcpmux", "wssmux", {"kinds": {"tcpmux": good("tcpmux"), "wssmux": good("wssmux")}}, NOW) == ""       # (the tunnel's own type is never a replacement, and a GRE type is no other carrier)
+
+
+def history_of(kind, *results, down=100.0):
+    """The entry of a type after full tests, oldest first (True = passed, 600 s apart): what the Doctor keeps of it."""
+    e = None
+
+    for i, ok in enumerate(results):
+        r = {"kind": kind, "ok": ok, "score": 70 if ok else None, "down_mbps": down if ok else None, "latency_ms": 120.0 if ok else None, "loss_pct": 0.0 if ok else None, **({} if ok else {"error": "no data passes"})}
+        e = knowledge.merge(e, r, "full", NOW - 600 * (len(results) - i))
+
+    return e
+
+
+def test_the_grade_of_a_type_is_steady_unsteady_or_unknown():
+    pair = {"kinds": {"a": history_of("a", True, True, True), "b": history_of("b", False, False, True, True), "c": history_of("c", True, True)}}
+    assert [standby.grade(pair, k, NOW) for k in ("a", "b", "c", "d")] == ["steady", "unsteady", "unknown", "unknown"]          # (two tests prove nothing, a type nobody tested is unknown, 2 of 4 is under the line)
+    assert standby.grade(None, "a", NOW) == "unknown"
+
+
+def test_the_standby_is_of_another_family_and_a_proven_steady_type_comes_before_an_unproven_one():
+    """(the owner, 2026-12-01: "the standby should be of a type that survives a restriction on one type, a type that is stable and passes more restrictions")"""
+    kind, why = standby.choose_kind(["chisel:tls", "ipsec:tcpmux"], "bp:wss", {}, NOW)
+    assert kind == "ipsec:tcpmux" and "another family" in why                                                         # another family than the tunnel (esp against tcp) before another carrier of the same family
+    assert standby.choose_kind(["chisel:tls", "bp:wssmux"], "tcpmux", {}, NOW)[0] == "chisel:tls"                     # control: nothing known, one family: the order decides
+    pair = {"kinds": {"bp:wssmux": history_of("bp:wssmux", True, True, True, True)}}
+    kind, why = standby.choose_kind(["chisel:tls", "bp:wssmux"], "tcpmux", pair, NOW)
+    assert kind == "bp:wssmux" and "proven steady" in why                                                              # a proven steady type before an unproven one
+    pair = {"kinds": {"chisel:tls": history_of("chisel:tls", False, False, True, True)}}
+    assert standby.choose_kind(["chisel:tls", "bp:wssmux"], "tcpmux", pair, NOW)[0] == "bp:wssmux"                     # an UNSTEADY type goes behind an unknown one
+    kind, why = standby.choose_kind(["chisel:tls"], "tcpmux", pair, NOW)
+    assert kind == "chisel:tls" and "UNSTEADY" in why                                                                 # and is still chosen when nothing else is left (a weak standby is better than none)
+    assert standby.choose_kind(["ipsec:tcpmux", "chisel:tls"], "bp:wss", {}, NOW, blocked_families={"esp"})[0] == "chisel:tls"          # a family blocked on the route today comes last, whatever else it is
+    assert standby.fit("ipsec:tcpmux", "bp:wss", {}, NOW) == (False, False, False, False, True) and standby.fit("bp:wssmux", "bp:wss", {}, NOW)[3] is True
+
+
+def test_a_weak_standby_of_another_carrier_is_replaced_by_a_better_fit_and_never_by_a_worse_one():
+    steady = lambda k: history_of(k, True, True, True, True)
+    weak = lambda k: history_of(k, False, False, True, True)
+    kinds = ["bp:wss", "chisel:tls", "ipsec:tcpmux", "bp:wssmux"]
+    better = standby.better_carrier
+    pair = {"kinds": {"chisel:tls": weak("chisel:tls"), "ipsec:tcpmux": steady("ipsec:tcpmux")}}
+    assert better(kinds, "bp:wss", "chisel:tls", pair, NOW) == "ipsec:tcpmux"                                          # the same family as the tunnel and unsteady: a known, steady type of another family takes over
+    assert better(kinds, "bp:wss", "ipsec:tcpmux", pair, NOW) == ""                                                    # another family and steady: nothing to mend
+    assert better(kinds, "bp:wss", "chisel:tls", {"kinds": {"chisel:tls": weak("chisel:tls")}}, NOW) == ""            # nobody knows a better type: the weak standby stays (it still saves a crashed service)
+    assert better(kinds, "bp:wss", "chisel:tls", pair, NOW, blocked_families={"esp"}) == ""                           # a family that is blocked on the route today is no replacement
+    assert better(kinds, "bp:wss", "chisel:tls", pair, NOW, skip={"ipsec:tcpmux"}) == ""                              # nor what a standby build failed with lately
+    assert better(kinds, "bp:wss", "chisel:tls", pair, NOW, allowed=lambda k: k != "ipsec:tcpmux") == ""              # the licence decides what may be built
+    both_weak = {"kinds": {"chisel:tls": weak("chisel:tls"), "ipsec:tcpmux": weak("ipsec:tcpmux")}}
+    assert better(kinds, "bp:wss", "chisel:tls", both_weak, NOW) == ""                                                # one unsteady type is never traded for another unsteady one
+    unproven = {"kinds": {"chisel:tls": weak("chisel:tls"), "ipsec:tcpmux": history_of("ipsec:tcpmux", True, True)}}
+    assert better(kinds, "bp:wss", "chisel:tls", unproven, NOW) == "ipsec:tcpmux"                                      # an unproven type of another family is better than an unsteady one
+    held = {"kinds": {"chisel:tls": steady("chisel:tls"), "ipsec:tcpmux": history_of("ipsec:tcpmux", True, True)}}
+    assert better(kinds, "bp:wss", "chisel:tls", held, NOW) == ""                                                      # a proven steady standby is never traded for an unproven one, even of another family
+    held["kinds"]["ipsec:tcpmux"] = steady("ipsec:tcpmux")
+    assert better(kinds, "bp:wss", "chisel:tls", held, NOW) == "ipsec:tcpmux"                                          # ... but for a steady one of another family it is (one filter on tcp must not cut both)
+    assert better(["tcpmux", "wssmux", "bp:wssmux"], "tcpmux", "wssmux", {"kinds": {"bp:wssmux": steady("bp:wssmux")}}, NOW) == "bp:wssmux"          # (the old rule, a standby on the carrier of its tunnel, is unchanged)
+
+
+def test_the_rebuild_of_a_weak_standby_says_why_and_waits_for_the_same_calm():
+    old = {"created_at": NOW - standby.CLASH_AFTER - 10, "parked_at": 0}
+    act, why = standby.decide(P(), S(**old), now=NOW, auto=True, better="ipsec:tcpmux")
+    assert act == "rebuild" and "unsteady" in why and "filter family" in why and "ipsec:tcpmux" in why
+    assert standby.decide(P("up", standby.RETURN_AFTER - 1), S(**old), now=NOW, auto=True, better="ipsec:tcpmux")[0] == "wait"       # the tunnel has just come back
 
 
 def test_a_failed_build_waits_two_four_eight_minutes_up_to_an_hour():
@@ -863,6 +926,35 @@ def test_a_standby_on_the_carrier_of_its_tunnel_is_built_again_by_the_job(monkey
     standby._BETTER.clear()
     standby._step("jb6")
     assert removed == [] and len(asked) == 1                                                                            # another carrier (Chisel against Backhaul over GRE): nothing is asked, nothing is done
+
+
+def test_a_weak_standby_of_another_carrier_is_built_again_by_the_job_only_when_it_is_old_enough(monkeypatch):
+    writable(monkeypatch)
+    w1, w2 = world("jw1"), world("jw2")
+    old, young = add_standby(w1, since=900), add_standby(w2, since=900)
+
+    with session() as db:
+        db.get(Tunnel, old).created_at = clock() - standby.WEAK_AFTER - 60
+        db.get(Tunnel, young).created_at = clock() - 1000
+
+    fake_server(monkeypatch)
+    monkeypatch.setattr(actions, "doctor_mode", lambda: "fix")
+    monkeypatch.setattr(ap, "storm_now", lambda: False)
+    monkeypatch.setattr(ap, "repairing_names", list)
+    asked, removed = [], []
+    monkeypatch.setattr(standby, "_BETTER", {})
+    monkeypatch.setattr(standby.knowledge, "plan_for", lambda *a, **k: (["tcpmux", "chisel:tls", "ipsec:tcpmux"], ""))
+    monkeypatch.setattr(standby, "better_carrier", lambda *a, **k: asked.append(k.get("blocked_families")) or "ipsec:tcpmux")          # (a steady type of another family is known on this pair)
+    monkeypatch.setattr(standby, "remove_standby", lambda name: removed.append(name) or [])
+    monkeypatch.setattr(standby, "build", lambda name: 1)
+
+    for name, sid in (("jw2", young), ("jw1", old)):
+        standby._mark(name, True)
+        standby._CHECKED[sid] = time.time()
+        standby._step(name)
+
+    assert len(asked) == 1                                                                                             # (the young standby is not even asked about: its knowledge is read for the old one only)
+    assert removed == ["jw1"]                                                                                          # the old weak standby is built again; the one built an hour ago is left alone (no churn on weak evidence)
 
 
 def test_a_stopped_gre_card_of_a_standby_is_restarted_first_with_its_services(monkeypatch):

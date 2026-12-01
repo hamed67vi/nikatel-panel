@@ -18,6 +18,11 @@ a minute and a half (the owner, 2026-10-17: "bring the delay down to the minimum
   the carrier        a standby that ends up on the SAME carrier as its tunnel (the Doctor swapped the tunnel to another type, or brought it back, after the standby was built: a GRE filter would cut both) is built
                      again on another carrier - but only when a type of another carrier is known to connect on this pair, the tunnel has been up for RETURN_AFTER, the standby is older than CLASH_AFTER and
                      the last way back is older than CLASH_QUIET (removing the standby ends the connections that stayed on it).
+  the fit            (1.69.321, the owner, 2026-12-01: "the standby should be of a type that survives a restriction on one type, a type that is stable and passes more restrictions") the type is chosen by `fit`, from the left:
+                     its family is not blocked on the route today, it is not UNSTEADY on this pair (`grade`: at least knowledge.STEADY_MIN_TESTS tests kept and a stability under knowledge.STEADY_OK), it is of ANOTHER FAMILY than the
+                     tunnel (gre, udp, tcp, esp, ipip, l2tp: one filter on a family cuts both - `weather.family_of_kind`), it has another carrier, and it is PROVEN steady; then the old rules (another dial side, known to connect, the order).
+                     A standby that is in the family of its tunnel or unsteady is built again - at most every WEAK_AFTER, by the same calm rules as a clash - only as a type that is known to connect, not unsteady and a better fit;
+                     a proven steady standby is never traded for an unproven one.
 
 The pure helpers (`shifted`, `shift_mapping`, `standby_name`, `carrier`, `choose_kind`, `better_carrier`, `decide`, `parse_list`, `retry_wait`) carry the decisions and are tested."""
 from __future__ import annotations
@@ -62,6 +67,7 @@ RESTART_EVERY = 300           # at most one restart of a standby this often
 CLASH_AFTER = 300             # a standby on the carrier of its tunnel is built again only when it is at least this old (no loop of rebuilds while the Doctor swaps the tunnel)
 CLASH_QUIET = 900             # ... and when the last way back is this old (the connections that stayed on the standby after it are mostly gone by then)
 BETTER_EVERY = 60             # the knowledge is asked for a type to replace a clashing standby this often
+WEAK_AFTER = 6 * 3600         # a standby that has another carrier but shares the filter family of its tunnel, or is UNSTEADY, is built again as a better type at most this often (a real build on both servers: no churn on weak evidence)
 MISSING_GRACE = 3 * 3600      # a marked tunnel whose row is gone this long is not coming back: the mark and its standby go
 BUSY_CPU, BUSY_RAM = 85.0, 90.0      # a server this busy does not get a second tunnel
 KIND_SKIP = 6 * 3600          # a type whose build failed - or whose standby stayed sick until it was built again (1.69.297) - is not chosen again for this long
@@ -150,6 +156,26 @@ def carrier(kind: str) -> str:
     return kind.split(":", 1)[0]
 
 
+def grade(pair: dict | None, kind: str, now: int) -> str:
+    """Pure: how far a type can be trusted on this pair, from the Doctor's kept tests: 'steady' (at least knowledge.STEADY_MIN_TESTS tests and a stability of knowledge.STEADY_OK or more), 'unsteady' (that many tests and a
+    stability under it) or 'unknown' (tested too few times to say - one good day proves nothing)."""
+    s = knowledge.stability((((pair or {}).get("kinds") or {}).get(kind)), now)
+
+    if s is None:
+        return "unknown"
+
+    return "steady" if s["pct"] >= knowledge.STEADY_OK else "unsteady"
+
+
+def fit(kind: str, primary_kind: str, pair: dict | None, now: int, blocked_families: frozenset | set = frozenset()) -> tuple[bool, bool, bool, bool, bool]:
+    """Pure: how badly `kind` fits as the standby of a tunnel of `primary_kind` - five flags, False before True, compared from the left (a smaller tuple fits better): its family is blocked on the route today; it is UNSTEADY on
+    this pair; it is in the same family as the tunnel (one filter on a family cuts both); it has the same carrier as the tunnel; it is not PROVEN steady (a type tested too few times counts as not proven)."""
+    from . import weather
+
+    fam = weather.family_of_kind(kind)
+    return (fam in blocked_families, grade(pair, kind, now) == "unsteady", fam == weather.family_of_kind(primary_kind), carrier(kind) == carrier(primary_kind), grade(pair, kind, now) != "steady")
+
+
 def choose_kind(kinds: list[str], primary_kind: str, pair: dict | None, now: int, allowed=lambda k: True, skip: frozenset | set = frozenset(), blocked_families: frozenset | set = frozenset()) -> tuple[str, str]:
     """(the type of the standby, the sentence that says why) - ('', why not) when none can be. `kinds`: the Doctor's candidates for this pair, best first (`knowledge.plan_for`). Left out: the tunnel's own type, what
     failed on this pair lately, what the licence does not allow, what a standby build failed with lately (`skip`). Chosen: a type whose family of carriers is not BLOCKED on the route today (`blocked_families`, the
@@ -168,30 +194,49 @@ def choose_kind(kinds: list[str], primary_kind: str, pair: dict | None, now: int
     known = {r["kind"] for r in knowledge.ranked(pair, now, include_poor=True)}
     mine = carrier(primary_kind)
     side = knowledge.dial_side(primary_kind)
-    best = min(enumerate(pool), key=lambda it: (weather.family_of_kind(it[1]) in blocked_families, carrier(it[1]) == mine, bool(side) and knowledge.dial_side(it[1]) == side, it[1] not in known, it[0]))[1]
+    best = min(enumerate(pool), key=lambda it: (*fit(it[1], primary_kind, pair, now, blocked_families), bool(side) and knowledge.dial_side(it[1]) == side, it[1] not in known, it[0]))[1]
     note = ("known to connect on this pair" if best in known else "not tested on this pair yet") + (", another carrier than the tunnel's" if carrier(best) != mine else ", the same carrier as the tunnel (nothing else was left)")
+    note += ", another family than the tunnel's" if weather.family_of_kind(best) != weather.family_of_kind(primary_kind) else ", the same family as the tunnel (nothing else was left)"
+    note += {"steady": ", proven steady", "unsteady": ", UNSTEADY on this pair (nothing better was left)"}.get(grade(pair, best, now), "")
     note += ", and it does not need the same server to dial as the tunnel does" if side and knowledge.dial_side(best) != side else ""
     note += " (its family is blocked on this route today: nothing else was left)" if weather.family_of_kind(best) in blocked_families else ""
     return best, f"{best}: {note}"
 
 
-def better_carrier(kinds: list[str], primary_kind: str, standby_kind: str, pair: dict | None, now: int, allowed=lambda k: True, skip: frozenset | set = frozenset()) -> str:
-    """The type that should replace a standby which shares the carrier of its tunnel (the Doctor swapped the tunnel to another type after the standby was built, or brought it back): the first of `kinds` (the Doctor's
-    candidates for this pair, best first) that has ANOTHER carrier and is known to connect on this pair. '' when the standby does not clash, or when no such type is known - a standby on the carrier of its tunnel
-    still saves the tunnel from a crashed service, and one removed for a type nobody has tried would leave the tunnel with none if that build fails."""
+def better_carrier(kinds: list[str], primary_kind: str, standby_kind: str, pair: dict | None, now: int, allowed=lambda k: True, skip: frozenset | set = frozenset(), blocked_families: frozenset | set = frozenset()) -> str:
+    """The type that should replace a standby. (1) A standby that shares the carrier of its tunnel (the Doctor swapped the tunnel to another type after the standby was built, or brought it back): the first of `kinds`
+    (the Doctor's candidates for this pair, best first) that has ANOTHER carrier and is known to connect on this pair. (2) 1.69.321: a standby of ANOTHER carrier that is in the filter family of its tunnel or is UNSTEADY on
+    this pair: the best fit (`choose_kind`) of the types that are known to connect here, not unsteady and a better `fit` than the standby - and a proven steady standby is never traded for an unproven type.
+    '' when the standby is fine or when no such type is known - a standby that is weak still saves the tunnel from a crashed service, and one removed for a type nobody has tried would leave the tunnel with none
+    if that build fails."""
     mine = carrier(primary_kind)
-
-    if carrier(standby_kind) != mine:
-        return ""
-
     bad = set(knowledge.blocked(pair, now))
     known = {r["kind"] for r in knowledge.ranked(pair, now)}
 
-    for k in kinds:
-        if k != primary_kind and k not in bad and k not in skip and allowed(k) and k in known and carrier(k) != mine:
-            return k
+    if carrier(standby_kind) == mine:
+        for k in kinds:
+            if k != primary_kind and k not in bad and k not in skip and allowed(k) and k in known and carrier(k) != mine:
+                return k
 
-    return ""
+        return ""
+
+    cur = fit(standby_kind, primary_kind, pair, now, blocked_families)
+
+    if not (cur[1] or cur[2]):          # (another family and not unsteady: nothing to mend)
+        return ""
+
+    pool = [k for k in kinds if k not in (primary_kind, standby_kind) and k in known and fit(k, primary_kind, pair, now, blocked_families)[:2] == (False, False)]
+    pick, _ = choose_kind(pool, primary_kind, pair, now, allowed=allowed, skip=skip, blocked_families=blocked_families)
+
+    if not pick:
+        return ""
+
+    new = fit(pick, primary_kind, pair, now, blocked_families)
+
+    if new >= cur or (grade(pair, standby_kind, now) == "steady" and new[4]):          # (not a better fit; or a proven steady standby traded for an unproven one)
+        return ""
+
+    return pick
 
 
 def retry_wait(fails: int) -> int:
@@ -300,7 +345,7 @@ def decide(p: dict | None, s: dict | None, *, now: int, auto: bool, storm: bool 
 
     if (better and healthy and now - p["state_since"] >= RETURN_AFTER and now - p["last_check_at"] <= 120 and now - int(s.get("created_at") or 0) >= CLASH_AFTER
             and now - int(s.get("parked_at") or 0) >= CLASH_QUIET):
-        return "rebuild", f"the standby has the carrier of its tunnel (a filter would cut both): it is built again as {better}"
+        return "rebuild", f"the standby has the carrier or the filter family of its tunnel, or is unsteady (one filter or one bad day would cut both): it is built again as {better}"
 
     return "wait", "ready"
 
@@ -775,21 +820,25 @@ def build_plan(name: str, kind: str = "") -> dict:
 
 
 def _better_kind(p: dict, s: dict, name: str) -> str:
-    """The type of another carrier that should replace the standby when it has the carrier of its tunnel ('' = leave it). Read only; asked only when the two carriers are the same."""
-    if carrier(s["kind"]) != carrier(p["kind"]):
+    """The type that should replace the standby ('' = leave it): when it has the carrier of its tunnel at once; when it has another carrier but is in the filter family of its tunnel or unsteady, only when it is at least
+    WEAK_AFTER old (a real build on both servers is not made again on weak evidence). Read only."""
+    now = int(time.time())
+
+    if carrier(s["kind"]) != carrier(p["kind"]) and now - int(s.get("created_at") or 0) < WEAK_AFTER:
         return ""
 
-    now = int(time.time())
     key = (name, p["kind"], s["kind"])
     hit = _BETTER.get(key)
 
     if hit is not None and now - hit[0] < BETTER_EVERY:
         return hit[1]
 
+    from . import weather
+
     pair = knowledge.pair(p["iran_id"], p["foreign_id"])
     kinds, _ = knowledge.plan_for(p["iran_id"], p["foreign_id"], p["kind"], False, False, now=now)
     skip = _skipped(name, now)
-    res = better_carrier(kinds, p["kind"], s["kind"], pair, now, allowed=license.tunnel_kind_allowed, skip=skip)
+    res = better_carrier(kinds, p["kind"], s["kind"], pair, now, allowed=license.tunnel_kind_allowed, skip=skip, blocked_families=weather.blocked_families(p["iran_id"], p["foreign_id"], now))
     _BETTER[key] = (now, res)
     return res
 
@@ -1185,7 +1234,7 @@ def _step(name: str) -> None:
     f = _failed(name)
     wait_until = int(f.get("at") or 0) + retry_wait(int(f.get("n") or 0)) if f.get("n") else 0
     needs_calm = p["state"] == "up" and (s is None or s["state"] != "up")           # (the look at the whole system is made only when a standby is to be built or mended)
-    better = _better_kind(p, s, name) if auto and s is not None and not s["use"] and s["state"] == "up" and p["state"] == "up" else ""          # (a standby that took the carrier of its tunnel after a swap)
+    better = _better_kind(p, s, name) if auto and s is not None and not s["use"] and s["state"] == "up" and p["state"] == "up" else ""          # (a standby that took the carrier of its tunnel after a swap, or is weak: `_better_kind`)
     act, why = decide(p, s, now=now, auto=auto, storm=autopilot.storm_now() if needs_calm or better else False, repairing=name in autopilot.repairing_names(), building=name in _BUILDS, wait_until=wait_until,
                       after=after_seconds(), better=better)
 
