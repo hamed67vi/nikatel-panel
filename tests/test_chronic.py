@@ -121,6 +121,7 @@ def test_the_move_obeys_its_rails_and_goes_through_the_doctors_own_move(monkeypa
     monkeypatch.setattr(failover, "move_blocked", lambda: "")
     monkeypatch.setattr(doctor, "may_move", lambda name, moves, now: "")
     monkeypatch.setattr(autopilot, "ranking", lambda tid: [cand(2, "ir-b")])
+    monkeypatch.setattr(chronic, "_confirm", lambda cand, foreign_id, **kw: ("", [0.0, 0.0, 0.0]))          # (the longer look has its own tests: tests/test_chronic_guard.py)
     monkeypatch.setattr(failover, "room_for", lambda c, n: False)
     monkeypatch.setattr(failover, "_make_plan", lambda iran, ids, reason, target_id=None: {"pulled": [], "problems": [], "target": {"id": target_id}})
     monkeypatch.setattr(doctor, "move_now", lambda tid, to, reason, why, **kw: started.append((tid, to, reason, why)) or 1)

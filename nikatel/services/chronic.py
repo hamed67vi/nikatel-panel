@@ -17,6 +17,10 @@ they only ran for a SPEED drop. Nothing counted the cuts.
   what it says     one event per chronic tunnel a day: how many cuts, on which server, what the Doctor did or why it did not. A server with two chronic tunnels (or many cuts across its tunnels) gets its own event: the
                    tunnels of a server that keeps failing are better off elsewhere, and the server may be worth retiring.
   what it is not   a verdict about speed (that is the quality move) and no change of a tunnel's type (that is the duel and the upgrade check).
+  its two guards   (the next version) A tunnel whose users are fine is NOT moved (`users_fine`: the grade the panel keeps from the configs that go through it is good and was looked at lately) - the cuts of such
+                   a tunnel are mended before the users feel them, and on 2026-11-28, 11-30 and 12-01 three tunnels with no complaint behind them were moved by this look to a server whose route was worse (one config went from
+                   about 1 % to 30-40 % of its tests failing, another from 67 to 7 Mb/s). And the server it would move to is looked at LONGER than the ranking looks (`_confirm`: three rounds of 20 pings a few seconds apart, the
+                   worst round at most CONFIRM_LOSS %; the ranking sends 4 pings, and the path of an Iran server to a foreign server loses nothing at one look and 60-100 % at the next).
 
 The settings document `chronic`: `told`, `moved` (when, per tunnel), `last_move`. The pure parts (`is_chronic`, `pick`, `sentence`) carry the decisions and are tested."""
 from __future__ import annotations
@@ -29,9 +33,11 @@ from .. import jobs
 from ..config import get_settings
 from ..db import session
 from ..log import get_logger
-from ..models import Tunnel, is_protected, is_standby, is_temp
+from ..models import Server, Tunnel, is_protected, is_standby, is_temp
+from ..ssh import Node, SSHError, run_script
 from . import settings as st
 from .events import emit
+from .pathscan import parse_loss
 
 log = get_logger("chronic")
 EVERY = 1800                   # seconds between two looks (the job is registered in main.py)
@@ -43,12 +49,44 @@ TELL_EVERY = 24 * 3600         # one event per chronic tunnel a day
 SERVER_TELL_EVERY = 48 * 3600
 SERVER_CHRONIC = 2             # chronic tunnels on one Iran server that make the server worth a word
 KEEP = 14 * 24 * 3600
+UX_FRESH = 3 * 3600            # the users' grade of a tunnel counts when it was looked at at most this long ago (the grade is kept fresh every five minutes)
+CONFIRM_ROUNDS = 3             # the server a chronic tunnel would move to is looked at with this many rounds of 20 pings (the ranking looks at 4) ...
+CONFIRM_GAP = 8                # ... this many seconds apart ...
+CONFIRM_LOSS = 10.0            # ... and its WORST round may lose at most this % of the packets
+CONFIRM_LOOKS = 3              # at most this many servers are looked at for one tunnel
 
 
 # ------------------------------------------------------------------ pure decisions
 def is_chronic(week: int, day: int) -> bool:
     """Pure: a tunnel cut CUTS_WEEK times in a week, CUTS_DAY of them in the last 24 hours (a cut tunnel the Doctor mended once a week is not chronic)."""
     return int(week) >= CUTS_WEEK and int(day) >= CUTS_DAY
+
+
+def users_fine(ux: dict | None, now: int) -> bool:
+    """Pure: the users of a tunnel are fine - the grade the panel keeps for it (`record.ux`, made from the configs that go through it) is «good», rests on at least one known config and was looked at at most UX_FRESH
+    ago. A tunnel with no grade (no config rides it) or an old one is not «fine»: it moves as before."""
+    u = ux or {}
+
+    try:
+        age = now - int(u.get("at") or 0)
+        return u.get("grade") == "good" and int(u.get("known") or 0) >= 1 and 0 <= age <= UX_FRESH
+    except (TypeError, ValueError):
+        return False
+
+
+def confirm_verdict(losses: list) -> str:
+    """Pure: "" when the longer look lets the server take the tunnel, else why not. `losses`: the % of packets lost in each round (None = a round that could not be made - then nothing is moved)."""
+    seen = [x for x in losses if x is not None]
+
+    if not losses or len(seen) < len(losses):
+        return f"its longer ping look could not be made ({len(seen)} of {len(losses)} rounds answered)"
+
+    worst = max(seen)
+
+    if worst > CONFIRM_LOSS:
+        return f"its longer ping look lost {worst:g} % of the packets in the worst round (rounds: {', '.join(f'{x:g}' for x in seen)} %; the ranking sends only 4 pings)"
+
+    return ""
 
 
 def pick(ranking: list[dict], rtt: float | None, bad_servers: set[int]) -> dict | None:
@@ -78,7 +116,7 @@ def _gather(now: int) -> list[dict]:
     from . import bandwidth, knowledge
 
     with session() as db:
-        rows = [{"id": t.id, "name": t.name, "state": t.state, "iran_id": t.iran_server_id, "foreign_id": t.foreign_server_id, "iran_name": t.iran.name, "foreign_name": t.foreign.name, "rtt": t.rtt_ms, "protected": is_protected(t)}
+        rows = [{"id": t.id, "name": t.name, "state": t.state, "iran_id": t.iran_server_id, "foreign_id": t.foreign_server_id, "iran_name": t.iran.name, "foreign_name": t.foreign.name, "rtt": t.rtt_ms, "protected": is_protected(t), "ux": dict((t.record or {}).get("ux") or {})}
                 for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True))) if not is_standby(t) and not is_temp(t.name)]
 
     for r in rows:
@@ -86,6 +124,32 @@ def _gather(now: int) -> list[dict]:
         r["day"] = max(bandwidth._cuts_lately(r["id"], now, 24), knowledge.repeats(r["iran_id"], r["foreign_id"], now, 1))
 
     return rows
+
+
+def _confirm(cand: dict, foreign_id: int | None, rounds: int = CONFIRM_ROUNDS, gap: int = CONFIRM_GAP, sleep=time.sleep) -> tuple[str, list]:
+    """The longer look at a server a chronic tunnel would move to: `rounds` rounds of 20 pings from that Iran server to the foreign server (the panel's own `loss_many`, read-only), `gap` seconds apart.
+    Returns (why not, the % lost in each round); why not is "" when the server may take the tunnel (`confirm_verdict`). A round that cannot be made is a refusal - a move is never made on a look that did not happen."""
+    with session() as db:
+        s, f = db.get(Server, int(cand["id"])), (db.get(Server, int(foreign_id)) if foreign_id else None)
+
+        if s is None or f is None:
+            return "its address could not be read", []
+
+        node, host = Node(s.host, s.ssh_user, s.ssh_port), f.host
+
+    losses: list = []
+
+    for i in range(rounds):
+        if i:
+            sleep(gap)
+
+        try:
+            got = parse_loss(run_script(node, "loss_many", {"HOSTS": host}, timeout=60)).get(host) or {}
+            losses.append(got.get("loss"))
+        except (SSHError, ValueError, RuntimeError, OSError):
+            losses.append(None)
+
+    return confirm_verdict(losses), losses
 
 
 def _try_move(r: dict, bad_servers: set[int], doc: dict, now: int) -> str:
@@ -120,13 +184,34 @@ def _try_move(r: dict, bad_servers: set[int], doc: dict, now: int) -> str:
     if why:
         return f"No move now: {why}."
 
+    if users_fine(r.get("ux"), now):
+        return "Its users are fine now (the grade of the configs that go through it is good), so a move would only put them at risk: it stays, and it moves when its users suffer."
+
     try:
-        cand = pick(autopilot.ranking(r["id"]), r["rtt"], bad_servers)
+        ranking = autopilot.ranking(r["id"])
     except (ValueError, RuntimeError) as e:
         return f"The Iran servers could not be ranked ({str(e)[:100]})."
 
+    cand, losses, skip, refused = None, [], set(), []
+
+    for _ in range(CONFIRM_LOOKS):
+        cand = pick(ranking, r["rtt"], set(bad_servers) | skip)
+
+        if cand is None:
+            break
+
+        why_not, losses = _confirm(cand, r.get("foreign_id"))
+
+        if not why_not:
+            break
+
+        refused.append(f"{cand['name']}: {why_not}")
+        skip.add(int(cand["id"]))
+        cand = None
+
     if cand is None:
-        return "No other Iran server is steadier for its foreign server (on, ranked well, with room, little loss, and no chronic tunnel of its own): it stays."
+        return ("No other Iran server is steadier for its foreign server (on, ranked well, with room, little loss, and no chronic tunnel of its own): it stays."
+                + (" Looked at longer and refused: " + "; ".join(refused) + "." if refused else ""))
 
     try:
         plan = failover._make_plan(r["iran_id"], {r["id"]}, "quality", target_id=cand["id"])
@@ -137,7 +222,9 @@ def _try_move(r: dict, bad_servers: set[int], doc: dict, now: int) -> str:
         return f"No move to {cand['name']}: " + (("it would pull " + ", ".join(plan["pulled"]) + " along (they share a DNS record with it)") if plan["pulled"] else "; ".join(plan["problems"]) or "no plan") + "."
 
     why = (f"{r['name']} was cut {r['week']} times in 7 days ({r['day']} in the last 24 hours) on {r['iran_name']}; {cand['name']} reaches {r['foreign_name']} in {cand.get('rtt_ms')} ms with "
-           f"{cand.get('loss_pct')} % loss and carries no chronic tunnel")
+           f"{cand.get('loss_pct')} % loss"
+           + (f" (a longer look: {len(losses)} rounds of 20 pings, the worst lost {max(x for x in losses if x is not None):g} %)" if losses and any(x is not None for x in losses) else "")
+           + " and carries no chronic tunnel")
 
     try:
         doctor.move_now(r["id"], cand["id"], "quality", why)
