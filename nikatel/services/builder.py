@@ -26,7 +26,7 @@ from ..db import session
 from ..log import get_logger, known_stop_or_crash
 from ..models import ActionLog, Server, Tunnel, is_protected, is_standby, is_temp
 from ..ssh import Node, SSHError, copy_file, ensure_via, run_action, run_script, via_of
-from . import linkmodels
+from . import linkmodels, reserveports
 from . import settings as st
 from .events import emit
 from .trash import snapshot as trash_snapshot
@@ -57,6 +57,17 @@ class PortMap:
 
     def spec(self) -> str:
         return f"{self.listen}:{self.target}" if self.target else str(self.listen)
+
+
+def _reserve_line(foreign: Node, port_maps: list[PortMap]) -> str:
+    """The listening ports of the foreign server - its xray's inbounds when a PasarGuard panel has a node there, and the foreign ports of this tunnel - are kept out of the kernel's pool for outgoing connections:
+    with the wide range the tuning above sets, one of them taken by an outgoing connection stops xray from starting (TR3, 2026-12-01; services/reserveports.py). Never stops a build."""
+    try:
+        got = reserveports.ports_for(foreign.host, {m.target or m.listen for m in port_maps})
+        out = reserveports.apply(foreign, got, run_action)
+        return "Listening ports of the foreign server kept out of the pool for outgoing connections: " + (out or "nothing to keep")
+    except Exception as e:  # noqa: BLE001 - a build is never stopped by this step
+        return f"Listening ports of the foreign server not reserved: {str(e)[:160]}"
 
 
 def parse_ports(text: str) -> list[PortMap]:
@@ -1264,6 +1275,8 @@ def _build(b: Build) -> None:
     if b.opts.get("tune", True):
         for line in _both(lambda: tune("Iran", iran), lambda: tune("foreign", foreign)):
             _say(aid, line)
+
+        _say(aid, _reserve_line(foreign, b.ports))
 
     # 3. plan
     if not b.name:

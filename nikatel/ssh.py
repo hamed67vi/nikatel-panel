@@ -1685,6 +1685,28 @@ sysctl -q -p /etc/sysctl.d/99-nikatel-tunnel.conf >/dev/null 2>&1 || true
 echo "TUNED cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null) qdisc=$(sysctl -n net.core.default_qdisc 2>/dev/null)"
 """, {}),
 
+    # the ports a foreign server's xray and pg-node LISTEN on are kept out of the kernel's pool for OUTGOING connections (ip_local_reserved_ports): with the range 1024-65535 that sysctl_tune sets, a socket of an outgoing
+    # connection - or its TIME-WAIT - on one of them makes the next xray start fail with "bind: address already in use" (TR3, 2026-12-01). Merged with what is set already (the old value is kept once), written to
+    # /etc/sysctl.d so it survives a reboot, nothing is restarted. Prints "RESERVED changed|same <ports>" (or "RESERVED skipped|failed <why>").
+    "reserve_ports": (r"""set -e; mkdir -p /etc/nikatel
+f=/etc/sysctl.d/99-nikatel-reserved-ports.conf; p=/proc/sys/net/ipv4/ip_local_reserved_ports
+[ -r "$p" ] || { echo "RESERVED skipped this kernel has no ip_local_reserved_ports"; exit 0; }
+cur=$(cat "$p")
+[ -f /etc/nikatel/reserved-ports-before.conf ] || echo "$cur" > /etc/nikatel/reserved-ports-before.conf
+new='@PORTS@'; [ -z "$cur" ] || new="$cur,$new"
+sysctl -q -w "net.ipv4.ip_local_reserved_ports=$new" >/dev/null 2>&1 || { echo "RESERVED failed the kernel refused the list"; exit 0; }
+now=$(cat "$p")
+t=$(mktemp)
+cat > "$t" <<EOF
+# Nikatel: the xray / pg-node listening ports must never be given to outgoing connections.
+# With ip_local_port_range 1024-65535 a TIME-WAIT socket on one of them makes the next xray restart fail with
+# 'bind: address already in use' (TR3 outage 2026-12-01). Undo: delete this file and run: sysctl -w net.ipv4.ip_local_reserved_ports=
+net.ipv4.ip_local_reserved_ports = $now
+EOF
+if [ "$now" = "$cur" ] && [ "$(cat "$t")" = "$(cat "$f" 2>/dev/null || true)" ]; then echo "RESERVED same $now"; else cat "$t" > "$f"; echo "RESERVED changed $now"; fi
+rm -f "$t"
+""", {"PORTS": r"^[0-9]{1,5}([,-][0-9]{1,5}){0,400}$"}),
+
     # the kernel tuning put back as it was before sysctl_tune (the values it saved once), and its file removed
     "sysctl_untune": (r"""set -e
 if [ -f /etc/nikatel/sysctl-before.conf ]; then while IFS= read -r l; do k="${l%% =*}"; v="${l#*= }"; [ -n "$k" ] && sysctl -q -w "$k=$v" >/dev/null 2>&1 || true; done < /etc/nikatel/sysctl-before.conf; fi
