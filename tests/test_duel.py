@@ -26,6 +26,7 @@ from nikatel.services import settings as st
 NOW = 1_800_000_000                         # 08:00 UTC = 11:30 in Tehran: the middle of the day
 EVE = NOW + int(9.5 * 3600)                 # 21:00 in Tehran: the evening peak
 QUIET = NOW + int(15.5 * 3600)              # 03:00 in Tehran of the next day: the quiet hours
+EVE2 = QUIET + 18 * 3600                    # 21:00 in Tehran of the day after QUIET: the evening peak after a night of rounds
 MIN = 60
 HOSTS = itertools.count(60)
 
@@ -82,16 +83,27 @@ def case(state="run", rounds=(), at=NOW, p="bp:wssmux", s="bp:tcpmux"):
 def test_next_step_follows_the_state_of_the_case():
     assert duel.next_step(None, "a", "b", NOW) == "reset"
     assert duel.next_step(case(), "bp:wssmux", "bp:chisel", NOW) == "reset"                       # (the standby is another type now: a new case)
-    assert duel.next_step(case(), "bp:wssmux", "bp:tcpmux", NOW) == "round"                       # (no round yet)
+    assert duel.next_step(case(), "bp:wssmux", "bp:tcpmux", QUIET) == "round"                     # (no round yet, the quiet hours: the first round)
     assert duel.next_step(case(rounds=[rnd(250, 120, at=NOW - 10 * MIN)]), "bp:wssmux", "bp:tcpmux", NOW) == "wait"      # (the rounds are ROUND_GAP apart)
     assert duel.next_step(case(rounds=[rnd(250, 120, at=NOW - 41 * MIN)]), "bp:wssmux", "bp:tcpmux", NOW) == "round"
     assert duel.next_step(case(rounds=[rnd(250, 120, at=NOW - 5 * 3600)]), "bp:wssmux", "bp:tcpmux", NOW) == "reset"       # (a round of five hours ago says nothing about now)
     assert duel.next_step(case("no", at=NOW - 3600), "bp:wssmux", "bp:tcpmux", NOW) == "wait"
-    assert duel.next_step(case("no", at=NOW - 4 * 86400), "bp:wssmux", "bp:tcpmux", NOW) == "reset"                          # (looked at again after three days)
+    assert duel.next_step(case("no", at=NOW - 4 * 86400), "bp:wssmux", "bp:tcpmux", NOW) == "wait"                           # (not before ten days: the owner's rule of a speed test every ten days)
+    assert duel.next_step(case("no", at=NOW - 11 * 86400), "bp:wssmux", "bp:tcpmux", NOW) == "reset"
     assert duel.next_step(case("upgrade", at=NOW - 3600), "bp:wssmux", "bp:tcpmux", NOW) == "start"
     assert duel.next_step(case("upgrade", at=NOW - 11 * 3600), "bp:wssmux", "bp:tcpmux", NOW) == "start"                     # (it waits up to 12 hours for the quiet hours)
     assert duel.next_step(case("upgrade", at=NOW - 13 * 3600), "bp:wssmux", "bp:tcpmux", NOW) == "reset"                     # (a verdict that the rails did not let start for that long is old)
     assert duel.next_step(case("started", at=NOW - 3600), "bp:wssmux", "bp:tcpmux", NOW) == "wait"
+
+
+def test_the_first_round_of_a_case_is_taken_only_in_the_quiet_hours():
+    def step(t, rounds=()):
+        return duel.next_step(case(rounds=rounds), "bp:wssmux", "bp:tcpmux", t)
+
+    assert step(NOW) == "wait" and step(EVE) == "wait"                                             # (midday and the evening peak: the users are on the lines)
+    assert step(QUIET - 2 * 3600 - 1) == "wait" and step(QUIET - 2 * 3600) == "round"              # (00:59 waits, 01:00 starts)
+    assert step(QUIET + 4 * 3600 - 1) == "round" and step(QUIET + 4 * 3600) == "wait"              # (06:59 still, 07:00 not)
+    assert step(NOW, [rnd(250, 120, at=NOW - 41 * MIN)]) == "round"                                # (the second round of a case under way is not tied to the hours: it follows the first by ROUND_GAP)
 
 
 def test_a_case_with_its_three_rounds_waits_for_the_evening_and_is_kept_for_twenty_hours():
@@ -160,44 +172,46 @@ def drive(monkeypatch, rounds, times, started=None, why=""):
     return started
 
 
-def evening_times(n=4):
-    return [EVE + i * 41 * MIN for i in range(n)]
+def night_then_evening():
+    return [QUIET, QUIET + 41 * MIN, QUIET + 82 * MIN, EVE2]          # (three rounds in the quiet hours, the round the verdict waits for in the evening)
 
 
-def test_three_clearly_faster_evening_rounds_start_the_change_once(monkeypatch, calm):
-    started = drive(monkeypatch, [rnd(250, 120, at=EVE), rnd(240, 115, at=EVE + 41 * MIN), rnd(260, 125, at=EVE + 82 * MIN)], evening_times())
+def test_three_clearly_faster_rounds_the_last_in_the_evening_start_the_change_once(monkeypatch, calm):
+    rounds = [rnd(250, 120, at=QUIET), rnd(240, 115, at=QUIET + 41 * MIN), rnd(260, 125, at=QUIET + 82 * MIN), rnd(255, 118, at=EVE2)]
+    started = drive(monkeypatch, rounds, night_then_evening())
     assert started == ["x-tun"]                                                                    # (the change starts after the third round, once)
     c = st.get("duel")["cases"]["x-tun"]
     assert c["state"] == "started" and len(c["rounds"]) == 3
 
 
-def test_three_day_rounds_do_not_start_the_change_it_waits_for_a_round_in_the_evening(monkeypatch, calm):
-    times = [NOW, NOW + 41 * MIN, NOW + 82 * MIN, NOW + 2 * 3600, EVE]
-    rounds = [rnd(250, 120, at=NOW), rnd(240, 115, at=NOW + 41 * MIN), rnd(260, 125, at=NOW + 82 * MIN), rnd(255, 118, at=EVE)]
-    started = drive(monkeypatch, rounds[:3], times[:4])
-    assert started == [] and st.get("duel")["cases"]["x-tun"]["state"] == "run"                    # (three rounds at noon: no verdict yet, and no fourth round before the evening)
-    started = drive(monkeypatch, rounds[3:], [EVE], started)
+def test_three_night_rounds_do_not_start_the_change_it_waits_for_a_round_in_the_evening(monkeypatch, calm):
+    times = [QUIET, QUIET + 41 * MIN, QUIET + 82 * MIN, QUIET + 4 * 3600]
+    rounds = [rnd(250, 120, at=QUIET), rnd(240, 115, at=QUIET + 41 * MIN), rnd(260, 125, at=QUIET + 82 * MIN), rnd(255, 118, at=EVE2)]
+    started = drive(monkeypatch, rounds[:3], times)
+    assert started == [] and st.get("duel")["cases"]["x-tun"]["state"] == "run"                    # (three rounds in the quiet hours: no verdict yet, and no fourth round before the evening)
+    started = drive(monkeypatch, rounds[3:], [EVE2], started)
     assert started == ["x-tun"] and st.get("duel")["cases"]["x-tun"]["state"] == "started"         # (the evening round is taken, and the verdict is the upgrade)
 
 
 def test_a_standby_that_is_not_clearly_faster_is_tested_once_and_left_alone(monkeypatch, calm):
-    started = drive(monkeypatch, [rnd(130, 120, at=NOW)], [NOW, NOW + 41 * MIN])
+    started = drive(monkeypatch, [rnd(130, 120, at=QUIET)], [QUIET, QUIET + 41 * MIN])
     assert started == [] and st.get("duel")["cases"]["x-tun"]["state"] == "no"
     got = []
     monkeypatch.setattr(duel, "_measure_round", lambda c, parity: got.append(1) or rnd(300, 100))
-    duel.run(NOW + 2 * 3600)
-    assert got == []                                                                               # (nothing more is tested for three days)
+    duel.run(QUIET + 2 * 3600)
+    assert got == []                                                                               # (nothing more is tested for ten days)
 
 
 def test_a_verdict_the_rails_do_not_let_start_waits_and_tries_again_without_holding_others_back(monkeypatch, calm):
-    started = drive(monkeypatch, [rnd(250, 120, at=EVE), rnd(240, 115, at=EVE + 41 * MIN), rnd(260, 125, at=EVE + 82 * MIN)], evening_times(), why="the change waits for the quiet hours (01:00-07:00 Tehran)")
+    rounds = [rnd(250, 120, at=QUIET), rnd(240, 115, at=QUIET + 41 * MIN), rnd(260, 125, at=QUIET + 82 * MIN), rnd(255, 118, at=EVE2)]
+    started = drive(monkeypatch, rounds, night_then_evening() + [EVE2 + 41 * MIN], why="the change waits for the quiet hours (01:00-07:00 Tehran)")
     assert st.get("duel")["cases"]["x-tun"]["state"] == "upgrade"                                  # (it stays an "upgrade" verdict)
     assert len(started) >= 2                                                                       # (and every later turn asks again until the rails open or the verdict is twelve hours old)
     got = []
     other = cand("y-tun", 7, 8)
     monkeypatch.setattr(duel, "_candidates", lambda now: [cand(), other])
-    monkeypatch.setattr(duel, "_measure_round", lambda c, parity: got.append(c["name"]) or rnd(250, 120, at=EVE + 3 * 3600))
-    duel.run(EVE + 3 * 3600)
+    monkeypatch.setattr(duel, "_measure_round", lambda c, parity: got.append(c["name"]) or rnd(250, 120, at=EVE2 + 6 * 3600))
+    duel.run(EVE2 + 6 * 3600)
     assert got == ["y-tun"]                                                                        # (the verdict of x-tun waits for the quiet hours; the round of y-tun is taken meanwhile)
 
 
@@ -224,17 +238,48 @@ def test_the_day_s_volume_and_busy_servers_hold_a_round_back_and_the_evening_all
     monkeypatch.setattr(duel, "_measure_round", lambda c, parity: got.append(1) or rnd(250, 120))
     monkeypatch.setattr(duel, "_note", lambda c, case_: None)
     monkeypatch.setattr(testbudget, "allow", lambda level, now=None: False)
-    duel.run(NOW)
+    duel.run(QUIET)
     monkeypatch.setattr(testbudget, "allow", lambda level, now=None: True)
     monkeypatch.setattr(knowledge, "not_now", lambda *a, **k: "its servers carry 400 Mb/s")
-    duel.run(NOW)
+    duel.run(QUIET)
     assert got == []
     monkeypatch.setattr(knowledge, "not_now", lambda iran, foreign, now, quiet=0: asked.append(quiet) or "")
     st.put("duel", {"cases": {}})
+    duel.run(QUIET)
+    waiting = case(rounds=[rnd(100, 120, at=EVE2 - 90 * MIN), rnd(100, 120, at=EVE2 - 50 * MIN), rnd(100, 120, at=EVE2 - 41 * MIN)])
+    st.put("duel", {"cases": {"x-tun": waiting}})
+    duel.run(EVE2)
+    assert got == [1, 1] and asked == [knowledge.VERIFY_QUIET_MBPS, duel.EVENING_QUIET_MBPS]      # (a round of the night waits under 150 Mb/s of users, the round a verdict waits for in the evening under 450: the line is what is measured)
+
+
+def test_a_new_case_gets_its_first_round_only_in_the_quiet_hours(monkeypatch, calm):
+    taken = []
+    monkeypatch.setattr(duel, "_candidates", lambda now: [cand()])
+    monkeypatch.setattr(duel, "_measure_round", lambda c, parity: taken.append(1) or rnd(130, 120, at=QUIET))
+    monkeypatch.setattr(duel, "_note", lambda c, case_: None)
     duel.run(NOW)
-    st.put("duel", {"cases": {}})
     duel.run(EVE)
-    assert got == [1, 1] and asked == [knowledge.VERIFY_QUIET_MBPS, duel.EVENING_QUIET_MBPS]      # (a round of the day waits under 150 Mb/s of users, one of the evening under 450: the line is what is measured)
+    assert taken == [] and "x-tun" not in st.get("duel")["cases"]                                 # (the day and the evening: nothing is tested and no case is kept)
+    duel.run(QUIET)
+    assert taken == [1] and st.get("duel")["cases"]["x-tun"]["state"] == "no"                    # (the night: the first round, and the standby that is not clearly faster is left alone)
+
+
+def test_a_round_of_the_duel_is_measured_under_the_byte_cap_like_the_jobs_own_tests(monkeypatch, calm):
+    from nikatel.services import build_other
+
+    seen = []
+
+    def fake_measure(tid):
+        seen.append((tid, build_other._DOOR_CAP.get()))
+        return {"down": 900.0 + tid, "ping": 40.0}, ""
+
+    monkeypatch.setattr(bandwidth, "measure", fake_measure)
+    got = duel._measure_round(cand(), 0)
+    assert seen == [(1, True), (2, True)] and got["p"] == 901.0 and got["s"] == 902.0           # (both tests, the tunnel first, under the cap)
+    assert build_other._DOOR_CAP.get() is False                                                    # (the cap ends with the round: a test the owner asks for stays full size)
+    seen.clear()
+    duel._measure_round(cand(), 1)
+    assert [tid for tid, _ in seen] == [2, 1] and all(on for _, on in seen)                       # (the order alternates; the cap holds in both)
 
 
 # ------------------------------------------------------------------ the rails of the change

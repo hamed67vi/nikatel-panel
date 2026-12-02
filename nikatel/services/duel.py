@@ -16,9 +16,12 @@ beside it and carrying nobody: a free laboratory. Testing the tunnel and its sta
               over, it is watched for a minute and a half, the old tunnel is waited for until its connections have ended, and only then built again; the old type goes back when the new one carries worse), with every
               rail of it: once in 24 hours per tunnel, one change an hour for the whole panel (`bandwidth.UPGRADE_FLEET_GAP`), the modes of the Doctor, a protected tunnel never, and the users are watched for six hours
               afterwards (`retypewatch`: they leave a type they dislike and the old type goes back). New here: at most MAX_PER_DAY changes started by a duel in a day.
-  what it costs   one round is two light tests: at most 240 MB. A first round for every tunnel with a standby of another type once in RECHECK (3 days) and two more rounds only where the standby looked clearly faster;
+  what it costs   one round is two tests, each stopped by BYTES too (`build_other.capped_door`, PAIR_STREAM_CAP: about 350 MB a test at the most; 1.69.325 - before, a tunnel of 2 Gb/s moved 1-1.8 GB in its four seconds and the round was said to cost 240 MB). A first round for every tunnel with a standby of another type once in RECHECK (10 days) and two more rounds only where the standby looked clearly faster;
               nothing runs while the day's volume of the Doctor's tests is used to its routine share (`testbudget`), while the servers carry users (`knowledge.not_now`), while a failover is on, or while the
               tunnel or its standby is not in its usual state. One round per turn of the job, one tunnel at a time.
+
+  when        (1.69.325, the owner, 2026-12-02: «when do you suggest the duel is done?» - «yes, build») the FIRST round of a case is taken only in the QUIET_HOURS (01:00-07:00 Tehran): the users are few, the line is measured empty, and
+              the cheap look is all a standby that does not win needs; the rounds that follow are ROUND_GAP apart whatever the hour, and a standby that wins all of them is tested once more in the evening peak (below).
 
   evening     (1.69.269, the owner, 2026-11-14: "the lines slow down every evening") a type that wins at noon may lose at nine: an "upgrade" needs one of its three rounds in the EVENING PEAK (20:00-24:00 Tehran;
               a case that has its three rounds and waits for one is kept 20 hours; an evening round may run while the servers carry up to EVENING_QUIET_MBPS of users - the line is what is measured).
@@ -50,12 +53,12 @@ ROUND_GAP = 40 * 60            # between two rounds of one case: the same hour, 
 FIRST_LOOK = 1.2               # the standby must be at least this many times as fast as the tunnel in EVERY round
 READY_FOR = 3 * 3600           # the standby has been up this long (a standby that was just built or mended proves nothing about its steadiness)
 CASE_STALE = 4 * 3600          # the rounds of a case that waited longer than this are void: a new case starts
-RECHECK = 3 * 24 * 3600        # a case that ended with "no" is not looked at again for this long (the same two types)
+RECHECK = 10 * 24 * 3600       # a case that ended with "no" is not looked at again for this long (the same two types); 1.69.325: ten days, the owner's «a speed test every 10 days» (2026-11-15, `testbudget.speed_every`) - it was three
 VALID_FOR = 12 * 3600          # an "upgrade" verdict waits this long for the quiet hours and the rails (once in 24 hours, one change an hour for the panel) to let the change start
 EVENING = (20, 24)             # the evening peak, Tehran hours [from, to): the lines to abroad lose a third to a half from about 20:00 (the owner, 2026-11-02)
 EVENING_WAIT = 20 * 3600       # a case that has its rounds and waits for one in the evening is kept this long
 EVENING_QUIET_MBPS = 450.0     # an evening round runs while the servers carry up to this much of the users' traffic (a day round waits under `knowledge.VERIFY_QUIET_MBPS`)
-QUIET_HOURS = (1, 7)           # Tehran hours [from, to) in which a change of type is started
+QUIET_HOURS = (1, 7)           # Tehran hours [from, to) in which a change of type is started (1.69.325: and in which the first round of a case is taken)
 MAX_PER_DAY = 2                # changes of type started by duels in 24 hours, for the whole panel
 KEEP_CASES = 80
 _LOCK = threading.Lock()
@@ -158,7 +161,10 @@ def next_step(case: dict | None, p_kind: str, s_kind: str, now: int, off: int = 
     if awaiting:
         return "round" if in_evening(now, off) and now - last >= ROUND_GAP else "wait"
 
-    return "round" if not rounds or now - last >= ROUND_GAP else "wait"
+    if not rounds:
+        return "round" if in_quiet_hours(now, off) else "wait"          # (1.69.325: the first round only in the quiet hours)
+
+    return "round" if now - last >= ROUND_GAP else "wait"
 
 
 def settled(case: dict, rnd: dict, now: int, off: int = 210) -> dict:
@@ -221,14 +227,15 @@ def _candidates(now: int) -> list[dict]:
 
 def _measure_round(c: dict, parity: int) -> dict | None:
     """One round: the tunnel and its standby measured one after the other (the order alternates). None when one of them could not be measured now."""
-    from . import bandwidth
+    from . import bandwidth, build_other
 
     order = [("p", c["id"]), ("s", c["sid"])] if parity % 2 == 0 else [("s", c["sid"]), ("p", c["id"])]
     got: dict[str, dict] = {}
 
     for side, tid in order:
         try:
-            bw, change = bandwidth.measure(tid)
+            with build_other.capped_door():          # (1.69.325: like the bandwidth job's own test of a door tunnel - a stream stops by bytes too; uncapped, a tunnel of 2 Gb/s moved 1-1.8 GB a test)
+                bw, change = bandwidth.measure(tid)
         except (ValueError, RuntimeError, SSHError, OSError) as e:
             log.info("duel of %s: the %s could not be measured: %s", c["name"], "tunnel" if side == "p" else "standby", str(e)[:120])
             return None
@@ -359,7 +366,7 @@ def run(now: int | None = None) -> None:
 
             if step == "reset":
                 case = {"p_kind": c["p_kind"], "s_kind": c["s_kind"], "rounds": [], "state": "run", "at": now}
-                step = "round"
+                step = next_step(case, c["p_kind"], c["s_kind"], now, off)          # (1.69.325: a new case - its first round waits for the quiet hours)
 
             if step in ("round", "start"):
                 todo.append((0 if step == "start" else 1 if case.get("rounds") else 2, int((case.get("rounds") or [{}])[-1].get("at") or 0), c, case, step))
