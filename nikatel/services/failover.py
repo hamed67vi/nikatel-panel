@@ -851,7 +851,7 @@ def _state() -> dict:
 
 
 def _save(s: dict) -> None:
-    st.put("failover", {"seen": s["seen"], "pending": s["pending"], "history": s["history"][-30:], "dns_log": s["dns_log"][-100:], "tried": s.get("tried") or {}, "bad": s.get("bad") or {}, "finish": s.get("finish") or []})
+    st.put("failover", {"seen": s["seen"], "pending": s["pending"], "history": s["history"][-30:], "dns_log": s["dns_log"][-100:], "tried": s.get("tried") or {}, "bad": s.get("bad") or {}})
 
 
 def state() -> dict:
@@ -1357,35 +1357,51 @@ def move_rung(aid: int, tunnel_id: int, cause: str, auto: bool = False) -> tuple
         _RECHECK.fn = None
 
 
-def _keep_tail(p: dict, built: list, began: float) -> None:
-    """Write down the end of a move (the old tunnels that are waited for, the new ones that take their names), so that `resume_finish` can finish it when a restart of the panel cuts it short."""
+def _jsonable(x):
+    import json
+
+    return json.loads(json.dumps(x, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o)))
+
+
+def _put_finish(items: list[dict]) -> None:
+    """The record of the unfinished ends of moves has a key of its own: `_save` never writes it, so a stale copy of the failover document (restore, follow_ip_change and the others read it, make network calls and
+    save it whole) can no longer put an old list over a record that was written meanwhile."""
+    st.put("failover", {"finish": items})
+
+
+def _keep_tail(p: dict, built: list, began: float, dns: list[dict] | None = None) -> None:
+    """Write down the end of a move (the old tunnels that are waited for, the new ones that take their names, and the DNS records that still have to follow) so that `resume_finish` can finish it when a restart of the
+    panel cuts it short. The next version writes it BEFORE the first record changes: a kill in the middle of the records used to leave a DNS that was half changed and no record at all. It never stops the move."""
     items = [{"old": int(old_id), "temp": temp, "name": snap["name"], "hand": bool((snap.get("record") or {}).get("custom_name"))} for old_id, temp, snap in built]
 
-    with _STATE_LOCK:
-        s = _state()
-        s["finish"] = [x for x in s["finish"] if str(x["id"]) != str(p["id"])] + [{"id": p["id"], "at": int(began), "server": p["server"], "target": p["target"]["name"], "items": items}]
-        _save(s)
+    try:
+        entry = _jsonable({"id": p["id"], "at": int(began), "server": p["server"], "target": p["target"]["name"], "items": items, "dns": list(dns or []), "ip": p.get("ip"), "target_ip": p["target"].get("ip")})
+
+        with _STATE_LOCK:
+            _put_finish([x for x in _state()["finish"] if str(x["id"]) != str(p["id"])] + [entry])
+    except Exception:
+        log.exception("the end of the move %s could not be written down", p.get("server"))
 
     _FINISHING.add(str(p["id"]))
 
 
 def _drop_tail_item(plan_id, old_id: int) -> None:
     with _STATE_LOCK:
-        s = _state()
+        keep = []
 
-        for x in s["finish"]:
+        for x in _state()["finish"]:
             if str(x["id"]) == str(plan_id):
-                x["items"] = [i for i in x.get("items") or [] if int(i["old"]) != int(old_id)]
+                x = {**x, "items": [i for i in x.get("items") or [] if int(i["old"]) != int(old_id)]}
 
-        s["finish"] = [x for x in s["finish"] if x.get("items")]
-        _save(s)
+            if x.get("items"):
+                keep.append(x)
+
+        _put_finish(keep)
 
 
 def _drop_tail(plan_id) -> None:
     with _STATE_LOCK:
-        s = _state()
-        s["finish"] = [x for x in s["finish"] if str(x["id"]) != str(plan_id)]
-        _save(s)
+        _put_finish([x for x in _state()["finish"] if str(x["id"]) != str(plan_id)])
 
 
 def _finish_old(aid: int, server: str, target: str, old_id: int, temp: str, name: str, hand: bool, began: float, errors: list[str]) -> str | None:
@@ -1434,6 +1450,19 @@ def _resume_run(aid: int, entry: dict) -> bool:
     try:
         autopilot._say(aid, f"The end of the move {entry['server']} → {entry['target']} was cut short by a restart of the panel: it is finished now (the old tunnels are removed when nobody uses them, or half an hour after the DNS changed at the latest).")
         errors: list[str] = []
+        recs = list(entry.get("dns") or [])
+
+        if recs and entry.get("ip") and entry.get("target_ip"):          # (the records that had not followed yet: the ones that still point at the old address follow now; one that points elsewhere is left alone)
+            plan = {"id": entry["id"], "server": entry["server"], "ip": entry["ip"], "target": {"name": entry["target"], "ip": entry["target_ip"]}, "dns": recs}
+            autopilot._say(aid, f"{len(recs)} DNS record(s) of the move are looked at again: the ones that still point at {entry['ip']} follow now.")
+            d_, e_, l_ = _apply_dns(aid, plan)
+            errors += e_
+            _follow_later(plan, d_)
+
+            with _STATE_LOCK:
+                s = _state()
+                s["dns_log"].extend(l_)
+                _save(s)
 
         for it in list(entry.get("items") or []):
             with session() as db:
@@ -1479,8 +1508,7 @@ def resume_finish() -> None:
         old = [x for x in todo if now - int(x.get("at") or 0) > FINISH_KEEP]
 
         if old:
-            s["finish"] = [x for x in s["finish"] if x not in old]
-            _save(s)
+            _put_finish([x for x in s["finish"] if x not in old])
 
         todo = [x for x in todo if x not in old]
 
@@ -1728,6 +1756,14 @@ def _follows(dns: list[dict], carried: set[int]) -> tuple[list[dict], list[dict]
 
 
 def _work(aid: int, p: dict, finish: bool = True) -> bool:
+    """The move (see `_work_inner`). Whatever ends it - a crash, an exception - the record of its end is no longer run by this process: `resume_finish` may take it up."""
+    try:
+        return _work_inner(aid, p, finish)
+    finally:
+        _FINISHING.discard(str(p.get("id")))
+
+
+def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
     """Inside story `aid`: move the tunnels, then - when all moved (or are gone: another story took them already) - the DNS. When the source server is on, the new tunnels are
     built and checked FIRST, the DNS changed, the old tunnels kept for the TTL + 5 minutes, and only then removed (nobody is cut).
     When it is off, the old tunnels are dropped at once (their files are purged when it is back), and when only some of them moved the records that serve nothing but those follow.
@@ -1900,6 +1936,11 @@ def _work(aid: int, p: dict, finish: bool = True) -> bool:
         moved = 0
         built = []
     else:
+        began = time.time()                               # (1.69.312: the half hour an old tunnel may live on is counted from here, the change of the DNS)
+
+        if built:
+            _keep_tail(p, built, began, dns_left)         # (the next version: written down before the first record changes, with the records that are still to follow - `resume_finish`)
+
         d_, e_, l_ = _apply_dns(aid, {**p, "dns": dns_left})          # (what is left: the records that did not follow early - a whole move's records that serve no tunnel, or all of them when the old server was on)
         done_dns += d_
         errors += e_
@@ -1908,9 +1949,6 @@ def _work(aid: int, p: dict, finish: bool = True) -> bool:
         _follow_later(p, d_)
 
         if built:
-            began = time.time()                               # (1.69.312: the half hour an old tunnel may live on is counted from here, the change of the DNS)
-            _keep_tail(p, built, began)                       # (the next version: written down, so that a restart of the panel in the middle of the wait does not leave the old tunnels for ever - `resume_finish`)
-
             try:
                 if done_dns:
                     ttl = max((int(d.get("ttl") or 0) if int(d.get("ttl") or 0) > 1 else 300) for d in p["dns"])

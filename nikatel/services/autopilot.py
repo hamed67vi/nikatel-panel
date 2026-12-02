@@ -610,6 +610,11 @@ def _try_build(snap: dict, iran_id: int, foreign_id: int, kind: str, opts: dict 
     """Start a build of `kind` and wait for it. A build the code refuses to start (a port that is busy, a license, a server that is gone) is a build that FAILED, with the reason as its story: the repairs
     that removed the tunnel first go on to put the old one back instead of ending here with nothing."""
     try:
+        _remember_rebuild(snap, iran_id, foreign_id, only_if_gone=True)          # (the next version: every build of a story that removed the tunnel is covered, not only the first)
+    except Exception:
+        log.exception("the rebuild note of %s could not be written", snap.get("name"))
+
+    try:
         return _wait(_build_kind(snap, iran_id, foreign_id, kind, opts))
     except (ValueError, RuntimeError, SSHError) as e:
         return False, [f"Stopped: {str(e)[:160]}"]
@@ -626,11 +631,21 @@ def _keep_down(aid: int, snap: dict, why: str) -> None:
         _say(aid, f"{snap['name']}: its copy is in 'Recently removed' on the Tunnels page; Restore builds it when the cause is gone.")
 
 
-def _remember_rebuild(snap: dict, iran_id: int, foreign_id: int) -> None:
-    """Before a repair removes a tunnel IN PLACE (the same pair): the panel writes down how to build it again, so that a restart of the panel in the middle (the build takes minutes) builds it again at the start
-    (`builder.resume_pending`) - the same safety `rebuild_tunnel` has. A move to another server is not written down: the old pair is what is broken."""
-    if (iran_id, foreign_id) == (snap["iran_id"], snap["foreign_id"]) and snap["ports"]:
-        builder.pending_put(builder.pending_item(snap["name"], iran_id, foreign_id, (snap["type"] or "").lower(), snap["transport"] or "tcpmux", snap["record"], snap["ports"]))
+def _remember_rebuild(snap: dict, iran_id: int, foreign_id: int, only_if_gone: bool = False) -> None:
+    """Before a repair removes a tunnel, and before EVERY build of its story: the panel writes down how to build it (the pair that is being tried), so that a restart of the panel in the middle (a build takes minutes)
+    builds it at the start (`builder.resume_pending`) - the same safety `rebuild_tunnel` has. (The next version: it used to be written for the same pair only, and every build dropped it when it ended, so a move to
+    another Iran server, the second attempt of a cut tunnel and the 'put the old type back' build had none: a restart then left NO tunnel at all, and its users cut.) `only_if_gone`: written only while the tunnel
+    is not in the list (the later builds of a story). The row is kept in the note without its secrets: a resumed build that fails puts it back as DOWN."""
+    if not snap["ports"]:
+        return
+
+    if only_if_gone:
+        with session() as db:
+            if db.scalar(select(Tunnel).where(Tunnel.name == snap["name"])) is not None:
+                return
+
+    row = {k: v for k, v in (snap.get("row") or {}).items() if k != "secrets"}
+    builder.pending_put(builder.pending_item(snap["name"], iran_id, foreign_id, (snap["type"] or "").lower(), snap["transport"] or "tcpmux", snap["record"], snap["ports"], row=row or None))
 
 
 PAIR_BUSY = "is already being built"      # (the refusal of `builder.start_build` / `build_other.start_build` while another build of the same two servers runs)

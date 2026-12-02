@@ -193,14 +193,15 @@ def test_a_repair_writes_down_how_to_build_the_tunnel_before_it_takes_it_off(mon
     assert any("The new wssmux tunnel is built and works." in ln for ln in said)
 
 
-def test_a_move_to_another_server_is_not_written_down_for_the_old_pair(monkeypatch):
+def test_a_move_to_another_server_is_written_down_for_the_pair_that_is_being_built(monkeypatch):
+    """(the next version) The old Iran server is what is broken, so a restart in the middle of a move builds the tunnel on the server it goes to - it used to write nothing, and the tunnel was gone."""
     tid, ir, fr = world("mv1")
     other_ir = world("mv1-other", tunnel="other-tun")[1]
     snap = ap._snapshot(tid)
     ap._remember_rebuild(snap, other_ir, fr)
-    assert st.get("pending_builds").get("items", []) == []                                     # (the old Iran server is what is broken)
+    assert [(i["name"], i["args"]["iran_id"]) for i in st.get("pending_builds").get("items", [])] == [("ua1-ir2", other_ir)]
     ap._remember_rebuild(snap, ir, fr)
-    assert [i["name"] for i in st.get("pending_builds").get("items", [])] == ["ua1-ir2"]
+    assert [(i["name"], i["args"]["iran_id"]) for i in st.get("pending_builds").get("items", [])] == [("ua1-ir2", ir)]
 
 
 def test_a_restart_in_the_middle_of_a_repair_builds_the_tunnel_again_at_the_start(monkeypatch):

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import os
 import re
 import subprocess
 import tarfile
@@ -255,6 +256,19 @@ def cache_path(engine: str, arch: str = "amd64", version: str = "") -> Path:
     return get_settings().data_dir.parent / "engines" / (f"{stem}-{version}" if version else stem)
 
 
+def _atomic_write(path: Path, data: bytes) -> None:
+    """(the next version) A core binary is written to a file of its own and moved into place: a kill or a power loss in the middle of a plain `write_bytes` left a truncated binary that `cache_file` accepted for ever
+    (any file over 1 MB counts as cached), and the sha of it was what every install and swap then checked against."""
+    part = path.with_name(path.name + ".part")
+
+    with open(part, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+    os.replace(part, path)
+
+
 def cache_file(engine: str, arch: str = "amd64") -> Path:
     """The core binary in the panel's cache (<data>/../engines/<engine>, <engine>-arm64 for an ARM server); downloaded and verified when missing."""
     if engine not in ENGINES:
@@ -267,9 +281,9 @@ def cache_file(engine: str, arch: str = "amd64") -> Path:
         return f
 
     version, binary = _download(engine) if arch == "amd64" else _download(engine, arch)          # (x86 stays the one-argument call it always was)
-    f.write_bytes(binary)
+    _atomic_write(f, binary)
     f.chmod(0o755)
-    cache_path(engine, arch, version).write_bytes(binary)
+    _atomic_write(cache_path(engine, arch, version), binary)
     log.info("cached %s %s %s (%d bytes)", engine, arch, version, len(binary))
     return f
 
@@ -369,7 +383,7 @@ def pin_file(engine: str, arch: str, version: str) -> Path:
         raise RuntimeError(f"the release {version} of {ENGINES[engine]['title']} was asked for, {got} came")
 
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_bytes(binary)
+    _atomic_write(f, binary)
     log.info("cached %s %s %s (%d bytes)", engine, arch, version, len(binary))
     return f
 
@@ -601,10 +615,10 @@ def update(engine: str, only_missing: bool = False) -> dict:
             sha = hashlib.sha256(binary).hexdigest()
             cache = get_settings().data_dir.parent / "engines" / f"{engine}-{version}"
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_bytes(binary)
+            _atomic_write(cache, binary)
             cache.chmod(0o755)
             newest = cache.parent / engine                              # (the cache of the panel follows the update: a tunnel built later must not put the older build back on a server)
-            newest.write_bytes(binary)
+            _atomic_write(newest, binary)
             newest.chmod(0o755)
 
         job["version"] = version
@@ -620,9 +634,9 @@ def update(engine: str, only_missing: bool = False) -> dict:
         for a in others:          # (the ARM build of the same release, only when a server that needs it is among the targets; when it cannot be had the x86 servers are still updated)
             try:
                 v64, bin64 = _download(engine, a)
-                cache_path(engine, a, v64).write_bytes(bin64)
+                _atomic_write(cache_path(engine, a, v64), bin64)
                 newest64 = cache_path(engine, a)
-                newest64.write_bytes(bin64)
+                _atomic_write(newest64, bin64)
                 newest64.chmod(0o755)
                 files[a] = (newest64, hashlib.sha256(bin64).hexdigest())
             except (httpx.HTTPError, RuntimeError, ValueError, OSError) as err:

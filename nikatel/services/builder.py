@@ -911,14 +911,15 @@ def pending_drop(name: str) -> None:
             st.put("pending_builds", {"items": [i for i in st.get("pending_builds").get("items", []) if i.get("name") != name]})
 
 
-def pending_item(name: str, iran_id: int, foreign_id: int, typ: str, transport: str, rec: dict, ports_text: str, opts: dict | None = None) -> dict:
+def pending_item(name: str, iran_id: int, foreign_id: int, typ: str, transport: str, rec: dict, ports_text: str, opts: dict | None = None, row: dict | None = None) -> dict:
     """Pure: what `resume_pending` needs to build a tunnel again, from the record it had (a rebuild, or a repair that removes the tunnel before it builds another one)."""
     other = typ in ("backpack", "paqet", "chisel", "xtun")
     transport = transport or "tcpmux"
     kind = rec.get("kind") or ("backpack_direct" if transport.startswith("l3:") else typ)
     return {"name": name, "kind": "other" if other else "backhaul",
             "args": {"iran_id": iran_id, "foreign_id": foreign_id, "ports_text": ports_text, "transport": transport.replace("l3:", "") if other else transport, "kind": kind, "mtu": int(rec.get("mtu") or 0),
-                     "keepalive": int(rec.get("keepalive") or 75), "nodelay": bool(rec.get("nodelay", True)), "opts": dict(rec.get("opts") or {}) if opts is None else opts}}
+                     "keepalive": int(rec.get("keepalive") or 75), "nodelay": bool(rec.get("nodelay", True)), "opts": dict(rec.get("opts") or {}) if opts is None else opts},
+            **({"row": row} if row else {})}          # (the next version: `row` = the columns of the tunnel but its secrets, for `put_back_down` when the resumed build fails too)
 
 
 def put_back_down(row: dict, why: str) -> bool:
@@ -970,11 +971,12 @@ def resume_pending() -> int:
             if it.get("kind") == "other":
                 from . import build_other
 
-                build_other.start_build(a["iran_id"], a["foreign_id"], a["ports_text"], a["kind"], a["transport"], a.get("opts") or {}, forced_name=name)
+                aid = build_other.start_build(a["iran_id"], a["foreign_id"], a["ports_text"], a["kind"], a["transport"], a.get("opts") or {}, forced_name=name)
             else:
-                start_build(a["iran_id"], a["foreign_id"], a["ports_text"], a["transport"], a.get("mtu", 0), a.get("keepalive", 75), forced_name=name, nodelay=bool(a.get("nodelay", True)), opts=a.get("opts") or {})
+                aid = start_build(a["iran_id"], a["foreign_id"], a["ports_text"], a["transport"], a.get("mtu", 0), a.get("keepalive", 75), forced_name=name, nodelay=bool(a.get("nodelay", True)), opts=a.get("opts") or {})
 
             started += 1
+            _spawn(_watch_resumed, aid, name, it.get("row"))
 
             with session() as db:
                 emit(db, "warn", "tunnels", f"The rebuild of {name} was interrupted by a restart of the panel: building it again.", name)
@@ -985,6 +987,36 @@ def resume_pending() -> int:
                 emit(db, "bad", "tunnels", f"The rebuild of {name} was interrupted and could not be resumed: {str(e)[:120]}. Build it again from Create tunnel.", name)
 
     return started
+
+
+def _spawn(fn, *args) -> None:
+    threading.Thread(target=fn, args=args, name="resume-watch", daemon=True).start()          # (tests run it in place)
+
+
+def _watch_resumed(aid: int, name: str, row: dict | None) -> None:
+    """(the next version) The build that `resume_pending` started is the last chance of a tunnel that a restart found removed: when it fails too, the row goes back as DOWN (`put_back_down`, from the note) and the
+    repair goes on with it. Before, the note was dropped with that build and the tunnel was simply gone (its copy in 'Recently removed' was all that was left)."""
+    from . import autopilot
+
+    try:
+        ok, story = autopilot._wait(aid, 1800)
+    except Exception:
+        log.exception("the resumed build of %s could not be followed", name)
+        return
+
+    if ok:
+        return
+
+    why = story[-1] if story else "the build did not finish"
+
+    try:
+        if row and put_back_down(row, why):
+            return
+    except Exception:
+        log.exception("the row of %s could not be put back", name)
+
+    with session() as db:
+        emit(db, "bad", "tunnels", f"The rebuild of {name} after a restart of the panel failed ({str(why)[:120]}) and the tunnel is not in the list: Restore it from Recently removed on the Tunnels page.", name)
 
 
 _SRV_LOCKS: dict[int, threading.Lock] = {}
