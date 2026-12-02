@@ -10,6 +10,9 @@ fine, an extra one is not".)
   what is done          in the modes fix and move, one extra every JANITOR_GAP, at most three a day, never in a storm: the tunnel goes to "Recently removed" (builder.delete_tunnel(trash=True): it can be restored for 30 days) and an event says
                         which tunnel it duplicated. Every look is written to the log; nothing is changed on a server before the check is made again.
 
+(the next version) A tunnel without traffic counters can be proved quiet by the connections open on its ports (`_calm`): the owner, 2026-12-02, with a picture of the old a tunnel left next to its new the new tunnel for a day -
+the sweep answered «not measured enough» for ever, because a BackPack pck tunnel has no counters. Such a tunnel is quiet when at most QUIET_CONNS connections were open on its ports at every look of the last QUIET_FOR seconds.
+
 A tunnel that CANNOT BE MEASURED (1.69.289, the owner, 2026-11-19: 12 of 26 tunnels - chisel, BackPack wss / wssmux / stealth / tcpmux - have no traffic counters, `_use` is None for them) is never judged "less used" than one that can: the DNS
 name a move changed points at it, so it is the keeper (when no measured tunnel of the group is tied to a name), no name is pointed away from it, and the old tunnel goes when it is quiet. Before, the only measurable tunnel - the OLD one a move had
 kept because users still held it - was always the keeper, the names were pointed BACK at it (the Doctor's own move undone) and the new tunnel stayed for good, not keeper and not extra.
@@ -40,6 +43,8 @@ TELL_EVERY = 24 * 3600
 POINT_GAP = 6 * 3600        # (1.69.219) the names of a copy are moved to the keeper at most once in this time
 SETTLE = 20 * 60            # ... and the copy goes this long after, when it is quiet in the last minutes (not over the three hours of the window, which still hold the traffic of before)
 SETTLED_MBPS = 0.3
+QUIET_CONNS = 5            # (= autopilot.QUIET_CONNS) a tunnel without counters is quiet when no more than this many connections are open on its ports ...
+CALM_MAX_GAP = 3 * EVERY   # ... at every look, the looks being at most this far apart (a gap means it was not watched meanwhile)
 _TOLD: dict[str, float] = {}
 
 
@@ -57,7 +62,7 @@ def duplicate_groups(rows: list[dict]) -> list[list[dict]]:
     return [g for g in groups.values() if len(g) > 1]
 
 
-def pick_extras(group: list[dict], use: dict[int, float | None], age: dict[int, int], referenced: dict[int, bool | None]) -> tuple[dict | None, list[dict], str]:
+def pick_extras(group: list[dict], use: dict[int, float | None], age: dict[int, int], referenced: dict[int, bool | None], calm: dict[int, int] | None = None, conns: dict[int, int | None] | None = None) -> tuple[dict | None, list[dict], str]:
     """Pure: (the tunnel that stays, the extras that may go, why nothing goes when none does). `use`: the average traffic (Mb/s, download + upload) of each over the window, None = not measured enough; `age`: seconds since it was
     built; `referenced`: a DNS record that points at its Iran server is tied to it (True), is not (False), could not be asked (None). The keeper is the busiest that is up; an extra is quiet, old enough and proved unreferenced.
     (1.69.289) A tunnel that cannot be measured (`use` None) but is up and has a DNS name tied to it is the keeper when no measured tunnel of the group is tied to a name."""
@@ -80,8 +85,12 @@ def pick_extras(group: list[dict], use: dict[int, float | None], age: dict[int, 
 
         u = use.get(t["id"])
 
+        if u is None and int((calm or {}).get(t["id"], 0)) >= QUIET_FOR:
+            u = 0.0          # (the next version: it has no counters, but at most QUIET_CONNS connections were open on its ports at every look of the whole window)
+
         if u is None:
-            why = why or f"{t['name']} was not measured enough to say it is quiet"
+            n = (conns or {}).get(t["id"])
+            why = why or (f"{t['name']} cannot be measured (it has no traffic counters) and {n} connection(s) are open on its ports: it is used" if n is not None and n > QUIET_CONNS else f"{t['name']} was not measured enough to say it is quiet")
         elif float(u) >= QUIET_MBPS:
             why = why or f"{t['name']} carries {float(u):.1f} Mb/s: it is used"
         elif int(age.get(t["id"], 0)) < QUIET_FOR:
@@ -167,6 +176,43 @@ def _use(tunnel_id: int, now: int) -> float | None:
     return sum(vals) / len(vals) if len(vals) >= MIN_COVER * expected else None
 
 
+def _calm(group: list[dict], use: dict[int, float | None], now: int) -> tuple[dict[int, int], dict[int, int | None]]:
+    """(seconds each tunnel without counters has been calm, the connections open on it now). Only a tunnel that is up and cannot be measured is looked at (one read of its Iran server); the first look that finds more
+    than QUIET_CONNS connections - or a gap of CALM_MAX_GAP between two looks - starts the count again; a look that cannot be made leaves the count as it was."""
+    from . import failover
+
+    doc = dict(st.get("janitor").get("calm") or {})
+    ids = {str(t["id"]) for t in group}
+    mine: dict[str, list[int]] = {}
+    calm: dict[int, int] = {}
+    conns: dict[int, int | None] = {}
+
+    for t in group:
+        if use.get(t["id"]) is not None or t.get("state") != "up":
+            continue
+
+        key = str(t["id"])
+        n = failover._open_conns(t["id"])
+        conns[t["id"]] = n
+        before = doc.get(key)
+
+        if n is None:
+            if before:
+                mine[key] = before
+
+            continue
+
+        if n > QUIET_CONNS:
+            continue
+
+        since = int(before[0]) if before and now - int(before[1]) <= CALM_MAX_GAP else now
+        mine[key] = [since, now]
+        calm[t["id"]] = now - since
+
+    st.put("janitor", {"calm": {**{k: v for k, v in doc.items() if k not in ids}, **mine}})
+    return calm, conns
+
+
 def _use_recent(tunnel_id: int, now: int, window: int = 900) -> float | None:
     """The average traffic of the tunnel over the last minutes (the checks must cover half of them); None when they cover too little."""
     with session() as db:
@@ -225,7 +271,8 @@ def run() -> None:
         use = {t["id"]: _use(t["id"], now) for t in group}
         age = {t["id"]: now - int(t["created_at"]) for t in group}
         referenced = {t["id"]: _referenced(t) for t in group}
-        keeper, extras, why = pick_extras(group, use, age, referenced)
+        calm, conns = _calm(group, use, now)
+        keeper, extras, why = pick_extras(group, use, age, referenced, calm, conns)
         pointed = dict(st.get("janitor").get("pointed") or {})
 
         if not extras:          # (1.69.219: a copy whose DNS names moved to the keeper a while ago and that is quiet now goes, though the three hours of its window still hold the traffic of before)
@@ -275,11 +322,20 @@ def remove_extra(aid: int, tunnel_id: int, keeper: str, mbps: float) -> None:
 
         name = t.name
 
-    say(f"{name} is an extra copy of {keeper}: the same ports of the same foreign server, {mbps:.2f} Mb/s over the last {QUIET_FOR // 3600} hours, no DNS record is tied to it.")
-    again = _use(tunnel_id, now)
+    from . import failover
 
-    if again is None or again >= QUIET_MBPS:
-        say(f"Looked again just now: {'not measured enough' if again is None else f'{again:.1f} Mb/s'} - it stays.", done=True, ok=False)
+    again = _use(tunnel_id, now)
+    blind = again is None          # (the next version: no traffic counters - the connections on its ports are what is looked at)
+    say(f"{name} is an extra copy of {keeper}: the same ports of the same foreign server, " + (f"{QUIET_CONNS} connection(s) at most on its ports at every look of the last {QUIET_FOR // 3600} hours (it has no traffic counters)" if blind else f"{mbps:.2f} Mb/s over the last {QUIET_FOR // 3600} hours") + ", no DNS record is tied to it.")
+
+    if blind:
+        n = failover._open_conns(tunnel_id)
+
+        if n is None or n > QUIET_CONNS:
+            say(f"Looked again just now: {'its connections could not be counted' if n is None else f'{n} connection(s) are open on its ports'} - it stays.", done=True, ok=False)
+            return
+    elif again >= QUIET_MBPS:
+        say(f"Looked again just now: {again:.1f} Mb/s - it stays.", done=True, ok=False)
         return
 
     try:

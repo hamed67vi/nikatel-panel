@@ -1480,8 +1480,8 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
 
         t_move = time.time()
         tunnel_id = _id_now(snap["name"], tunnel_id)                   # (a step that built another type and put the old one back left a new row too)
-        healed = failover.after_ladder(aid, tunnel_id, d["cause"])     # the move to another Iran server, with the DNS: asks first unless the failover is automatic
-        tried.append({"step": "move", "ok": bool(healed), "secs": int(time.time() - t_move)})
+        healed, move_step = failover.move_rung(aid, tunnel_id, d["cause"], auto=(source == "auto"))     # the move to another Iran server, with the DNS: asks first unless the failover is automatic (the next version: not for a tunnel that works again by itself, `failover.recovered_by_itself`)
+        tried.append({"step": move_step, "ok": bool(healed), "secs": int(time.time() - t_move)})
 
         if not healed and not storm_now():
             probe_other_iran(aid, snap, d["kind"])                     # only a test from one other Iran server (nothing is moved, nothing shows in the cards)

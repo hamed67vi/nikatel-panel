@@ -846,11 +846,12 @@ def _state() -> dict:
     s.setdefault("dns_log", [])
     s.setdefault("tried", {})
     s.setdefault("bad", {})
+    s.setdefault("finish", [])
     return s
 
 
 def _save(s: dict) -> None:
-    st.put("failover", {"seen": s["seen"], "pending": s["pending"], "history": s["history"][-30:], "dns_log": s["dns_log"][-100:], "tried": s.get("tried") or {}, "bad": s.get("bad") or {}})
+    st.put("failover", {"seen": s["seen"], "pending": s["pending"], "history": s["history"][-30:], "dns_log": s["dns_log"][-100:], "tried": s.get("tried") or {}, "bad": s.get("bad") or {}, "finish": s.get("finish") or []})
 
 
 def state() -> dict:
@@ -1309,6 +1310,196 @@ def _new_is_up(name: str) -> bool:
         return row is not None and row.state == "up"
 
 
+# ------------------------------------------------------------------ the end of a move, and a tunnel that mends itself (the next version)
+# The owner, 2026-12-02, with a picture of a tunnel and the new tunnel side by side: «why is the tunnel duplicated? if it moved, wasn't the old one deleted?». On 2026-12-01 a tunnel was cut for three seconds, the smart
+# repair still went on to the Doctor's own move (the tunnel gave 0 Mb/s only because of those seconds), the new tunnel was built, the DNS followed, and the last step - wait for the users to leave the old tunnel, remove it,
+# give the new one its name - was killed by a restart of the panel; nothing ever took it up again, and the sweep of duplicates cannot judge a tunnel without traffic counters. Three things follow.
+RECOVER_HOLD = 120            # a tunnel the repair found cut that has been UP again for this long, by itself, is not moved (`recovered_by_itself`)
+CUT_CAUSES = ("gre_blocked", "route_cut", "port_blocked")          # the causes of a tunnel that carries nothing; a lossy route is up all the time and is not judged by `recovered_by_itself`
+FINISH_KEEP = 12 * 3600       # the unfinished end of a move that is older than this is not taken up by itself any more (it is told about, nothing is removed)
+_FINISHING: set[str] = set()  # the plans whose end runs in THIS process: a record that nobody runs is the end of a move that a restart cut short
+
+
+class Recovered(Exception):
+    """The tunnel that the smart repair found cut works again by itself: it is not moved to another Iran server."""
+
+
+def recovered_by_itself(tunnel_id: int, now: float | None = None) -> bool:
+    """Is the tunnel up again, and has it been up for RECOVER_HOLD seconds? A move builds a whole new tunnel, changes the DNS and cuts every user that holds the old address after a while: it is for a tunnel that stays
+    cut, not for one that mended itself while the repair was still testing (the move of 2026-12-01 came four minutes after the tunnel was back)."""
+    now = float(now if now is not None else time.time())
+
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+        return t is not None and t.state == "up" and now - int(t.state_since or 0) >= RECOVER_HOLD
+
+
+_RECHECK = threading.local()          # (the question `quality_move` asks again after its speed tests: set by `move_rung` for the thread that runs it)
+
+
+def move_rung(aid: int, tunnel_id: int, cause: str, auto: bool = False) -> tuple[bool, str]:
+    """The move rung of the smart repair: (healed, the name of the step for the repair's memory). `auto`: the Doctor's own repair, not the owner's click - only that one stops for a tunnel that mended itself, and
+    only for a cause of a tunnel that carried nothing (CUT_CAUSES): at the start of the rung, and again in `quality_move` after the speed tests of the types, which take minutes."""
+    cut = auto and cause in CUT_CAUSES
+
+    try:
+        if cut:
+            if recovered_by_itself(tunnel_id):
+                autopilot._say(aid, f"The tunnel works again by itself (up for more than {RECOVER_HOLD // 60} minutes): it is not moved to another Iran server.")
+                raise Recovered
+
+            _RECHECK.fn = lambda: recovered_by_itself(tunnel_id)
+
+        return bool(after_ladder(aid, tunnel_id, cause)), "move"
+    except Recovered:
+        return True, "recovered"
+    finally:
+        _RECHECK.fn = None
+
+
+def _keep_tail(p: dict, built: list, began: float) -> None:
+    """Write down the end of a move (the old tunnels that are waited for, the new ones that take their names), so that `resume_finish` can finish it when a restart of the panel cuts it short."""
+    items = [{"old": int(old_id), "temp": temp, "name": snap["name"], "hand": bool((snap.get("record") or {}).get("custom_name"))} for old_id, temp, snap in built]
+
+    with _STATE_LOCK:
+        s = _state()
+        s["finish"] = [x for x in s["finish"] if str(x["id"]) != str(p["id"])] + [{"id": p["id"], "at": int(began), "server": p["server"], "target": p["target"]["name"], "items": items}]
+        _save(s)
+
+    _FINISHING.add(str(p["id"]))
+
+
+def _drop_tail_item(plan_id, old_id: int) -> None:
+    with _STATE_LOCK:
+        s = _state()
+
+        for x in s["finish"]:
+            if str(x["id"]) == str(plan_id):
+                x["items"] = [i for i in x.get("items") or [] if int(i["old"]) != int(old_id)]
+
+        s["finish"] = [x for x in s["finish"] if x.get("items")]
+        _save(s)
+
+
+def _drop_tail(plan_id) -> None:
+    with _STATE_LOCK:
+        s = _state()
+        s["finish"] = [x for x in s["finish"] if str(x["id"]) != str(plan_id)]
+        _save(s)
+
+
+def _finish_old(aid: int, server: str, target: str, old_id: int, temp: str, name: str, hand: bool, began: float, errors: list[str]) -> str | None:
+    """The end of a move for one tunnel: wait for the users to leave the old tunnel (half an hour from the change of the DNS at the most), remove it into the trash, give the new tunnel the name the old one had.
+    Returns the name the new tunnel has now; None when the old one was KEPT because the new one is not up (its users would have nowhere to go)."""
+    from . import builder
+
+    if not autopilot._wait_quiet(aid, old_id, old_wait_left(began, time.time()), conns=lambda: _open_conns(old_id)):         # the owner, 2026-10-19: "the old tunnel must not be cut until the new one is in place"; 2026-11-29: "half an hour at the most, then remove it even when customers are on it"
+        if not _new_is_up(temp):
+            autopilot._say(aid, f"{name}: users still use the old tunnel on {server} {QUIET_LIMIT // 60} minutes after the DNS changed, and the new tunnel {temp} is not up, so the old one is NOT removed (its users would have nowhere to go). "
+                           f"Remove it by hand when the new one runs (its menu → Remove tunnel).")
+            errors.append(f"{name}: the old tunnel is still in use and the new one is not up, kept")
+            return None
+
+        autopilot._say(aid, f"{name}: users still use the old tunnel on {server} {QUIET_LIMIT // 60} minutes after the DNS changed (clients that hold the old address, or a config that has the address itself): it is removed now, "
+                       f"as the owner decided - an old tunnel lives on for half an hour at the most. Those users reconnect through the new tunnel {temp}; a copy of the old one is kept in the trash.")
+
+    try:
+        res = builder.delete_tunnel(old_id, trash=True)
+        autopilot._say(aid, f"{name}: the old tunnel on {server} removed: " + "; ".join(res))
+    except (ValueError, RuntimeError) as e:
+        autopilot._say(aid, f"{name}: the old tunnel could not be removed ({str(e)[:120]}); it is still in the list.")
+
+    with session() as db:
+        row = db.scalar(select(Tunnel).where(Tunnel.name == temp))
+
+    final = name
+
+    if row is not None:
+        try:
+            builder.rename_tunnel(row.id, name, custom=hand)          # (the name the old tunnel had; 1.69.243: marked as chosen by hand only when it was)
+            final = builder.follow_move(name, hand)                    # (... and a name the panel made follows the tunnel to its new Iran server)
+
+            if final != name:
+                autopilot._say(aid, f"{name}: renamed {final} (it runs on {target} now).")
+        except ValueError as e:
+            autopilot._say(aid, f"{temp}: keeps its name ({str(e)[:100]})")
+
+    return final
+
+
+def _resume_run(aid: int, entry: dict) -> bool:
+    """The story of a move whose end a restart cut short: the same end, with what was written down. Whatever happens the record is dropped (it is not tried again every minute for ever)."""
+    key, ok = str(entry["id"]), True
+
+    try:
+        autopilot._say(aid, f"The end of the move {entry['server']} → {entry['target']} was cut short by a restart of the panel: it is finished now (the old tunnels are removed when nobody uses them, or half an hour after the DNS changed at the latest).")
+        errors: list[str] = []
+
+        for it in list(entry.get("items") or []):
+            with session() as db:
+                there = db.get(Tunnel, int(it["old"])) is not None
+
+            if not there:
+                autopilot._say(aid, f"{it['name']}: the old tunnel is not there any more: nothing to finish.")
+            else:
+                _finish_old(aid, entry["server"], entry["target"], int(it["old"]), it["temp"], it["name"], bool(it.get("hand")), float(entry["at"]), errors)
+
+            _drop_tail_item(entry["id"], int(it["old"]))
+
+        ok = not errors
+
+        with session() as db:
+            emit(db, "ok" if ok else "warn", "actions", f"Doctor: the end of the move {entry['server']} → {entry['target']} (cut short by a restart of the panel) was finished" + (f", {len(errors)} failed" if errors else "") + ".", entry["server"])
+
+        autopilot._say(aid, "Done." if ok else "Done with problems: look at the lines above.", done=True, ok=ok)
+    except Exception as e:
+        log.exception("the end of the move %s → %s could not be finished", entry.get("server"), entry.get("target"))
+        autopilot._say(aid, f"The end of the move could not be finished: {str(e)[:160]}. Look at the tunnels of {entry.get('server')} by hand.", done=True, ok=False)
+        ok = False
+    finally:
+        _drop_tail(entry["id"])
+        _FINISHING.discard(key)
+
+    return ok
+
+
+def resume_finish() -> None:
+    """Job (every minute): finish the end of a move that a restart of the panel cut short. A record that no thread of this process runs is such an end; one older than FINISH_KEEP is only told about (the old tunnels
+    stay, nothing is removed by a job that does not know what became of the users meanwhile)."""
+    from .. import jobs
+
+    if jobs.stopping() or get_settings().read_only:
+        return
+
+    now = time.time()
+
+    with _STATE_LOCK:
+        s = _state()
+        todo = [x for x in s["finish"] if str(x["id"]) not in _FINISHING]
+        old = [x for x in todo if now - int(x.get("at") or 0) > FINISH_KEEP]
+
+        if old:
+            s["finish"] = [x for x in s["finish"] if x not in old]
+            _save(s)
+
+        todo = [x for x in todo if x not in old]
+
+    for x in old:
+        with session() as db:
+            emit(db, "warn", "actions", f"The end of the move {x.get('server')} → {x.get('target')} was never finished (the panel was restarted in the middle of it) and is too old to be finished by itself: the old tunnel(s) "
+                 f"{', '.join(i.get('name', '?') for i in x.get('items') or [])} may still be there next to the new ones - look at the tunnel list.", x.get("server") or "")
+
+    for x in todo:
+        key = str(x["id"])
+        _FINISHING.add(key)
+
+        try:
+            autopilot._start(f"finish move {x['server']}", _resume_run, x, action="move", source="auto")
+        except ValueError as e:          # (a story with this label runs already)
+            _FINISHING.discard(key)
+            log.info("the end of the move %s is not taken up now: %s", x.get("server"), str(e)[:100])
+
+
 def _leftover(snap: dict, server_id: int) -> dict:
     """What a tunnel left on an Iran server that was off when the tunnel was moved away: enough to purge it when the server is back."""
     rec = snap.get("record") or {}
@@ -1718,48 +1909,25 @@ def _work(aid: int, p: dict, finish: bool = True) -> bool:
 
         if built:
             began = time.time()                               # (1.69.312: the half hour an old tunnel may live on is counted from here, the change of the DNS)
+            _keep_tail(p, built, began)                       # (the next version: written down, so that a restart of the panel in the middle of the wait does not leave the old tunnels for ever - `resume_finish`)
 
-            if done_dns:
-                ttl = max((int(d.get("ttl") or 0) if int(d.get("ttl") or 0) > 1 else 300) for d in p["dns"])
-                grace = min(TTL_WAIT_MAX, ttl + TTL_GRACE)
-                autopilot._say(aid, f"The old tunnels stay for {grace // 60} more minutes (the records' TTL + 5), so that nobody who still holds the old address is cut…")
-                _sleep(grace)
+            try:
+                if done_dns:
+                    ttl = max((int(d.get("ttl") or 0) if int(d.get("ttl") or 0) > 1 else 300) for d in p["dns"])
+                    grace = min(TTL_WAIT_MAX, ttl + TTL_GRACE)
+                    autopilot._say(aid, f"The old tunnels stay for {grace // 60} more minutes (the records' TTL + 5), so that nobody who still holds the old address is cut…")
+                    _sleep(grace)
 
-            for old_id, temp, snap in built:
-                if not autopilot._wait_quiet(aid, old_id, old_wait_left(began, time.time()), conns=lambda old_id=old_id: _open_conns(old_id)):         # the owner, 2026-10-19: "the old tunnel must not be cut until the new one is in place"; 2026-11-29: "half an hour at the most, then remove it even when customers are on it"
-                    if not _new_is_up(temp):
-                        autopilot._say(aid, f"{snap['name']}: users still use the old tunnel on {p['server']} {QUIET_LIMIT // 60} minutes after the DNS changed, and the new tunnel {temp} is not up, so the old one is NOT removed (its users would have nowhere to go). "
-                                       f"Remove it by hand when the new one runs (its menu → Remove tunnel).")
-                        errors.append(f"{snap['name']}: the old tunnel is still in use and the new one is not up, kept")
-                        continue
+                for old_id, temp, snap in built:
+                    final = _finish_old(aid, p["server"], p["target"]["name"], old_id, temp, snap["name"], bool((snap.get("record") or {}).get("custom_name")), began, errors)
+                    _drop_tail_item(p["id"], old_id)
 
-                    autopilot._say(aid, f"{snap['name']}: users still use the old tunnel on {p['server']} {QUIET_LIMIT // 60} minutes after the DNS changed (clients that hold the old address, or a config that has the address itself): it is removed now, "
-                                   f"as the owner decided - an old tunnel lives on for half an hour at the most. Those users reconnect through the new tunnel {temp}; a copy of the old one is kept in the trash.")
+                    if final is not None:
+                        moved_names.append(final)
 
-                try:
-                    res = builder.delete_tunnel(old_id, trash=True)
-                    autopilot._say(aid, f"{snap['name']}: the old tunnel on {p['server']} removed: " + "; ".join(res))
-                except (ValueError, RuntimeError) as e:
-                    autopilot._say(aid, f"{snap['name']}: the old tunnel could not be removed ({str(e)[:120]}); it is still in the list.")
-
-                with session() as db:
-                    row = db.scalar(select(Tunnel).where(Tunnel.name == temp))
-
-                final = snap["name"]
-
-                if row is not None:
-                    hand = bool((snap.get("record") or {}).get("custom_name"))
-
-                    try:
-                        builder.rename_tunnel(row.id, snap["name"], custom=hand)          # (the name the old tunnel had; 1.69.243: marked as chosen by hand only when it was)
-                        final = builder.follow_move(snap["name"], hand)                    # (... and a name the panel made follows the tunnel to its new Iran server)
-
-                        if final != snap["name"]:
-                            autopilot._say(aid, f"{snap['name']}: renamed {final} (it runs on {p['target']['name']} now).")
-                    except ValueError as e:
-                        autopilot._say(aid, f"{temp}: keeps its name ({str(e)[:100]})")
-
-                moved_names.append(final)
+                _drop_tail(p["id"])
+            finally:
+                _FINISHING.discard(str(p["id"]))
 
     ok = all_done and not errors
     other = f" (+{len(gone)} taken by another move)" if gone else ""
@@ -1858,7 +2026,7 @@ def quality_pick(ranking: list[dict], rtt: float | None, skip: frozenset = froze
     return None
 
 
-def quality_move(aid: int, tunnel_id: int, reason: str, now_mbps: float, rtt: float | None, say) -> bool:
+def quality_move(aid: int, tunnel_id: int, reason: str, now_mbps: float, rtt: float | None, say, recheck=None) -> bool:
     """(1.69.186) The Doctor moves a tunnel to another Iran server BY ITSELF, for speed and quality (the owner, 2026-11-02: "I gave the Doctor permission to change the IP as well - anything it likes, only speed, stability and quality must
     be high"). Only in the mode "move", and only when it is PROVED: the tunnel dropped (or is cut) and no type of its own server does better; another Iran server ranks well for the foreign server (`quality_pick`) and the plan moves
     this tunnel alone (no other tunnel is pulled along by a shared DNS record); and a SPEED test of the types between that server and the foreign server gives clearly more than the tunnel gives now, on a clean line (`bandwidth.drop_pick`).
@@ -1948,6 +2116,12 @@ def quality_move(aid: int, tunnel_id: int, reason: str, now_mbps: float, rtt: fl
         return False
 
     why = f"{snap['name']} gives {float(now_mbps or 0):.0f} Mb/s on {snap['iran_name']}; {best['kind']} gave {float(best['down_mbps']):.0f} Mb/s between {cand['name']} and {snap['foreign_name']} in a speed test just now, on a clean line"
+
+    again = recheck if recheck is not None else getattr(_RECHECK, "fn", None)
+
+    if again is not None and again():          # (the next version: the speed tests above took minutes - a tunnel that mended itself meanwhile is not moved)
+        say(f"{snap['name']} works again by itself: it is not moved to {cand['name']}.")
+        raise Recovered
 
     try:
         doctor.move_now(tunnel_id, cand["id"], "quality", why, prefer=best["kind"])

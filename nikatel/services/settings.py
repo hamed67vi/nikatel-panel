@@ -29,7 +29,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     # the tunnel cores (services/engines.py): `auto` = the Doctor keeps them up to date by itself (off until the owner switches it on), `hour` = the local hour it starts (panel clock), `bad` = {core: version} that did
     # not hold on a server and was put back (never tried again by itself), `last` = what the last automatic run did
     "pathprobe": {"restarted": {}, "escalated": {}},                               # the layered look (services/pathprobe.py): when a tunnel was last restarted by it, per tunnel name
-    "janitor": {"done": [], "pointed": {}},                      # (pointed: when the DNS names of a second copy were moved to the keeper, per tunnel id)
+    "janitor": {"done": [], "pointed": {}, "calm": {}},                      # (pointed: when the DNS names of a second copy were moved to the keeper, per tunnel id)
     "retypewatch": {"watch": {}},                                 # the notes of the changes of type the Doctor watches the users after (services/retypewatch.py)
     "testbudget": {"daily_gb": 30.0, "day": 0, "bytes": 0, "by": {}, "tests": {}, "days": {}, "days_by": {}, "firsts": {}, "firsts_day": 0, "speed_days": 10.0},          # the volume the Doctor's own speed tests moved today and the daily budget (services/testbudget.py)
     "wiremeter": {"rings": {}},                                   # the wire meter (services/wiremeter.py): per tunnel the last 24 hours of [time, users bytes, wire bytes]
@@ -63,7 +63,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "cfgstats": {"cdn": True, "cdn_state": {}},
     "balance": {"auto": True, "servers": {}},
     "underuse": {"auto": True},       # the Doctor fixes what the kernel settings can fix on a server that carries little (services/underuse.py)
-    "failover": {"seen": {}, "pending": [], "history": [], "dns_log": [], "tried": {}, "bad": {}},   # dns_log: every record the failover re-pointed, so each one can be put back; tried: dead servers looked at without a target
+    "failover": {"seen": {}, "pending": [], "history": [], "dns_log": [], "tried": {}, "bad": {}, "finish": []},   # dns_log: every record the failover re-pointed, so each one can be put back; tried: dead servers looked at without a target
     # rebuilds that were started but not finished: a restart of the panel in the middle must not leave a removed tunnel unbuilt
     "pending_builds": {"items": []},
     # tunnels removed on request: a copy of each so that it can be restored (30 days)
