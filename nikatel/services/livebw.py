@@ -14,6 +14,9 @@
   how fast            every 5 s while somebody looks at the tunnels (the page asks GET /api/tunnels/live), every 30 s otherwise, so that the first number is there when the page opens.
   how it is counted   the rate over the last ~15 s (the newest read against the oldest one inside the window) on the SERVER's own uptime clock: steady, and still live. A counter that went back (the card
                       was made again) or a clock that did (a reboot) starts the window again; a rate no card can carry is dropped.
+  the day             (1.69.327, the owner, 2026-12-02: «why does the row say 129 and ↓ 240?» - «yes, build») the highest rate and the average of the last 24 hours, kept per tunnel in an hourly ring (`day_note`, `day_summary`),
+                      written to the settings document `livedayuse` (a restart does not empty it) and given to the page as `use24` for the tunnels the checks read no counter for: a BackPack / Chisel tunnel has no card,
+                      so its row showed the little test's number as its capacity while its users carried more.
   what is left out    the panel's own tests of the link (`quiet`: the bandwidth test, the speed tests): their traffic is not the users'.
 
 The pure helpers (`parse_counters`, `parse_socks`, `sock_step`, `push`, `rate`) carry the decisions and are tested."""
@@ -27,12 +30,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from .. import jobs
 from ..db import session
 from ..log import get_logger
 from ..models import Tunnel, is_standby, is_temp
 from ..ssh import Node, SSHError, run_light
+from . import settings as st
 from .tunnels import plan_for
 
 log = get_logger("livebw")
@@ -58,6 +63,15 @@ _ASKED = [0.0]                                     # when the page last asked fo
 _LAST = [0.0]                                      # when the servers were last read
 _HOLD: dict[int, float] = {}                       # tunnel -> until when a test of the panel is on its link
 _BACKOFF: dict[int, tuple[int, float]] = {}        # server -> (failures in a row, not before): a server that does not answer is not asked every 5 s
+
+DAY_BUCKET = 3600            # (1.69.327) the users' day: one bucket per hour per tunnel - [highest download Mb/s, sum of the sampled rates, how many samples]
+DAY_HOURS = 24               # a bucket this many hours old is dropped
+DAY_SAMPLE = 30.0            # a tunnel adds one sample to its average every this many seconds (the highest rate is noted at every read)
+DAY_MIN_SAMPLES = 5          # a day with fewer samples says nothing (the checks' own 24-hour summary asks the same of its readings)
+DAY_FLUSH = 300.0            # the ring is written to the settings document this often
+_DAY: dict[int, dict[int, list]] = {}              # tunnel -> {hour: [highest download, sum of samples, samples]}
+_DAY_SAMPLED: dict[int, float] = {}                # tunnel -> when its last sample for the average was added
+_DAY_STATE = {"loaded": False, "saved": 0.0}       # the ring was read back from the settings document / when it was last written
 
 
 def parse_counters(out: str) -> tuple[float | None, dict[str, tuple[int, int]]]:
@@ -327,6 +341,104 @@ def _prune(todo: list[dict]) -> None:
         _BACKOFF.pop(k, None)
 
 
+# ------------------------------------------------------------------ the users' day
+def day_note(ring: dict, tunnel_id: int, down: float, now: float, sample: bool) -> None:
+    """Pure: one reading of what the users download from a tunnel goes into its hour: the highest rate always, the sum and the count of the average only when `sample`. Hours older than DAY_HOURS go."""
+    hour = int(now // DAY_BUCKET)
+    buckets = ring.setdefault(tunnel_id, {})
+    b = buckets.setdefault(hour, [0.0, 0.0, 0])
+    b[0] = max(b[0], float(down))
+
+    if sample:
+        b[1] += float(down)
+        b[2] += 1
+
+    for h in [h for h in buckets if h <= hour - DAY_HOURS]:
+        del buckets[h]
+
+
+def day_summary(ring: dict, now: float) -> dict[int, dict]:
+    """Pure: {tunnel: {"peak", "avg"}} (Mb/s) over the buckets of the last DAY_HOURS hours - the same two numbers the checks' summary gives for a tunnel with a card. A tunnel with fewer than DAY_MIN_SAMPLES samples is left out."""
+    hour = int(now // DAY_BUCKET)
+    out = {}
+
+    for tid, buckets in ring.items():
+        live = [b for h, b in buckets.items() if h > hour - DAY_HOURS]
+        n = sum(b[2] for b in live)
+
+        if n < DAY_MIN_SAMPLES:
+            continue
+
+        out[int(tid)] = {"peak": round(max(b[0] for b in live), 1), "avg": round(sum(b[1] for b in live) / n, 1)}
+
+    return out
+
+
+def _day_load() -> None:
+    """Once per run of the panel: take the ring that an earlier run wrote (`_day_save`), so that a restart - every Update - does not empty the day."""
+    with _LOCK:
+        if _DAY_STATE["loaded"]:
+            return
+
+        _DAY_STATE["loaded"] = True
+
+    try:
+        saved = dict(st.get("livedayuse").get("ring") or {})
+    except (SQLAlchemyError, TypeError, ValueError):
+        return
+
+    with _LOCK:
+        for t, buckets in saved.items():
+            try:
+                for h, b in dict(buckets).items():
+                    cur = _DAY.setdefault(int(t), {}).setdefault(int(h), [0.0, 0.0, 0])
+                    cur[0], cur[1], cur[2] = max(cur[0], float(b[0])), cur[1] + float(b[1]), cur[2] + int(b[2])
+            except (TypeError, ValueError, IndexError):
+                continue
+
+
+def _day_save(now: float, force: bool = False) -> None:
+    """Write the ring to the settings document, at most once in DAY_FLUSH seconds. Never raises: the live numbers do not stop for their own bookkeeping."""
+    if not force and now - _DAY_STATE["saved"] < DAY_FLUSH:
+        return
+
+    _DAY_STATE["saved"] = now
+    hour = int(now // DAY_BUCKET)
+
+    with _LOCK:
+        ring = {str(t): {str(h): list(b) for h, b in buckets.items() if h > hour - DAY_HOURS} for t, buckets in _DAY.items()}
+
+    try:
+        st.put("livedayuse", {"ring": {t: buckets for t, buckets in ring.items() if buckets}, "at": int(now)})
+    except (SQLAlchemyError, ValueError):
+        log.exception("the day of the users' use could not be kept")
+
+
+def _day_feed(since: float) -> None:
+    """The readings made since `since` (this round of the job) go into the day of their tunnel: the highest rate at every read, one sample for the average every DAY_SAMPLE seconds. A tunnel that a test of the panel
+    held was not read: nothing of the test goes in."""
+    _day_load()
+
+    with _LOCK:
+        for i, v in list(_LIVE.items()):
+            if v["at"] < since or v.get("down") is None:
+                continue
+
+            sample = v["at"] - _DAY_SAMPLED.get(i, 0.0) >= DAY_SAMPLE
+            day_note(_DAY, i, float(v["down"]), v["at"], sample)
+
+            if sample:
+                _DAY_SAMPLED[i] = v["at"]
+
+
+def day_use(now: float | None = None) -> dict[int, dict]:
+    """What the users downloaded from each tunnel in the last 24 hours, from the live reader: {tunnel: {"peak", "avg"}} (Mb/s)."""
+    _day_load()
+
+    with _LOCK:
+        return day_summary(_DAY, now or time.time())
+
+
 def run() -> None:
     """Job (every 5 s): every Iran server that carries a tunnel with a card is read - at the fast pace while the page asks for the numbers, once in 30 s otherwise (so the first number is ready when it opens)."""
     if jobs.stopping():
@@ -344,6 +456,9 @@ def run() -> None:
     if todo:
         with ThreadPoolExecutor(min(8, len(todo))) as ex:
             list(ex.map(_read, todo))
+
+        _day_feed(now)
+        _day_save(time.time())
 
 
 def ask() -> None:

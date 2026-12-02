@@ -240,8 +240,13 @@ def use_summary(now: int, window: int = 86400, keep: int = 60) -> dict:
         rows = db.execute(select(TunnelCheck.tunnel_id, func.max(TunnelCheck.rx_mbps), func.avg(TunnelCheck.rx_mbps), func.count(TunnelCheck.rx_mbps))
                           .where(TunnelCheck.ts >= now - window, TunnelCheck.rx_mbps.is_not(None)).group_by(TunnelCheck.tunnel_id)).all()
 
-    _USE["at"], _USE["rows"] = now, {int(tid): {"peak": round(float(mx), 1), "avg": round(float(av), 1)} for tid, mx, av, n in rows if n >= 5}
-    return _USE["rows"]
+    got = {int(tid): {"peak": round(float(mx), 1), "avg": round(float(av), 1)} for tid, mx, av, n in rows if n >= 5}
+
+    for tid, day in livebw.day_use(now).items():          # (1.69.327, the owner, 2026-12-02: «why does the row say 129 and ↓ 240?») a BackPack / Chisel tunnel has no card: the checks read no counter for it, so its row showed the little test's number
+        got.setdefault(tid, day)                          # as its capacity while its users carried more - its day is the live reader's (their own connections)
+
+    _USE["at"], _USE["rows"] = now, got
+    return got
 
 
 class TestIn(BaseModel):

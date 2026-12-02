@@ -14,6 +14,7 @@ from nikatel import ssh
 from nikatel.db import session
 from nikatel.models import Server, Tunnel
 from nikatel.services import livebw
+from nikatel.services import settings as st
 from nikatel.ssh import SSHError
 
 HOSTS = itertools.count(10)
@@ -25,6 +26,9 @@ def clean(monkeypatch):
     for d in (livebw._READS, livebw._SOCKS, livebw._LIVE, livebw._HOLD, livebw._BACKOFF):
         d.clear()
 
+    livebw._DAY.clear()
+    livebw._DAY_SAMPLED.clear()
+    livebw._DAY_STATE.update(loaded=False, saved=0.0)
     livebw._ASKED[0] = livebw._LAST[0] = 0.0
     monkeypatch.setattr(livebw.jobs, "stopping", lambda: False)                          # (an earlier test that shut the app down leaves the flag set)
     yield
@@ -395,3 +399,105 @@ def test_the_live_route_marks_that_somebody_looks_and_gives_the_numbers(client):
     assert r["ok"] is True and r["live"][str(tid)]["down"] == 42.5 and r["live"][str(tid)]["up"] == 3.0 and abs(r["at"] - time.time()) < 5
     assert time.time() - livebw._ASKED[0] < 5                                              # (the fast pace starts: the servers are read every 5 s for the next 45 s)
     assert client.get("/api/tunnels/live").status_code == 200 and client.get("/api/tunnels/1").status_code in (200, 404)      # (the route is not taken for a tunnel id)
+
+
+# ------------------------------------------------------------------ the users' day (1.69.327)
+T0 = 1_800_000_000.0          # an exact hour: 500000 hours since the epoch
+
+
+def feed_day(tid, rates, start, step=30.0):
+    for i, v in enumerate(rates):
+        livebw.day_note(livebw._DAY, tid, float(v), start + i * step, True)
+
+
+def test_a_reading_goes_into_its_hour_the_highest_rate_always_and_the_average_only_when_it_is_a_sample():
+    ring = {}
+    livebw.day_note(ring, 7, 100.0, T0, True)
+    livebw.day_note(ring, 7, 240.0, T0 + 5, False)                                          # (a read between two samples: it can only raise the highest rate)
+    livebw.day_note(ring, 7, 50.0, T0 + 30, True)
+    hour = int(T0 // 3600)
+    assert ring[7][hour] == [240.0, 150.0, 2]
+    livebw.day_note(ring, 7, 10.0, T0 + 3600, True)                                         # (the next hour is a bucket of its own)
+    assert sorted(ring[7]) == [hour, hour + 1] and ring[7][hour + 1] == [10.0, 10.0, 1]
+
+
+def test_the_summary_is_the_peak_and_the_average_of_the_last_day_and_needs_five_samples():
+    ring = {}
+
+    for i, v in enumerate([100, 240, 50, 60, 150]):
+        livebw.day_note(ring, 7, float(v), T0 + i * 30, True)
+
+    for i in range(4):
+        livebw.day_note(ring, 8, 90.0, T0 + i * 30, True)
+
+    assert livebw.day_summary(ring, T0 + 200) == {7: {"peak": 240.0, "avg": 120.0}}          # (tunnel 8 has four samples: it says nothing)
+    assert livebw.day_summary(ring, T0 + 25 * 3600) == {}                                    # (a day and an hour later nothing of it is inside the window)
+
+
+def test_an_hour_older_than_a_day_is_dropped_when_a_new_reading_comes():
+    ring = {}
+    livebw.day_note(ring, 7, 300.0, T0, True)
+    livebw.day_note(ring, 7, 20.0, T0 + 24 * 3600, True)
+    assert sorted(ring[7]) == [int((T0 + 24 * 3600) // 3600)]
+
+
+def test_only_a_reading_made_in_this_round_feeds_the_day_and_a_sample_comes_every_thirty_seconds():
+    livebw._LIVE[1] = {"down": 240.0, "up": 3.0, "span": 15.0, "at": T0, "via": "connections"}
+    livebw._LIVE[2] = {"down": 999.0, "up": 3.0, "span": 15.0, "at": T0 - 60, "via": "connections"}      # (older than the round: a test of the panel held this tunnel, nothing was read)
+    livebw._day_feed(T0 - 1)
+    hour = int(T0 // 3600)
+    assert livebw._DAY[1][hour] == [240.0, 240.0, 1] and 2 not in livebw._DAY
+    livebw._LIVE[1] = {**livebw._LIVE[1], "down": 300.0, "at": T0 + 5}
+    livebw._day_feed(T0 + 4)
+    assert livebw._DAY[1][hour] == [300.0, 240.0, 1]                                        # (the highest rate rises, no second sample inside 30 s)
+    livebw._LIVE[1] = {**livebw._LIVE[1], "down": 100.0, "at": T0 + 35}
+    livebw._day_feed(T0 + 34)
+    assert livebw._DAY[1][hour] == [300.0, 340.0, 2]
+
+
+def test_the_day_is_written_and_read_back_so_that_a_restart_does_not_empty_it():
+    feed_day(7, [100, 240, 50, 60, 150], T0)
+    livebw._day_save(T0, force=True)
+    assert st.get("livedayuse")["at"] == int(T0) and "7" in st.get("livedayuse")["ring"]
+    livebw._DAY.clear()
+    livebw._DAY_STATE.update(loaded=False, saved=0.0)
+    assert livebw.day_use(T0 + 200) == {7: {"peak": 240.0, "avg": 120.0}}                  # (read back from the settings document, as after an Update)
+    livebw._day_save(T0 + 10)
+    assert livebw._DAY_STATE["saved"] == T0 + 10 and livebw._day_save(T0 + 20) is None         # (a second write inside DAY_FLUSH waits)
+    assert livebw._DAY_STATE["saved"] == T0 + 10
+
+
+def test_the_job_feeds_the_day_from_what_it_read_and_keeps_it(monkeypatch):
+    tid, _ = make("bp-day")
+    monkeypatch.setattr(livebw, "targets", lambda: [{"server_id": 1, "cards": {}, "node": None}])
+
+    def fake_read(target):
+        livebw._LIVE[tid] = {"down": 180.0, "up": 2.0, "span": 15.0, "at": time.time(), "via": "connections"}
+
+    monkeypatch.setattr(livebw, "_read", fake_read)
+    monkeypatch.setattr(livebw, "_prune", lambda todo: None)
+    livebw._ASKED[0] = time.time()                                                           # (somebody looks: the job reads at once)
+    livebw.run()
+    assert [b[0] for b in livebw._DAY[tid].values()] == [180.0]
+    assert str(tid) in st.get("livedayuse")["ring"]                                          # (and the first round writes it down)
+
+
+def test_the_live_route_gives_a_tunnel_with_no_card_its_day_from_the_live_reader_and_a_tunnel_with_a_card_its_checks(client):
+    from nikatel.api import tunnels as tapi
+    from nikatel.models import TunnelCheck
+
+    tid, _ = make("bp-a")
+    carded, _ = make("gr-b")
+    start = time.time() - 600
+    feed_day(tid, [100, 240, 50, 60, 150], start)
+    feed_day(carded, [999] * 6, start)                                                       # (a tunnel the checks read a counter for keeps the checks' own numbers)
+    now = int(time.time())
+
+    with session() as db:
+        db.add_all([TunnelCheck(tunnel_id=carded, ts=now - 60 * i, ok=True, rtt_ms=80.0, rx_mbps=v, tx_mbps=1.0, error="") for i, v in enumerate([2.0, 13.0, 5.0, 6.0, 4.0, 3.0])])
+
+    tapi._USE["at"], tapi._USE["rows"] = 0, {}
+    j = client.get("/api/tunnels/live").json()
+    assert j["use24"][str(tid)] == {"peak": 240.0, "avg": 120.0}
+    assert j["use24"][str(carded)] == {"peak": 13.0, "avg": 5.5}
+    tapi._USE["at"], tapi._USE["rows"] = 0, {}
