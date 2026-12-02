@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.326 - A standby that is built again is built as the type the decision named, and a standby on the carrier of its tunnel is never replaced by an unsteady type
+
+> به زبان ساده: یک روز بعد از نسخهٔ ۱.۶۹.۳۲۱ دیدم standby یکی از tunnelها در ۸ ساعت چند بار دوباره ساخته شد و log می‌گفت «built again as wssmux» ولی build بعدی نوع دیگری (bpd:pck) را ساخت. دلیلش این بود که برای standbyای که carrier مثل tunnel دارد، قانون اولین نوع شناخته‌شده را پیشنهاد می‌داد، حتی نوع ناپایدار را، ولی builder دوباره از کل فهرست و با ترتیب دیگری انتخاب می‌کرد که نوع ناپایدار را آخر می‌گذارد. حالا قانون بهترین نوع را با همان ترتیب builder انتخاب می‌کند، نوع ناپایدار را کنار می‌گذارد و build بعدی دقیقاً همان نوعی را می‌سازد که تصمیم گفته. اگر فقط نوع ناپایدار شناخته‌شده باشد، standby همان‌طور می‌ماند و build بی‌فایده انجام نمی‌شود.
+> In short: when a standby is built again the build now makes the type the decision named (it used to choose again from the whole list, by other rules, so the log said «built again as wssmux» and bpd:pck was built); for a standby on the carrier of its tunnel the decision takes the best fit of the known types of another carrier that are not unsteady, not the first known one; when only unsteady types are known the standby stays.
+
+The owner, 2026-12-03, after the one-day check of 1.69.321 (the rule worked: same-family pairs 5 -> 3, proven steady standbys 4 -> 9, the first real takeovers seen): the standby of one tunnel was built again several times in 8 hours - «yes, fix it». The rebuilds themselves were real: each followed a change of the tunnel's own type (a GRE-filtered route made the Doctor swap it between tcp and bp:wssmux) and cleared a shared carrier or family. What was wrong is that the decision and the build disagreed.
+
+- `standby.better_carrier`, the standby that shares the carrier of its tunnel: the pool is the types of `kinds` that have ANOTHER carrier, are known to connect on this pair and are not UNSTEADY (`grade`), and the answer is `choose_kind` of that pool (the best FIT, as a build would choose), not the first of the list. It used to take the first known type, even an unsteady one; the build ranks an unsteady type last, so it chose another.
+- `standby._step`: a rebuild that has a `better` type remembers it (`_REBUILD_AS`, `REBUILD_AS_FOR` = 20 minutes) before it removes the standby; `standby.build_plan` makes that type once (`_rebuild_as`) - unless it is the tunnel's own type by then, failed lately (`_skipped`) or is not allowed, then the usual `choose_kind` decides; `standby.build` clears it when the build starts. A sick standby has no `better`: its replacement is chosen as before.
+- `docs/standby.md`: the paragraph "The decision and the build agree".
+
+Not changed: `choose_kind` and `fit`, the rule for a standby of another carrier that is in the family of its tunnel or unsteady (it already took a not-unsteady type), `WEAK_AFTER`, `CLASH_AFTER`, `CLASH_QUIET`, the swap's `want`; a tunnel whose own type flips still gets its standby built again once per flip - that is the rule.
+
+Not proved: on a real tunnel (it needs a flip of the tunnel's type or a standby on its carrier); that a standby which stays when only unsteady types are known is better than the rebuild it replaces (it costs nothing; a build on both servers for an unsteady type did not).
+
+Tests: 4222 passed and 22 skipped in four chunks of 77 files, all green; ruff and the secrets check clean. `tests/test_standby.py` - a standby on the carrier of its tunnel is replaced by the best fit (another family before the first of the list), never by an unsteady type, and stays when only unsteady types are known; the build that follows a rebuild makes the type the decision named, once (expired, the tunnel's own type and a type that failed lately fall back to the usual choice); the two job tests also check what the rebuild remembered.
+
 ## 1.69.325 - The duel's rounds stop by bytes, its first round waits for the quiet hours, and a standby that lost is looked at again after ten days
 
 > به زبان ساده: duel یعنی مقایسهٔ هر tunnel با standby خودش. تا حالا تست‌های duel سقف حجم نداشتند و روی tunnelهای ۱ تا ۲ گیگابیتی هر تست ۱ تا ۱٫۸ گیگ می‌خورد، و هر standby هر ۳ روز دوباره تست می‌شد. حالا هر تست سقف بایت دارد (حداکثر حدود ۳۵۰ مگ)، دور اول فقط ساعت ۰۱ تا ۰۷ شب گرفته می‌شود و تست دوباره بعد از ۱۰ روز است. حجم تست‌های duel از حدود ۱۴ تا ۲۰ گیگ در روز به حدود ۲ تا ۳ گیگ می‌رسد (تخمین).

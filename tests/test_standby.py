@@ -904,6 +904,7 @@ def test_a_standby_on_the_carrier_of_its_tunnel_is_built_again_by_the_job(monkey
     monkeypatch.setattr(ap, "repairing_names", list)
     asked, removed = [], []
     monkeypatch.setattr(standby, "_BETTER", {})
+    monkeypatch.setattr(standby, "_REBUILD_AS", {})
     monkeypatch.setattr(standby.knowledge, "plan_for", lambda *a, **k: (["tcpmux", "wssmux", "bp:wssmux"], ""))
     monkeypatch.setattr(standby, "better_carrier", lambda *a, **k: asked.append(1) or "bp:wssmux")                     # (a type of another carrier is known to connect on this pair)
     monkeypatch.setattr(standby, "remove_standby", lambda name: removed.append(name) or [])
@@ -912,6 +913,7 @@ def test_a_standby_on_the_carrier_of_its_tunnel_is_built_again_by_the_job(monkey
     standby._CHECKED[sid] = time.time()
     standby._step("jb6")
     assert removed == ["jb6"]                                                                                           # the standby shares the carrier of its tunnel and a type of another carrier is known: it is built again
+    assert standby._rebuild_as("jb6") == "bp:wssmux"                                                                    # (the build that follows makes THIS type, not another one it would choose again)
     assert standby._failed("jb6") == {}                                                                                 # (it was UP: a standby replaced for its carrier is not a sick one, nothing is remembered against its type)
 
     standby._step("jb6")
@@ -943,6 +945,7 @@ def test_a_weak_standby_of_another_carrier_is_built_again_by_the_job_only_when_i
     monkeypatch.setattr(ap, "repairing_names", list)
     asked, removed = [], []
     monkeypatch.setattr(standby, "_BETTER", {})
+    monkeypatch.setattr(standby, "_REBUILD_AS", {})
     monkeypatch.setattr(standby.knowledge, "plan_for", lambda *a, **k: (["tcpmux", "chisel:tls", "ipsec:tcpmux"], ""))
     monkeypatch.setattr(standby, "better_carrier", lambda *a, **k: asked.append(k.get("blocked_families")) or "ipsec:tcpmux")          # (a steady type of another family is known on this pair)
     monkeypatch.setattr(standby, "remove_standby", lambda name: removed.append(name) or [])
@@ -955,6 +958,7 @@ def test_a_weak_standby_of_another_carrier_is_built_again_by_the_job_only_when_i
 
     assert len(asked) == 1                                                                                             # (the young standby is not even asked about: its knowledge is read for the old one only)
     assert removed == ["jw1"]                                                                                          # the old weak standby is built again; the one built an hour ago is left alone (no churn on weak evidence)
+    assert standby._rebuild_as("jw1") == "ipsec:tcpmux" and standby._rebuild_as("jw2") == ""                         # (the old one remembers what its rebuild decided on; the young one decided nothing)
 
 
 def test_a_stopped_gre_card_of_a_standby_is_restarted_first_with_its_services(monkeypatch):
@@ -1526,3 +1530,46 @@ def test_the_make_main_button_starts_the_swap_only_while_the_users_stand_on_the_
     monkeypatch.setattr(doctor, "retype_now", lambda tid, kind, was="", why="", auto=False: calls.append((tid, kind, auto)) or 77)
     r = client.post(f"/api/tunnels/{w['id']}/standby/promote")
     assert r.status_code == 202 and r.json()["id"] == 77 and calls and calls[0][0] == w["id"] and calls[0][1] and calls[0][2] is True      # (the swap BESIDE: auto=True)
+
+
+def test_a_standby_on_the_carrier_of_its_tunnel_is_replaced_by_the_best_fit_and_never_by_an_unsteady_type():
+    """(1.69.326, a real tunnel 2026-12-02: the log said "built again as wssmux" and bpd:pck was built, twice - the decision took the first known type, even an unsteady one, and the build ranked it last)"""
+    steady = lambda k: history_of(k, True, True, True, True)
+    weak = lambda k: history_of(k, False, False, True, True)
+    better = standby.better_carrier
+    kinds = ["tcpmux", "wssmux", "bp:wssmux", "chisel:tls"]
+    pair = {"kinds": {"wssmux": steady("wssmux"), "bp:wssmux": weak("bp:wssmux"), "chisel:tls": steady("chisel:tls")}}
+    assert better(kinds, "tcpmux", "wssmux", pair, NOW) == "chisel:tls"                                                # the unsteady bp:wssmux is first in the list and is skipped
+    only_weak = {"kinds": {"wssmux": steady("wssmux"), "bp:wssmux": weak("bp:wssmux")}}
+    assert better(kinds, "tcpmux", "wssmux", only_weak, NOW) == ""                                                     # nothing but an unsteady type of another carrier: the standby stays, no build for nothing
+    kinds2 = ["bp:wss", "bp:wssmux", "chisel:tls", "ipsec:tcpmux"]
+    both = {"kinds": {"chisel:tls": history_of("chisel:tls", True, True), "ipsec:tcpmux": history_of("ipsec:tcpmux", True, True)}}
+    assert better(kinds2, "bp:wss", "bp:wssmux", both, NOW) == "ipsec:tcpmux"                                          # BackPack against BackPack: another FAMILY comes before the first of the list (chisel:tls is tcp like the tunnel)
+
+
+def test_the_build_that_follows_a_rebuild_makes_the_type_the_decision_named_and_only_once(monkeypatch):
+    writable(monkeypatch)
+    monkeypatch.setattr(standby, "_REBUILD_AS", {})
+    w = world("bd3")
+    knowledge.record(w["iran"], w["foreign"], {"kind": "chisel:tls", "ok": True, "score": 70, "latency_ms": 100.0, "loss_pct": 0.0}, "latency")
+    future = int(time.time()) + 600
+    assert standby.build_plan("bd3")["kind"] == "chisel:tls"                                                            # (a fresh choice, nothing decided)
+    standby._REBUILD_AS["bd3"] = ("bp:wssmux", future)
+    plan = standby.build_plan("bd3")
+    assert plan["kind"] == "bp:wssmux" and "rebuild" in plan["note"]                                                   # the type the rebuild named, not the best of the whole list
+    standby._REBUILD_AS["bd3"] = ("bp:wssmux", int(time.time()) - 1)
+    assert standby.build_plan("bd3")["kind"] == "chisel:tls" and standby._rebuild_as("bd3") == ""                       # too old: forgotten
+    standby._REBUILD_AS["bd3"] = ("tcpmux", future)
+    assert standby.build_plan("bd3")["kind"] == "chisel:tls"                                                           # the tunnel's own type is no spare: the usual choice
+    standby._REBUILD_AS["bd3"] = ("bp:wssmux", future)
+    standby._set_failed("bd3", {"n": 1, "at": int(time.time()), "why": "x", "kinds": {"bp:wssmux": int(time.time())}})
+    assert standby.build_plan("bd3")["kind"] == "chisel:tls"                                                           # a type whose build failed lately is not built again because of a decision
+    standby._set_failed("bd3", None)
+    got = []
+    monkeypatch.setattr(bo, "start_build", lambda *a, **k: got.append((a, k)) or 41)
+    monkeypatch.setattr(ap, "repairing_names", list)
+    monkeypatch.setattr(ap, "storm_now", lambda: False)
+    standby._BUILDS.clear()
+    standby.build("bd3")
+    assert standby._BUILDS["bd3"]["kind"] == "bp:wssmux" and got[0][0][3] == "backpack" and standby._rebuild_as("bd3") == ""      # built as decided, and the decision is used up
+    standby._BUILDS.clear()

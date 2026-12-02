@@ -84,6 +84,8 @@ _BETTER: dict[tuple, tuple[int, str]] = {}      # (tunnel name, its type, its st
 _STATE = {"init": False, "reconciled": 0.0}
 WANT_FOR = 1200                       # a type asked for by the swap (`want`) is built for this long, whoever starts the build
 _WANT: dict[str, tuple[str, int]] = {}      # tunnel name -> (the type its next standby must be, until when): the swap beside the tunnel (services/swap.py)
+REBUILD_AS_FOR = 1200                # (1.69.326) the type a REBUILD decided on is built for this long (the build comes a few turns of the job after the removal)
+_REBUILD_AS: dict[str, tuple[str, int]] = {}      # tunnel name -> (the type the last rebuild decided on, until when): the build that follows makes THAT type, once (`_rebuild_as`)
 
 
 # ------------------------------------------------------------------ pure helpers (tested)
@@ -204,8 +206,9 @@ def choose_kind(kinds: list[str], primary_kind: str, pair: dict | None, now: int
 
 
 def better_carrier(kinds: list[str], primary_kind: str, standby_kind: str, pair: dict | None, now: int, allowed=lambda k: True, skip: frozenset | set = frozenset(), blocked_families: frozenset | set = frozenset()) -> str:
-    """The type that should replace a standby. (1) A standby that shares the carrier of its tunnel (the Doctor swapped the tunnel to another type after the standby was built, or brought it back): the first of `kinds`
-    (the Doctor's candidates for this pair, best first) that has ANOTHER carrier and is known to connect on this pair. (2) 1.69.321: a standby of ANOTHER carrier that is in the filter family of its tunnel or is UNSTEADY on
+    """The type that should replace a standby. (1) A standby that shares the carrier of its tunnel (the Doctor swapped the tunnel to another type after the standby was built, or brought it back): the best fit (`choose_kind`) of the `kinds`
+    (the Doctor's candidates for this pair) that have ANOTHER carrier, are known to connect on this pair and are not UNSTEADY on it (1.69.326: it used to be the first known one, even an unsteady one, while a build ranks an
+    unsteady type last - the log said "built again as wssmux" and bpd:pck was built, a real tunnel, 2026-12-02). (2) 1.69.321: a standby of ANOTHER carrier that is in the filter family of its tunnel or is UNSTEADY on
     this pair: the best fit (`choose_kind`) of the types that are known to connect here, not unsteady and a better `fit` than the standby - and a proven steady standby is never traded for an unproven type.
     '' when the standby is fine or when no such type is known - a standby that is weak still saves the tunnel from a crashed service, and one removed for a type nobody has tried would leave the tunnel with none
     if that build fails."""
@@ -214,11 +217,9 @@ def better_carrier(kinds: list[str], primary_kind: str, standby_kind: str, pair:
     known = {r["kind"] for r in knowledge.ranked(pair, now)}
 
     if carrier(standby_kind) == mine:
-        for k in kinds:
-            if k != primary_kind and k not in bad and k not in skip and allowed(k) and k in known and carrier(k) != mine:
-                return k
-
-        return ""
+        pool = [k for k in kinds if k != primary_kind and k not in bad and k not in skip and allowed(k) and k in known and carrier(k) != mine and grade(pair, k, now) != "unsteady"]
+        pick, _ = choose_kind(pool, primary_kind, pair, now, allowed=allowed, skip=skip, blocked_families=blocked_families)          # (1.69.326: the best FIT of them, as a build would choose - it was the first known one, even an unsteady one, which a build ranks last)
+        return pick
 
     cur = fit(standby_kind, primary_kind, pair, now, blocked_families)
 
@@ -753,6 +754,15 @@ def _wanted(name: str) -> str:
     return kind if kind and time.time() < until else ""
 
 
+def _rebuild_as(name: str) -> str:
+    """(1.69.326) The type the last rebuild of this tunnel's standby decided on ('' = none, or it is too old): the build that follows makes THIS type - it used to choose again from the whole list, by other rules, and
+    the type of the decision (`better_carrier`) was not the type that was built."""
+    with _LOCK:
+        kind, until = _REBUILD_AS.get(name, ("", 0))
+
+    return kind if kind and time.time() < until else ""
+
+
 def borrow_mark(name: str) -> dict:
     """The swap needs the standby job to look after the tunnel while it runs: the tunnel is marked if it was not. Returns what `return_mark` needs."""
     d = st.get("standby")
@@ -808,7 +818,12 @@ def build_plan(name: str, kind: str = "") -> dict:
 
         from . import weather
 
-        kind, note = choose_kind(kinds, p["kind"], pair, now, allowed=license.tunnel_kind_allowed, skip=skip, blocked_families=weather.blocked_families(p["iran_id"], p["foreign_id"], now))
+        decided = _rebuild_as(name)
+
+        if decided and decided != p["kind"] and decided not in skip and license.tunnel_kind_allowed(decided):          # (1.69.326: the type the rebuild named; a type that is the tunnel's own now, failed lately or is not allowed is not built)
+            kind, note = decided, f"{decided}: the type the rebuild of the standby decided on (another carrier than the tunnel's, known to connect on this pair, not unsteady)"
+        else:
+            kind, note = choose_kind(kinds, p["kind"], pair, now, allowed=license.tunnel_kind_allowed, skip=skip, blocked_families=weather.blocked_families(p["iran_id"], p["foreign_id"], now))
 
         if not kind:
             raise ValueError(note)
@@ -884,6 +899,10 @@ def build(name: str, kind: str = "", by_swap: bool = False) -> int:
         _BUILDS[name] = {"aid": aid, "name": plan["name"], "kind": plan["kind"], "at": int(time.time())}
 
     _NOTE.pop(name, None)
+
+    with _LOCK:
+        _REBUILD_AS.pop(name, None)          # (1.69.326) it was used: the next rebuild decides for itself
+
     log.info("standby: building %s for %s (%s)", plan["name"], name, plan["note"])
     return aid
 
@@ -1260,6 +1279,10 @@ def _step(name: str) -> None:
         if s is not None and s["state"] != "up":          # (1.69.297) sick for REBUILD_AFTER while the tunnel is fine: this type does not work on this pair, the next one is ANOTHER type (a standby that is up and is replaced for its carrier is not sick)
             _mark_sick(name, s["kind"], now)
             log.info("standby: %s: the %s standby stayed sick, that type is left out for %s hours", name, s["kind"], KIND_SKIP // 3600)          # (the log only: a standby that falls makes no event)
+
+        if better:          # (1.69.326) the build that follows makes the type the decision names (a sick standby has no `better`: its replacement is chosen as before)
+            with _LOCK:
+                _REBUILD_AS[name] = (better, int(time.time()) + REBUILD_AS_FOR)
 
         remove_standby(name)
     elif act == "restart" and s is not None and time.time() - _RESTARTED.get(s["id"], 0) >= (15 if s["use"] else RESTART_EVERY):
