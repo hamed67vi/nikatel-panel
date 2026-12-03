@@ -8,7 +8,9 @@ Every EVERY seconds, while the product has an entry (settings `l2tp`) and is lic
 Repairs, one reviewed action each (`l2tp_heal` on an entry, `l2tp_exit_heal` on the exit, `builder.set_protected` in the panel): the services restarted, the entry's tick run, the route set to the tunnel's inner
 address, the exit's rules reconciled or its route added, the mirror run, the tunnel marked protected. Each kind of repair on one server at most once in COOLDOWN seconds and PER_DAY times in 24 hours; after that
 the finding is told with a `bad` event every REMIND seconds until it is over. Every repair is an event; a finding that is over says so with an `info` event. What the watch sees and does is drawn at the top of
-the Tunnel Doctor page (`/api/doctor` `l2tp`) and in the L2TP tab's strip. `parse_watch`, `judge`, `plan` and `flag_of` are pure and tested."""
+the Tunnel Doctor page (`/api/doctor` `l2tp`) and in the L2TP tab's strip. `parse_watch`, `judge`, `plan`, `flag_of` and `down_step` are pure and tested.
+The owner is told on Telegram when the product itself (a `bad` finding on the entry, the exit or the tunnel) has lasted DOWN_AFTER seconds, again every DOWN_REMIND seconds while it lasts, and once when it has been clean
+for two looks (1.69.330; the owner, 2026-12-03, after an 18-hour cut: he wants the message, and the shop, the Mini App and the bot stay exactly as they are - nothing is closed and no customer sees a word)."""
 from __future__ import annotations
 
 import calendar
@@ -21,7 +23,7 @@ from ..db import session
 from ..log import get_logger
 from ..models import Tunnel, is_protected
 from ..ssh import SSHError, run_action, run_script
-from . import l2tp, license
+from . import alerts, l2tp, license
 from . import settings as st
 from .events import emit
 
@@ -33,6 +35,11 @@ REMIND = 10800            # seconds between two "needs a hand" events while a fi
 MIRROR_STALE = 900        # the mirror's last word older than this = the direct server may be behind
 PORTS = (500, 4500, 1701)
 PARTS = ("entry", "exit", "tunnel", "direct", "mirror")
+DOWN_PARTS = ("entry", "exit", "tunnel")          # (a bad finding on these = nobody can connect; the direct server and the mirror are not the product's way in)
+DOWN_AFTER = 600          # the product has been bad this many seconds in a row before the owner is told
+DOWN_REMIND = 3600        # seconds between two messages while it stays down
+DOWN_CLEAR = 240          # seconds without a bad look (two looks) before it counts as back
+DOWN_STALE = 1200         # a gap between two bad looks longer than this (the watch was off, the panel stopped) starts a new outage
 
 
 # ------------------------------------------------------------------ pure
@@ -224,6 +231,50 @@ def flag_of(f: dict, state: str, mine: list[int], since: int) -> dict:
     return {"part": f["part"], "key": f["key"], "state": state, "level": f["level"], "text": f["text"], "since": int(since), "tries": len(mine), "max": PER_DAY if f.get("fix") else 0, "last": int(last), "next": int(nxt)}
 
 
+def _span(seconds: int) -> str:
+    m = max(1, int(seconds) // 60)
+
+    if m < 120:
+        return f"{m} minute{'s' if m != 1 else ''}"
+
+    h, r = divmod(m, 60)
+    return f"{h} hours" + (f" {r} minutes" if r else "")
+
+
+def down_step(state: dict, findings: list[dict], now: int) -> tuple[dict, str, str]:
+    """Pure. The owner's message about the product being down. `state` is the open outage ({} when none): since = the first bad look, last = the latest bad look, told = when the last message went, n = how many went, why.
+    A look is bad when a finding of the entry, the exit or the tunnel is `bad`. -> (the new state, what to say: "" / "down" / "over", the words).
+    "down": the outage has lasted DOWN_AFTER seconds and no message went yet, or the last one went DOWN_REMIND seconds ago. "over": no bad look for DOWN_CLEAR seconds after a message went (an outage that was never
+    told ends without a word). A gap longer than DOWN_STALE since the last bad look (the watch was off) is a new outage, not the old one."""
+    bad = [f for f in findings if f["level"] == "bad" and f["part"] in DOWN_PARTS]
+    s = {"since": int(state.get("since") or 0), "last": int(state.get("last") or 0), "told": int(state.get("told") or 0), "n": int(state.get("n") or 0), "why": str(state.get("why") or "")}
+
+    if bad:
+        if not s["since"] or now - s["last"] > DOWN_STALE:
+            s = {"since": now, "last": now, "told": 0, "n": 0, "why": ""}
+
+        s["last"] = now
+        s["why"] = " ".join(f"{t[:1].upper()}{t[1:]}." for t in (f["text"].rstrip(". ") for f in bad[:2]))[:600]
+
+        if now - s["since"] >= DOWN_AFTER and (not s["told"] or now - s["told"] >= DOWN_REMIND):
+            s["told"] = now
+            s["n"] += 1
+            return s, "down", f"🔴 L2TP has been down for {_span(now - s['since'])}.\n{s['why']}\nCustomers cannot connect. The watch and the Doctor keep trying to put it right; this message comes again every hour while it lasts."
+
+        return s, "", ""
+
+    if not s["since"]:
+        return {}, "", ""
+
+    if now - s["last"] < DOWN_CLEAR:
+        return s, "", ""
+
+    if s["n"]:
+        return {}, "over", f"🟢 L2TP is back after about {_span(s['last'] - s['since'])}. Customers can connect again."
+
+    return {}, "", ""
+
+
 # ------------------------------------------------------------------ the view
 def view(conf: dict | None = None) -> dict:
     """For the Doctor page and the L2TP tab: whether the watch is on and the product configured, the last look (at, ok, the state of every part) and the flags, worst first."""
@@ -291,6 +342,16 @@ def run() -> None:
     direct = _read(int(c["direct_id"]), "direct", "l2tp_watch") if c.get("direct_id") else None
     tunnel = _tunnel(int(c.get("tunnel_id") or 0))
     findings = judge(entry, exit_, tunnel, direct, now)
+    down, say, words = down_step(conf.get("down") or {}, findings, now)
+
+    if say:
+        with session() as db:
+            emit(db, "bad" if say == "down" else "info", "l2tp", words.replace("\n", " "), "l2tp.down")
+
+        try:
+            alerts._deliver("bad" if say == "down" else "ok", words)
+        except Exception:          # (a problem with Telegram must never stop the watch)
+            log.warning("l2tp watch: the message to the owner was not queued", exc_info=True)
 
     done = {k: [int(t) for t in v if now - int(t) < 86400] for k, v in (conf.get("done") or {}).items()}
     told = dict(conf.get("told") or {})
@@ -343,4 +404,4 @@ def run() -> None:
             parts[f["part"]] = f["level"]
 
     seen = {"at": now, "ok": not any(f["level"] == "bad" for f in findings), "parts": parts, "sessions": int(entry.get("sessions") or 0) if not entry.get("error") else None}
-    st.put("l2tpwatch", {"done": done, "told": told, "flags": flags, "seen": seen})
+    st.put("l2tpwatch", {"done": done, "told": told, "flags": flags, "seen": seen, "down": down})

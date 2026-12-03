@@ -111,7 +111,8 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "l2tp": {"entry_id": 0, "exit_id": 0, "tunnel_id": 0, "direct_id": 0, "title": "Nikatel Shop", "address": "", "bot_prefix": "l2_"},
     # the L2TP watch (services/l2tpwatch.py, 1.69.257): the entry, the exit, the tunnel between them, the direct server and the accounts mirror looked at every two minutes and put right; done: repair key -> times of its runs (24 h),
     # told: finding key -> when its "needs a hand" event was last sent, flags: part -> what the Doctor page shows (state, text, since, tries, next), seen: the last look (at, ok, the state of every part)
-    "l2tpwatch": {"on": True, "done": {}, "told": {}, "flags": {}, "seen": {}},
+    # down: the open outage the owner is told about (since = the first bad look, last = the latest bad look, told = when the last message went, n = how many went, why = the sentence)
+    "l2tpwatch": {"on": True, "done": {}, "told": {}, "flags": {}, "seen": {}, "down": {}},
 }
 
 SECRET_FIELDS = {"telegram": ("token",), "bale": ("token",), "probe": ("api_token",), "ai": ("api_key",), "arvan": ("api_key",), "license": ("token",)}

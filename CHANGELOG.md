@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.330 - The L2TP watch tells the owner on Telegram when the product stays down for ten minutes
+
+> به زبان ساده: اگر entry یا exit یا tunnel محصول L2TP ده دقیقهٔ پشت‌سرهم خراب بماند، یک پیام در Telegram می‌آید و تا وقتی قطع است هر یک ساعت دوباره می‌آید. وقتی برگشت هم یک پیام می‌آید. فروش L2TP و Mini App و bot دست‌نخورده می‌ماند و مشتری هیچ متنی نمی‌بیند.
+> In short: `l2tpwatch.down_step` (pure) messages the owner on Telegram when a `bad` finding on the entry, the exit or the tunnel lasts 10 minutes, again every hour, and once when two looks in a row are clean. Nothing is closed or hidden for customers.
+
+Asked for by the owner (2026-12-03) after an 18-hour cut of the entry server (2026-11-30 to 2026-12-01): until now the watch told «a finding nothing here can mend» only as an `l2tp` event on the Events page (every 3 hours), and nothing said in Telegram that the product itself had stopped. He asked for the message and, in the same breath, for the shop and the Mini App to stay as they are and for no «temporarily down» text for customers («فروشش بسته نشه و اون پیام نماش داده نشه»): so this release only messages him.
+
+- **`l2tpwatch.down_step(state, findings, now)`** (pure): a look is bad when a `bad` finding belongs to the entry, the exit or the tunnel (a warning, the direct server and the mirror do not count). The first bad look starts the count (`since`); after `DOWN_AFTER` (600 s) one «down» message, then one every `DOWN_REMIND` (3600 s); after `DOWN_CLEAR` (240 s, two looks) without a bad look a «back» message, only when a «down» message went before (a cut under ten minutes ends without a word). A gap longer than `DOWN_STALE` (1200 s) between bad looks starts a new outage (the watch was off).
+- **`run()`**: hands the message to the Telegram outbox (`alerts._deliver`: queued, retried, held while Telegram refuses) and writes one `l2tp` event (`bad` for «down», `info` for «back», ref `l2tp.down`). A failing hand-over is logged and never stops the look.
+- **Settings**: `l2tpwatch.down` holds the open outage (`since`, `last`, `told`, `n`, `why`); empty when there is none.
+- **Not changed**: the L2TP sales stage, the Mini App and the bot texts, the customer address, the repairs, the flags, the Doctor page and the L2TP strip.
+
 ## 1.69.329 - A stuck shared ssh connection is taken out of service, so a healthy server no longer looks down
 
 > به زبان ساده: panel برای هر server یک اتصال ssh مشترک نگه می‌دارد. اگر این اتصال گیر کند، هر دستوری که از آن رد شود معطل می‌ماند و panel فکر می‌کند server خاموش است، حتی وقتی روشن است. حالا بعد از timeout یا قطع اتصال، همان اتصال از رده خارج می‌شود و دستور یک بار با اتصال تازه امتحان می‌شود.

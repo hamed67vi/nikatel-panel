@@ -362,3 +362,113 @@ def test_the_pages_the_scripts_and_the_job_are_in_place():
     for name, params in (("l2tp_heal", {"MODE": "rm -rf", "IP": ""}), ("l2tp_heal", {"MODE": "route", "IP": "10.0.0.2; id"}), ("l2tp_exit_heal", {"MODE": "add", "POOL": "x", "IP": "10.0.0.1"})):
         with pytest.raises(ValueError):
             ssh.render_action(name, params)
+
+
+# ------------------------------------------------------------------ the owner is told when the product stays down (1.69.330)
+BAD = [{"part": "entry", "key": "entry.reach", "level": "bad", "text": "the entry could not be read: timed out", "fix": None}]
+
+
+def test_a_product_that_stays_down_ten_minutes_is_told_again_every_hour_and_when_it_is_back():
+    s, say, _ = l2tpwatch.down_step({}, BAD, NOW)
+    assert say == "" and s["since"] == NOW and s["n"] == 0          # (the first bad look only starts the count)
+    s, say, _ = l2tpwatch.down_step(s, BAD, NOW + 480)
+    assert say == "" and s["since"] == NOW          # (eight minutes: not yet)
+    s, say, words = l2tpwatch.down_step(s, BAD, NOW + 600)
+    assert say == "down" and s["n"] == 1 and s["told"] == NOW + 600 and "down for 10 minutes" in words and "The entry could not be read: timed out." in words and "Customers cannot connect" in words
+    said = []
+
+    for t in range(NOW + 720, NOW + 4201, 120):          # (a look every two minutes, all bad)
+        s, say, words = l2tpwatch.down_step(s, BAD, t)
+
+        if say:
+            said.append(t)
+
+    assert said == [NOW + 4200] and s["n"] == 2          # (the next message comes an hour after the last, not sooner)
+    assert say == "down" and "down for 70 minutes" in words
+    s, say, _ = l2tpwatch.down_step(s, [], NOW + 4320)
+    assert say == "" and s["since"] == NOW          # (one clean look can be a blip: still the same outage)
+    s, say, _ = l2tpwatch.down_step(s, BAD, NOW + 4350)
+    assert say == "" and s["since"] == NOW and s["n"] == 2          # (it failed again: one outage, not two, and no new message at once)
+    s, say, _ = l2tpwatch.down_step(s, [], NOW + 4470)
+    assert say == "" and s["since"] == NOW
+    s, say, words = l2tpwatch.down_step(s, [], NOW + 4590)
+    assert say == "over" and s == {} and "back after about 72 minutes" in words
+
+
+def test_a_short_cut_says_nothing_and_only_the_products_own_parts_count():
+    s, say, _ = l2tpwatch.down_step({}, BAD, NOW)
+    s, say, _ = l2tpwatch.down_step(s, BAD, NOW + 240)
+    s, say, _ = l2tpwatch.down_step(s, [], NOW + 360)
+    assert say == "" and s["since"] == NOW
+    s, say, _ = l2tpwatch.down_step(s, [], NOW + 600)
+    assert say == "" and s == {}          # (four minutes down, never told: it ends without a word)
+
+    warn = [{"part": "tunnel", "key": "tunnel.protected", "level": "warn", "text": "x", "fix": None}]
+    side = [{"part": "direct", "key": "direct.reach", "level": "bad", "text": "x", "fix": None}, {"part": "mirror", "key": "mirror.stale", "level": "bad", "text": "y", "fix": None}]
+    assert l2tpwatch.down_step({}, warn, NOW) == ({}, "", "") and l2tpwatch.down_step({}, side, NOW) == ({}, "", "")          # (a warning, the direct server and the mirror are not the product being down)
+    two = BAD + [{"part": "tunnel", "key": "tunnel.down", "level": "bad", "text": "tunnel x-y is down.", "fix": None}]
+    s, _, _ = l2tpwatch.down_step({}, two, NOW)
+    assert s["why"] == "The entry could not be read: timed out. Tunnel x-y is down."          # (two sentences at most, each ends with one full stop)
+
+
+def test_an_old_outage_the_watch_did_not_see_the_end_of_is_not_counted_into_a_new_one():
+    old = {"since": NOW - 90000, "last": NOW - 80000, "told": NOW - 85000, "n": 3, "why": "x"}
+    s, say, _ = l2tpwatch.down_step(old, BAD, NOW)
+    assert say == "" and s["since"] == NOW and s["n"] == 0 and s["told"] == 0          # (the watch was off: a new count, no message about a day-old cut)
+    assert l2tpwatch._span(600) == "10 minutes" and l2tpwatch._span(60) == "1 minute" and l2tpwatch._span(4350) == "72 minutes" and l2tpwatch._span(7500) == "2 hours 5 minutes" and l2tpwatch._span(7200) == "2 hours"
+
+
+@pytest.fixture
+def told(watch, monkeypatch):
+    """What the watch hands to the owner's Telegram queue: [(level, text)]."""
+    sent: list[tuple[str, str]] = []
+    monkeypatch.setattr(l2tpwatch.alerts, "_deliver", lambda level, text: sent.append((level, text)))
+    return sent
+
+
+def test_the_owner_is_told_on_telegram_when_the_product_stays_down_and_when_it_is_back(client, watch, told):
+    watch["entry"] = ENTRY_OK.replace("PING ok", "PING no")          # a far end that does not answer: a bad finding nothing here can mend
+    now = int(time.time())
+    l2tpwatch.run()
+    assert told == [] and now - 5 <= st.get("l2tpwatch")["down"]["since"] <= int(time.time())          # (the first look only starts the count)
+
+    st.put("l2tpwatch", {"down": {"since": now - 700, "last": now - 120, "told": 0, "n": 0, "why": ""}})
+    l2tpwatch.run()
+    assert len(told) == 1 and told[0][0] == "bad" and "L2TP has been down for 11 minutes" in told[0][1] and "does not answer the entry through tunnel fa-ia" in told[0][1]
+    assert any(t.startswith("🔴 L2TP has been down for 11 minutes") and "\n" not in t for t in events(client))
+    l2tpwatch.run()
+    assert len(told) == 1          # (not again within the hour)
+    st.put("l2tpwatch", {"down": {**st.get("l2tpwatch")["down"], "told": now - 3700}})
+    l2tpwatch.run()
+    assert len(told) == 2 and st.get("l2tpwatch")["down"]["n"] == 2
+
+    watch["entry"] = ENTRY_OK
+    l2tpwatch.run()
+    assert len(told) == 2 and st.get("l2tpwatch")["down"]["since"] > 0          # (one clean look is not «back» yet)
+    st.put("l2tpwatch", {"down": {**st.get("l2tpwatch")["down"], "last": int(time.time()) - 300}})
+    l2tpwatch.run()
+    assert len(told) == 3 and told[2][0] == "ok" and told[2][1].startswith("🟢 L2TP is back after about ") and st.get("l2tpwatch")["down"] == {}
+    assert any(t.startswith("🟢 L2TP is back") for t in events(client))
+
+
+def test_a_down_product_keeps_its_shop_open_nothing_is_closed_and_no_customer_text_is_made(client, watch, told):
+    before = l2tp.conf()
+    now = int(time.time())
+    watch["entry"] = ENTRY_OK.replace("PING ok", "PING no")
+    st.put("l2tpwatch", {"down": {"since": now - 700, "last": now - 120, "told": 0, "n": 0, "why": ""}})
+    l2tpwatch.run()
+    assert len(told) == 1 and l2tp.conf() == before and watch["actions"] == []          # (only a message to the owner: no setting, no repair, nothing for customers)
+    src = Path(l2tpwatch.__file__).read_text(encoding="utf-8")
+    assert "miniL2tp" not in src and "BOT_STATES" not in src and "l2tp_shop" not in src          # (the watch never touches the shop's stage or the Mini App / bot texts)
+
+
+def test_a_failing_message_never_stops_the_watch(client, watch, monkeypatch):
+    def boom(level, text):
+        raise RuntimeError("queue broken")
+
+    monkeypatch.setattr(l2tpwatch.alerts, "_deliver", boom)
+    now = int(time.time())
+    watch["entry"] = ENTRY_OK.replace("PING ok", "PING no")
+    st.put("l2tpwatch", {"down": {"since": now - 700, "last": now - 120, "told": 0, "n": 0, "why": ""}})
+    l2tpwatch.run()
+    assert l2tpwatch.view()["ok"] is False and st.get("l2tpwatch")["down"]["n"] == 1          # (the look was finished and saved all the same)
