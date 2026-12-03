@@ -23,6 +23,7 @@ class SSHError(RuntimeError):
     def __init__(self, msg: str, code: int = 1):
         super().__init__(msg)
         self.code = code          # 255 = the ssh connection itself failed (worth one retry)
+        self.stale = False        # True: the shared connection of this server was stuck and has just been taken out of service (`_control_stop`) - one try on a fresh one is worth it
 
 
 @dataclass(frozen=True)
@@ -1029,6 +1030,42 @@ def _ssh_base(node: Node, jump: Node | None = None) -> list[str]:
     return cmd + ["--", target(node)]
 
 
+def _jump_socket(jump: Node):
+    """The control socket of the connection a jump hop keeps (the path `_proxy_option` gives its inner ssh)."""
+    return get_settings().data_dir / "cm" / ("j-" + re.sub(r"[^A-Za-z0-9.-]", "_", jump.host) + "-" + str(jump.port))
+
+
+def _stop_master(cmd: list[str]) -> bool:
+    try:
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=8, check=False)
+    except (OSError, subprocess.SubprocessError):      # (nothing here may turn a failed command into another failure: the panel only tries to clear the way)
+        return False
+
+    return getattr(r, "returncode", 1) == 0
+
+
+def _control_stop(node: Node, jump: Node | None = None) -> bool:
+    """A command through the shared connection of a server ran out of time, or the connection broke: the shared connection (the ControlMaster of `_ssh_base`) may be STUCK - it still answers
+    `ssh -O check` and keeps taking sessions that never finish, so every later command waited on it, direct or through a jump (both use the same control socket) and the server looked down for as
+    long as it was used (2026-12-02: an Iran server was shown as «Iran server down» for 56 minutes while it was up). `ssh -O stop` takes it out of service at once: the commands that run on it finish by themselves,
+    the next command opens a fresh connection. It only talks to the local socket, never to the server. A jump hop's own connection is stopped too. True when a connection was told to stop."""
+    s = get_settings()
+
+    if not s.ssh_multiplex:
+        return False
+
+    base = _ssh_base(node)         # (the options and the control path of the command that failed: `%C` is the socket of this server, whether it went direct or through a jump)
+    stopped = _stop_master(base[:-2] + ["-O", "stop"] + base[-2:])
+
+    if jump is not None:
+        stopped = _stop_master(["ssh", "-i", str(s.ssh_key), "-p", str(jump.port), "-o", "BatchMode=yes", "-o", f"ControlPath={_jump_socket(jump)}", "-O", "stop", "--", target(jump)]) or stopped
+
+    if stopped:
+        log.warning("ssh %s: the shared connection looked stuck - taken out of service, the next command opens a fresh one", node.host)
+
+    return stopped
+
+
 def _exec(node: Node, script: str, timeout: int) -> str:
     """Run a script on a server: direct, and - when a direct session stalls or drops - through a jump server (see above)."""
     via = _VIA.get(node.host)
@@ -1049,10 +1086,22 @@ def _exec(node: Node, script: str, timeout: int) -> str:
     try:
         return _exec_once(node, script, cap)
     except SSHError as e:
-        if _JUMPS is None or not _link_error(e):
+        if not _link_error(e):
             raise
 
         first = e
+
+        if getattr(e, "stale", False):      # a stuck shared connection was just taken out of service: one try on a fresh one before any detour (the jump would have used the same stuck socket)
+            try:
+                return _exec_once(node, script, min(timeout, 40))
+            except SSHError as again:
+                if not _link_error(again):
+                    raise
+
+                first = again
+
+        if _JUMPS is None:
+            raise first
 
     for j in (_JUMPS(node) or [])[:2]:
         try:
@@ -1077,7 +1126,9 @@ def _exec_once(node: Node, script: str, timeout: int, jump: Node | None = None) 
     except FileNotFoundError:
         raise SSHError("ssh is not installed on the panel server")
     except subprocess.TimeoutExpired:
-        raise SSHError(f"timeout after {timeout}s")
+        err = SSHError(f"timeout after {timeout}s")
+        err.stale = _control_stop(node, jump)
+        raise err from None
 
     out = r.stdout.decode("utf-8", "replace")
 
@@ -1093,7 +1144,12 @@ def _exec_once(node: Node, script: str, timeout: int, jump: Node | None = None) 
             why = re.search(r"(Timeout, server[^|]*|Connection (reset|closed|timed out)[^|]*|kex_exchange_identification[^|]*|Broken pipe)", out)
             tail = "ssh connection lost (" + (why.group(0).strip() if why else "network") + ")"
 
-        raise SSHError(tail[:200], r.returncode)
+        err = SSHError(tail[:200], r.returncode)
+
+        if r.returncode == 255 and tail.startswith("ssh connection lost"):          # (not a refused key, not a changed host key: only a connection that broke)
+            err.stale = _control_stop(node, jump)
+
+        raise err
 
     return out
 

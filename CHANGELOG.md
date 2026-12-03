@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.329 - A stuck shared ssh connection is taken out of service, so a healthy server no longer looks down
+
+> به زبان ساده: panel برای هر server یک اتصال ssh مشترک نگه می‌دارد. اگر این اتصال گیر کند، هر دستوری که از آن رد شود معطل می‌ماند و panel فکر می‌کند server خاموش است، حتی وقتی روشن است. حالا بعد از timeout یا قطع اتصال، همان اتصال از رده خارج می‌شود و دستور یک بار با اتصال تازه امتحان می‌شود.
+> In short: after a time-out or a broken connection the panel takes the server's shared ssh connection out of service (`ssh -O stop`, local only) and tries the command once on a fresh one before any detour through a jump server.
+
+Found when a tunnel showed «Iran server down» (2026-12-02, the owner: «این سرور ایرانش روشنه») while its Iran server was up: the shared connection (the ControlMaster of `ssh._ssh_base`, 56 minutes old) still answered `ssh -O check`, but every command through it hung. The panel's detour through a jump server used the SAME control socket (`%C` does not include the ProxyCommand), so it hung as well; a fresh `ssh` from the same host answered in 3 seconds. Closing that one connection by hand healed the three tunnels of that server in two minutes. Nothing in the panel ever closed a stuck connection.
+
+- **`ssh._control_stop(node, jump)`**: `ssh -O stop` with the options and the control path of the failed command (no network, only the local socket; 8 s cap; never raises). The commands that run on that connection finish by themselves, the next command opens a fresh connection. With a jump, the jump hop's own connection (`cm/j-<host>-<port>`, `ssh._jump_socket`) is stopped too. Nothing happens when multiplexing is off.
+- **`ssh._exec_once`**: a time-out, and a lost connection (ssh exit 255 «ssh connection lost»; not a refused key, not a changed host key), call it; the error carries `stale = True` when a connection was told to stop.
+- **`ssh._exec`**: a stale direct attempt is repeated ONCE on a fresh connection (cap min(timeout, 40)) before the detour through a jump server. A server that really does not answer behaves as before (one more short try only when a connection was running).
+- Not changed: `scp` (`copy_file`) never used the shared connection; the 10-minute memory of a jump route.
+- Tests: `tests/test_ssh_stuck_master.py` (the stop command and its control path, the marks on the error, a refused key and a changed host key do not stop anything, no stop without multiplexing, never raises, the jump hop, the jump socket matches the proxy option, the retry before the detour, the detour as before, a script error raised, end to end with a fake `subprocess.run`).
+
 ## 1.69.328 - The Abuse-Defender update no longer empties rules.v4, the wallet approval is one statement, a cut update of the PasarGuard panel is looked at first, a cut swap gives the users back (restart audit, batch 2)
 
 > به زبان ساده: چهار چیز که بعد از restart یا reboot نیمه‌کاره می‌ماند درست شد. اول، job شبانهٔ Abuse-Defender با PATH خالیِ cron اجرا می‌شد، iptables را پیدا نمی‌کرد و فایل `rules.v4` را هر نیمه‌شب صفر بایت می‌کرد. پس بعد از reboot هیچ rule برنمی‌گشت. حالا اسکریپت PATH خودش را می‌گذارد و فقط chain های abuse را و فقط وقتی درست باشد ذخیره می‌کند. دوم، تأیید رسید در bot فروشگاه حالا یک دستور است: رسید و کیف پول با هم عوض می‌شوند یا هیچ‌کدام. سوم، اگر restart وسط بروزرسانی شبانهٔ خود panel بیفتد، بعد از آن اول panel بررسی می‌شود، یا تأیید می‌شود یا image قبلی برمی‌گردد. چهارم، swap کنار tunnel که وسطش restart شد، مشتری‌ها را به خود tunnel برمی‌گرداند.
