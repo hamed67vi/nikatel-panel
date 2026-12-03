@@ -129,7 +129,10 @@ class Db:
             if m.group(2) is not None:
                 self.pay["approved_by"] = m.group(2)
 
-        if sql.startswith("UPDATE users SET wallet"):
+        both = re.match(r'UPDATE pays p, users u SET p\.state = "(\w+)", p\.approved_by = (\d+),', sql)
+
+        if both:          # (the approval and the wallet credit are ONE statement)
+            self.pay["state"], self.pay["approved_by"] = both.group(1), both.group(2)
             self.gate.wait(2)          # the first approval is still busy here when the second one comes
 
         return "DONE\n"
@@ -154,7 +157,7 @@ def test_two_clicks_on_approve_credit_the_wallet_once(db):
     t = threading.Thread(target=lambda: first.update(adm.pay_approve(7)))
     t.start()
 
-    while not any(w.startswith("UPDATE users SET wallet") for w in db.writes):
+    while not any(w.startswith("UPDATE pays p, users u SET") for w in db.writes):
         pass
 
     with pytest.raises(ValueError, match="being handled"):
@@ -162,7 +165,7 @@ def test_two_clicks_on_approve_credit_the_wallet_once(db):
 
     db.gate.set()
     t.join(5)
-    assert first["state"] == "approved" and sum(w.startswith("UPDATE users SET wallet") for w in db.writes) == 1
+    assert first["state"] == "approved" and sum(w.startswith("UPDATE pays p, users u SET") for w in db.writes) == 1
     assert adm._PAY_BUSY == set()          # and the payment can be looked at again
 
 

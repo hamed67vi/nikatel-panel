@@ -20,6 +20,7 @@ class FakeDb:
 
     def __init__(self, answers=None):
         self.answers, self.writes, self.tg = answers or {}, [], []
+        self.credits = []          # (the wallet credits that a combined UPDATE made)
         self.pays, self.before_write = {}, None          # a payment table that a settlement's UPDATE really changes (the panel reads the row back); before_write = what another writer does just before the next write
 
     def query(self, sql):
@@ -38,6 +39,13 @@ class FakeDb:
             other, self.before_write = self.before_write, None
             other()
         self.writes.append(sql)
+        both = re.fullmatch(r'UPDATE pays p, users u SET p\.state = "(\w+)", p\.approved_by = (\d+), u\.wallet = COALESCE\(u\.wallet, 0\) \+ (-?\d+) WHERE p\.id = (\d+) AND p\.state NOT IN \(([^)]*)\) AND u\.userid = "(-?\d+)"', sql)
+        if both:          # (the approval and the wallet credit are ONE statement: both change or neither)
+            row = self.pays.get(both.group(4))
+            if row is not None and row["state"] not in re.findall(r'"(\w+)"', both.group(5)):
+                row["state"], row["approved_by"] = both.group(1), both.group(2)
+                self.credits.append((both.group(6), int(both.group(3))))
+            return "DONE\n"
         m = re.fullmatch(r'UPDATE pays SET state = "(\w+)"(?:, approved_by = (\d+))? WHERE id = (\d+)(?: AND state NOT IN \(([^)]*)\))?', sql)
         row = self.pays.get(m.group(3)) if m else None
         if row is not None and row["state"] not in re.findall(r'"(\w+)"', m.group(4) or ""):          # (the WHERE of MySQL: a row in a listed state is left alone)
@@ -80,8 +88,8 @@ def test_approve_adds_the_price_to_the_wallet_once_and_tells_both_sides(db):
     db.answers = {"COALESCE(wallet, 0) AS w": [{"w": "1000"}]}
     r = adm.pay_approve(7, admin_id=42)
     assert r["state"] == "approved" and r["wallet"] == 251000
-    assert any('SET state = "approved", approved_by = 42 WHERE id = 7 AND state NOT IN ("approved", "declined", "paid", "auto_cart_approved", "processing")' in w for w in db.writes)          # (the write itself refuses a receipt that is settled meanwhile)
-    assert any('wallet = COALESCE(wallet, 0) + 250000 WHERE userid = "555"' in w for w in db.writes)
+    assert any(w.startswith('UPDATE pays p, users u SET p.state = "approved", p.approved_by = 42, u.wallet = COALESCE(u.wallet, 0) + 250000 WHERE p.id = 7 AND p.state NOT IN (') for w in db.writes)          # (the write itself refuses a receipt that is settled already, and it carries the wallet credit)
+    assert db.credits == [("555", 250000)] and not any(w.startswith("UPDATE users") for w in db.writes)          # (one statement does both)
     methods = [m for m, _ in db.tg]
     assert methods.count("editMessageReplyMarkup") == 2 and "sendMessage" in methods         # the admin messages are settled, the user is told
     assert db.tg[-1][1]["chat_id"] == "555" and "250,000" in db.tg[-1][1]["text"]

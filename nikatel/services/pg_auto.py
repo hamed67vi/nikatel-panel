@@ -149,7 +149,7 @@ def _after_restart(s: dict, now: float | None = None) -> int | None:
     last = dict(s["last"])
     aid0, open_, last_line = _open_story(int(last.get("action_id") or 0))
 
-    if not open_:                                                   # the story ended by itself (the wrapper of the action caught a crash): only the settings are behind
+    if not open_ and not last.get("panel"):                         # the story ended by itself (the wrapper of the action caught a crash): only the settings are behind (a panel update that nobody verified goes on below)
         cfg.put("pg_auto", {"last": {**last, "text": f"stopped: {last_line[:300]}", "ok": False, "node": None}})
         return None
 
@@ -162,6 +162,7 @@ def _after_restart(s: dict, now: float | None = None) -> int | None:
     cut = "the panel was restarted while " + (f"{node.get('name')} was being updated ({node.get('step') or '?'})" if node.get("name") else "this was running") + f" (it came up again at {when}, panel clock)"
     before = f"{len(done)} node{'s' if len(done) != 1 else ''} done before: {', '.join(done) or '-'}"
     inside = last.get("day") == _day(now) and time.time() - int(last.get("at") or 0) < budget and restarts <= RESUME_MAX
+    inside = inside or bool(last.get("panel"))          # (an update of the panel that nobody verified is looked at whatever the window says: no new node is started outside it, the budget checks see to that)
 
     if not inside:
         why = f"the panel restarted {restarts} times tonight" if restarts > RESUME_MAX else "the window of tonight is over"
@@ -175,9 +176,14 @@ def _after_restart(s: dict, now: float | None = None) -> int | None:
         telegram.send_text(f"PasarGuard nightly update - {last.get('day') or '?'}\n{text}\nThe whole story: Tunnel Doctor → history, action #{aid0}")
         return None
 
-    autopilot._say(aid0, f"Stopped: {cut}. The run goes on in a new action with the next node ({before}).", done=True, ok=False)
+    if open_:
+        autopilot._say(aid0, f"Stopped: {cut}. The run goes on in a new action with the next node ({before}).", done=True, ok=False)
+
     cfg.put("pg_auto", {"last": {**last, "restarts": restarts, "node": None}})
     resume = {"t0": int(last.get("at") or 0), "done": done, "node": node if node.get("name") else None, "prev": aid0, "when": when, "restarts": restarts}
+
+    if last.get("panel"):
+        resume["panel"] = last["panel"]          # (the panel whose update the restart cut: `_night_story` looks at it first)
 
     try:
         return autopilot._start(LABEL, _night_story, False, resume, action="pgupdate", source="auto")
@@ -654,7 +660,119 @@ def _panel_back(aid: int, node, c: dict, p: dict, got: dict, was: dict[str, int]
     say(aid, f"    {text}.")
 
 
+def _mark_panel(got: dict, p: dict, step: str, v0: str = "", was: dict | None = None) -> None:
+    """Where the PANEL step is, in the settings (`last.panel`): which panel, which step (keep, update, verify), the version and the nodes that were connected before. A restart of the panel in the middle used to leave the
+    new image running and never verified (or put back); the first tick after it now looks at the panel first (`_panel_after_cut`). A rehearsal writes nothing."""
+    _remember(got, panel={"id": p["id"], "name": p["name"], "latest": p["latest"], "version": p.get("version", ""), "host_id": p["host"]["id"], "step": step, "v0": v0, "was": dict(was or {}), "at": int(time.time())})
+
+
 def _panel_step(aid: int, p: dict, got: dict, dry: bool) -> None:
+    """One PasarGuard panel (see `_panel_step_body`). The mark of where it is stays in the settings until the step has ended - a kill or an exception in the middle leaves it for the next tick."""
+    _panel_step_body(aid, p, got, dry)
+
+    if not dry:
+        _remember(got, panel=None)
+
+
+def _pause(seconds: float) -> None:
+    time.sleep(seconds)                    # (tests replace it)
+
+
+def parse_panel_state(out: str) -> dict:
+    """The lines of `pgpanel_state`: {"note_id", "note_age" (minutes, -1 = no note), "container", "cur_id", "busy"}."""
+    d: dict = {"note_id": "", "note_age": -1, "container": "none", "cur_id": "", "busy": False}
+
+    for ln in out.splitlines():
+        k, _, v = ln.strip().partition(" ")
+
+        if k == "NOTE_ID":
+            d["note_id"] = v.strip()
+        elif k == "NOTE_AGE" and v.strip().lstrip("-").isdigit():
+            d["note_age"] = int(v.strip())
+        elif k == "CONTAINER":
+            d["container"] = v.strip() or "none"
+        elif k == "CUR_ID":
+            d["cur_id"] = v.strip()
+        elif k == "BUSY":
+            d["busy"] = True
+
+    return d
+
+
+def _panel_after_cut(aid: int, m: dict, got: dict, when: str) -> str:
+    """The panel whose update the restart of the panel cut: looked at before anything else. Cut while it was being kept: nothing was changed, it waits for the next night. Later: the script of the cut run goes on by
+    itself on the server, so it is waited for; then - the image that runs is still the one of the note: the update did not take, next night; the new image runs: it is verified like after any update (the panel answers,
+    the sign-in, the subscription front door, the nodes) and put back when it does not hold. A panel is never started twice in a night. Returns "done", "left" or "stop"."""
+    say = autopilot._say
+    name, step = m["name"], str(m.get("step") or "update")
+    say(aid, f"The panel {name} was being updated ({step}) when the panel restarted at {when}: looking at it first…")
+
+    try:
+        c = panels.cred_for(m["id"])
+        node, sname, _ip = extras._node(m["host_id"])
+    except (panels.PanelError, ValueError) as e:
+        got["needs"].append(f"the panel {name}: its update was cut by the restart of the panel at {when} and it could not be read after ({str(e)[:100]}) - look at it by hand")
+        say(aid, f"    its panel could not be read ({str(e)[:120]}): look at it by hand.")
+        return "stop"
+
+    if step == "keep":
+        got["left"].append(f"the panel {name}: its update was cut by the restart of the panel at {when} before anything was changed; it waits for the next night")
+        say(aid, "    it was cut while the image and the database were being kept: nothing was changed, it waits for the next night.")
+        return "left"
+
+    end, told, state = time.time() + UPDATE_TIMEOUT, False, {}
+
+    while True:
+        try:
+            state = parse_panel_state(run_script(node, "pgpanel_state", timeout=40))
+        except (SSHError, ValueError) as e:
+            got["needs"].append(f"the panel {name}: its update was cut by the restart of the panel at {when} and its server did not answer after ({str(e)[:100]}) - look at it by hand")
+            say(aid, f"    its server did not answer ({str(e)[:120]}): look at the panel by hand.")
+            return "stop"
+
+        if not state["busy"] or time.time() > end:
+            break
+
+        if not told:
+            say(aid, f"    the update script of the cut run is still working on {sname}: waiting for it (up to {int(UPDATE_TIMEOUT // 60)} minutes)…")
+            told = True
+
+        _pause(10)
+
+    p = {"name": name, "latest": m.get("latest", "")}
+    was = {str(k): int(v) for k, v in (m.get("was") or {}).items()}
+
+    if state["busy"]:
+        got["needs"].append(f"the panel {name}: the update script of the run that the restart of the panel cut at {when} was still working after {int(UPDATE_TIMEOUT // 60)} minutes - look at it on {sname} by hand")
+        say(aid, "    it is still working: nothing more is done to the panel tonight.")
+        return "stop"
+
+    if state["container"] in ("", "none"):
+        say(aid, "    no panel container runs: the old image is put back…")
+        _panel_back(aid, node, c, p, got, was, "no panel container ran after the restart of the panel cut its update")
+        return "done"
+
+    if state["cur_id"] and state["note_id"] and state["cur_id"] == state["note_id"]:
+        got["left"].append(f"the panel {name}: its update was cut by the restart of the panel at {when} and did not take (the old image still runs); it waits for the next night")
+        say(aid, "    the image that runs is the one that was kept: the update did not take. It waits for the next night.")
+        return "left"
+
+    say(aid, "    the new image runs: it is verified now, like after any update…")
+    ok, text = _panel_verify(aid, node, c, str(m.get("v0") or ""), was)
+
+    if ok:
+        got["updated"].append(f"the panel {name} ({pg_safe.short(str(m.get('v0') or ''))} → {pg_safe.short(text)}, checked after the restart)")
+
+        with session() as db_:
+            emit(db_, "ok", "panels", f"PasarGuard panel {name} updated by itself at night, checked after a restart of the panel: {m.get('v0') or '?'} → {text}.", name)
+    else:
+        say(aid, f"    {text}; putting the old image back…")
+        _panel_back(aid, node, c, p, got, was, text)
+
+    return "done"
+
+
+def _panel_step_body(aid: int, p: dict, got: dict, dry: bool) -> None:
     """One PasarGuard panel: looked at, kept (its image, its compose files, a dump of its database), the new image pulled and the panel service alone recreated, looked at after (the version, the sign-in, the front
     door, the nodes), one restart tried when it does not answer, the old image put back when it still does not hold."""
     say = autopilot._say
@@ -704,6 +822,7 @@ def _panel_step(aid: int, p: dict, got: dict, dry: bool) -> None:
         return
 
     v0, was = (before.get("stats") or {}).get("version", ""), _was_connected(before)
+    _mark_panel(got, p, "keep", v0, was)
     say(aid, "    keeping the image that runs, the compose files and a dump of the database…")
 
     try:
@@ -718,6 +837,7 @@ def _panel_step(aid: int, p: dict, got: dict, dry: bool) -> None:
 
     dump = next((ln.split() for ln in out.splitlines() if ln.startswith("DUMP ")), [])
     say(aid, f"    kept: the image, the compose files, a {dump[1] if len(dump) > 1 else ''} dump" + (f" ({_mb(dump[3])})" if len(dump) > 3 else "") + f" in {KEEP_DIR}.")
+    _mark_panel(got, p, "update", v0, was)
     say(aid, "    pulling the new image and recreating the panel service alone (its database is not touched; the panel is away for a minute or two, the nodes keep serving the users that are connected)…")
 
     try:
@@ -740,6 +860,7 @@ def _panel_step(aid: int, p: dict, got: dict, dry: bool) -> None:
         _panel_back(aid, node, c, p, got, was, f"the recreate did not finish well ({_last(out)})")
         return
 
+    _mark_panel(got, p, "verify", v0, was)
     say(aid, f"    the panel service was recreated with the new image; waiting until the panel answers (up to {int(pg_update.PANEL_LIMIT // 60)} minutes)…")
     ok, text = _panel_verify(aid, node, c, v0, was)
 
@@ -863,6 +984,17 @@ def _night_story(aid: int, dry: bool = False, resume: dict | None = None) -> Non
             todo = [n for n in todo if n is not hit]
         elif verdict == "go" and hit is not None:
             todo = [hit] + [n for n in todo if n is not hit]
+
+    cut_panel = (resume or {}).get("panel")
+
+    if cut_panel and not dry:                                         # the panel whose update the restart cut comes before anything else, and is never started twice tonight
+        verdict = _panel_after_cut(aid, cut_panel, got, resume["when"])
+        _remember(got, panel=None)
+        panel_todo = [x for x in panel_todo if x["id"] != cut_panel["id"]]
+
+        if verdict == "stop":
+            stopped = True
+            todo = []
 
     if not todo and not panel_todo and not stopped:
         _end(aid, got, None if got["skipped"] or got["left"] or got["needs"] or got["updated"] else "everything is up to date, nothing to do tonight", ok=True)

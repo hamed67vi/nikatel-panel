@@ -267,7 +267,7 @@ def nat_map(users: list[int], shifted_ports: list[int]) -> str:
 
 
 def decide(p: dict | None, s: dict | None, *, now: int, auto: bool, storm: bool = False, repairing: bool = False, building: bool = False, cannot_build: str = "", wait_until: int = 0,
-           after: int = AFTER, better: str = "") -> tuple[str, str]:
+           after: int = AFTER, better: str = "", swap_running: bool = True) -> tuple[str, str]:
     """(what to do now, why): 'handover', 'back', 'build', 'restart', 'rebuild', 'drop' or 'wait'. Pure. `p`: the tunnel {"state", "state_since", "last_check_at", "iran_id", "foreign_id", "off" (a server of it is off)} or
     None (its row is missing: it is being rebuilt); `s`: its standby {"state", "state_since", "stale" (why it no longer fits the tunnel, "" = it does), "use" (the handover stands), "created_at", "parked_at" (the last way back)} or None; `auto`: the Doctor is
     in mode fix or move and the panel may write; `cannot_build`: the reason the rails give; `wait_until`: no build before this time (a failed build waits); `better`: the type of another carrier that should
@@ -285,6 +285,9 @@ def decide(p: dict | None, s: dict | None, *, now: int, auto: bool, storm: bool 
             return "back", f"the handover stands but the standby no longer fits the tunnel ({s['stale']}): the users go back first"
 
         if (s["use"] or {}).get("manual"):
+            if (s["use"] or {}).get("by") == "swap" and not swap_running:          # (the next version: the swap that handed the ports over died with a restart of the panel - nobody would ever give them back)
+                return "back", "the swap beside the tunnel that handed the users' ports over is not running any more (the panel was restarted in the middle of it): the users go back to the tunnel"
+
             return "wait", "handed over by hand: the users' ports stay on the standby until Back now is pressed"
 
         if p["state"] == "up" and not p["off"] and not repairing and now - p["state_since"] >= RETURN_AFTER and now - p["last_check_at"] <= 120:
@@ -597,7 +600,10 @@ def _rules_off(node: Node, sb_name: str, park: bool = False) -> str:
     return out
 
 
-def handover(name: str, why: str = "", manual: bool = False) -> dict:
+_BY = threading.local()          # (who hands the users' ports over: the swap beside a tunnel sets it for its thread - see `swap._hand_over`)
+
+
+def handover(name: str, why: str = "", manual: bool = False, by: str = "") -> dict:
     """Hand the users' ports of tunnel `name` to its standby now: one action on the Iran server. ValueError when it cannot be done (the sentence says why), RuntimeError when the server did not do it.
     `manual` (the button): the handover stays until Back now is pressed - the job does not give it back by itself."""
     if get_settings().read_only:
@@ -632,7 +638,8 @@ def handover(name: str, why: str = "", manual: bool = False) -> dict:
         protos = "tcp udp" if s["udp"] else "tcp"
         iran = _node(*p["iran"])
         t0 = time.time()
-        use = {"since": int(t0), "map": pairs, "protos": protos, "move": "", "iran_id": p["iran_id"], **({"manual": True} if manual else {})}
+        _by = by or getattr(_BY, "v", "")
+        use = {"since": int(t0), "map": pairs, "protos": protos, "move": "", "iran_id": p["iran_id"], **({"manual": True} if manual else {}), **({"by": _by} if _by else {})}          # (`by`: "swap" - the swap beside the tunnel handed the ports over; if the panel stops in the middle of it nobody gives them back, see `decide`)
         _set_use(s["id"], use)                  # (written first: if the panel stops in the middle, the next start knows the redirects may stand)
         tunnels.HANDED.add(name)
 
@@ -1197,6 +1204,12 @@ def _gone_clear(name: str) -> None:
             st.put("standby", {"marked": marked})
 
 
+def _swap_names() -> set[str]:
+    from . import swap
+
+    return set(swap._RUNNING)
+
+
 def _step(name: str) -> None:
     now = int(time.time())
     marks = _marks()
@@ -1255,7 +1268,7 @@ def _step(name: str) -> None:
     needs_calm = p["state"] == "up" and (s is None or s["state"] != "up")           # (the look at the whole system is made only when a standby is to be built or mended)
     better = _better_kind(p, s, name) if auto and s is not None and not s["use"] and s["state"] == "up" and p["state"] == "up" else ""          # (a standby that took the carrier of its tunnel after a swap, or is weak: `_better_kind`)
     act, why = decide(p, s, now=now, auto=auto, storm=autopilot.storm_now() if needs_calm or better else False, repairing=name in autopilot.repairing_names(), building=name in _BUILDS, wait_until=wait_until,
-                      after=after_seconds(), better=better)
+                      after=after_seconds(), better=better, swap_running=name in _swap_names())
 
     from . import trident
 

@@ -456,6 +456,18 @@ fi
 exit 0
 """, {}),
 
+    # where a PasarGuard PANEL update stands after a restart of the Doctor's panel cut it (services/pg_auto.py `_panel_after_cut`): the image of the note that pgpanel_keep wrote, the image that runs now, and whether a
+    # compose pull / up of the cut run is still going on on this server (the script of the cut run keeps running by itself). Read-only.
+    "pgpanel_state": (r"""F=/var/lib/nikatel-install/pgpanel-prev/note.txt
+echo "NOTE_ID $(sed -n 's/^ID=//p' "$F" 2>/dev/null | head -1)"
+if [ -f "$F" ]; then echo "NOTE_AGE $(( ( $(date +%s) - $(stat -c %Y "$F") ) / 60 ))"; else echo "NOTE_AGE -1"; fi
+N=$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | awk '$2 ~ /pasarguard\/panel/ {print $1; exit}')
+echo "CONTAINER ${N:-none}"
+[ -n "$N" ] && echo "CUR_ID $(docker inspect --format '{{.Image}}' "$N" 2>/dev/null | head -1)"
+if ps -eo args 2>/dev/null | grep -E 'docker[ -]compose.* (pull|up)( |$)' | grep -v grep | grep -q .; then echo BUSY; else echo IDLE; fi
+exit 0
+""", {}),
+
     # the machine that runs a PasarGuard NODE, before it is updated (services/pg_safe.py): is the official command there, is docker, does the node container run, its image, where its compose file is, free space. Read-only.
     "pgnode_info": (r"""if command -v pg-node >/dev/null 2>&1; then echo "CLI yes"; else echo "CLI no"; fi
 if command -v docker >/dev/null 2>&1; then echo "DOCKER yes"; else echo "DOCKER no"; fi
@@ -2327,12 +2339,33 @@ done
 lap; echo "STEP 4/5 the rules are in: $(iptables -S abuse-defender | grep -c DROP) ranges blocked; the panel's servers, the tunnel links and the DNS stay allowed (${LAPS} s)"
 cat > /root/abuse-defender-update.sh <<'EOF'
 #!/bin/bash
+# Cron runs this with PATH=/usr/bin:/bin: without the next line iptables-restore and iptables-save are "not found", and the old last line (iptables-save > /etc/iptables/rules.v4) truncated that file to 0 bytes
+# every midnight - on 15 servers (seen 2026-12-02) nothing was restored at the next reboot and the protection was gone.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+save_abuse() {
+  # only the abuse chains (and their jumps from OUTPUT) are written into rules.v4, merged into what is there; never an empty file, never the whole live ruleset (it holds rules that must not come back at boot)
+  mkdir -p /etc/iptables
+  p=$(mktemp); o=$(mktemp); m=$(mktemp)
+  { iptables-save -t filter | grep -E '^:abuse-defender'
+    iptables-save -t filter | grep -E '^-A OUTPUT -j abuse-defender'
+    iptables-save -t filter | grep -E '^-A abuse-defender'; } > "$p"
+  n=$(grep -c -E '^-A abuse-defender' "$p")
+  grep -v -E '^(:abuse-defender|-A OUTPUT -j abuse-defender|-A abuse-defender)' /etc/iptables/rules.v4 2>/dev/null > "$o" || true
+  if grep -q '^\*filter' "$o"; then
+    awk -v pf="$p" '/^\*filter/{f=1} f && /^COMMIT/ {while ((getline l < pf) > 0) print l; close(pf); f=0} {print}' "$o" > "$m"
+  else
+    { cat "$o"; echo '*filter'; echo ':INPUT ACCEPT [0:0]'; echo ':FORWARD ACCEPT [0:0]'; echo ':OUTPUT ACCEPT [0:0]'; cat "$p"; echo 'COMMIT'; } > "$m"
+  fi
+  if [ "$n" -gt 0 ] && iptables-restore --test < "$m"; then cat "$m" > /etc/iptables/rules.v4; echo "saved $n abuse rules"; fi
+  rm -f "$p" "$o" "$m"
+}
+if [ "$1" = "--save" ]; then save_abuse; exit 0; fi
 tmp=$(mktemp)
 curl -fsS --max-time 25 "@URL@" -o "$tmp" || exit 1
 [ -s "$tmp" ] || exit 1
 { echo '*filter'; echo '-F abuse-defender'; tr -d '\r ' < "$tmp" | grep -E '^[0-9]+(\.[0-9]+){3}(/[0-9]+)?$' | awk '{print "-A abuse-defender -d " $0 " -j DROP"}'; echo 'COMMIT'; } | iptables-restore --noflush
 rm -f "$tmp"
-mkdir -p /etc/iptables; iptables-save > /etc/iptables/rules.v4
+save_abuse
 EOF
 chmod +x /root/abuse-defender-update.sh
 if command -v crontab >/dev/null 2>&1; then
@@ -2357,7 +2390,7 @@ EOT
   systemctl daemon-reload; systemctl enable --now abuse-defender-update.timer >/dev/null 2>&1 || true
 fi
 lap; echo "STEP 5/5 the list is refreshed every night by $(command -v crontab >/dev/null 2>&1 && echo cron || echo a systemd timer) (${LAPS} s)"
-mkdir -p /etc/iptables; iptables-save > /etc/iptables/rules.v4
+/root/abuse-defender-update.sh --save
 echo "ABUSE_OK=$(iptables -S abuse-defender | grep -c DROP)"
 """, {"URL": r"^https://raw\.githubusercontent\.com/[A-Za-z0-9._/-]{5,120}$", "WL": r"^(\d{1,3}(\.\d{1,3}){3}( \d{1,3}(\.\d{1,3}){3}){0,200})?$"}),
     "abuse_remove": (r"""for c in abuse-defender abuse-defender-custom abuse-defender-whitelist; do
@@ -2366,7 +2399,9 @@ echo "ABUSE_OK=$(iptables -S abuse-defender | grep -c DROP)"
 done
 ( crontab -l 2>/dev/null | grep -v -i 'abuse-defender' ) | crontab - 2>/dev/null || true
 systemctl disable --now abuse-defender-update.timer >/dev/null 2>&1 || true; rm -f /etc/systemd/system/abuse-defender-update.service /etc/systemd/system/abuse-defender-update.timer
-rm -f /root/abuse-defender*.sh /etc/cron.d/abuse-defender*; mkdir -p /etc/iptables; iptables-save > /etc/iptables/rules.v4 2>/dev/null || true; echo ABUSE_REMOVED
+rm -f /root/abuse-defender*.sh /etc/cron.d/abuse-defender*
+if [ -s /etc/iptables/rules.v4 ]; then t=$(mktemp); grep -v -E '^(:abuse-defender|-A OUTPUT -j abuse-defender|-A abuse-defender)' /etc/iptables/rules.v4 > "$t" || true; iptables-restore --test < "$t" 2>/dev/null && cat "$t" > /etc/iptables/rules.v4; rm -f "$t"; fi
+echo ABUSE_REMOVED
 """, {}),
 
     # shop bot: one UPDATE/INSERT with validated values (statement chosen here, values are quoted by the regexes)

@@ -218,6 +218,18 @@ def _settle(pay_id: int, state: str, admin_id: int | None = None) -> None:
         raise ValueError(f"this payment was settled by someone else just now ({now.get('state')})")
 
 
+def _approve_and_credit(pay_id: int, admin_id: int, uid: str, price: int) -> None:
+    """The approval of a receipt and the credit of the wallet are ONE statement (a multi-table UPDATE of the bot's InnoDB tables): both change or neither. Before they were two calls over ssh and a kill (or a lost
+    connection) between them left a receipt «approved» and a wallet that was never credited - the customer had paid, and nothing said so; the second approval is refused because the receipt is settled. The statement carries
+    the check of `_settle` (a receipt that is settled already is left alone, and then the wallet is not touched either) and the row is read back: another writer's state, or another admin's id, is an error."""
+    shut = ", ".join(f'"{s}"' for s in _SETTLED)
+    write(f'UPDATE pays p, users u SET p.state = "approved", p.approved_by = {int(admin_id)}, u.wallet = COALESCE(u.wallet, 0) + {int(price)} WHERE p.id = {int(pay_id)} AND p.state NOT IN ({shut}) AND u.userid = "{uid}"')
+    now = _pay(pay_id)
+
+    if now.get("state") != "approved" or str(now.get("approved_by") or "").strip() != str(int(admin_id)):
+        raise ValueError(f"this payment was settled by someone else just now ({now.get('state')})")
+
+
 def pay_approve(pay_id: int, admin_id: int = 0) -> dict:
     """What the bot does when an admin presses ✅: state approved, the amount added to the user's wallet, both sides told."""
     with _one_at_a_time(pay_id):
@@ -234,9 +246,12 @@ def _pay_approve(pay_id: int, admin_id: int) -> dict:
         raise ValueError("the payment has no user")
 
     before = read(f'SELECT COALESCE(wallet, 0) AS w FROM users WHERE userid = "{uid}"')
-    old = int(before[0]["w"]) if before else 0
-    _settle(pay_id, "approved", admin_id)
-    write(f'UPDATE users SET wallet = COALESCE(wallet, 0) + {price} WHERE userid = "{uid}"')
+
+    if not before:
+        raise ValueError("this customer is not in the bot's database: nothing was approved")
+
+    old = int(before[0]["w"])
+    _approve_and_credit(pay_id, admin_id, uid, price)
     _admin_keys_done(p, "✅ تایید شد (پنل)")
     _tg("sendMessage", {"chat_id": uid, "parse_mode": "HTML", "text": f"✅ افزایش حساب شما با موفقیت تایید شد.\n💰 مبلغ <b>{price:,} تومان</b> به کیف پول شما اضافه شد.\n\n"
                                                                      "برای خرید یا تمدید از منوی ربات استفاده کنید و در مرحله پرداخت «پرداخت با موجودی» را بزنید."})

@@ -237,6 +237,19 @@ def _remember(snap: dict, kind: str, healed: bool) -> None:
 
 
 # ------------------------------------------------------------------ the story
+def _hand_over(name: str, why: str) -> dict:
+    """The swap hands the users' new connections to the standby by hand (`manual`) and waits up to an hour for the old ones to end. The handover is marked as the swap's (`by: "swap"`): when the panel is restarted in
+    the middle of it nobody gives the ports back (a handover by hand stays until Back now) - `standby.decide` gives them back when no swap runs for the tunnel any more."""
+    from . import standby
+
+    standby._BY.v = "swap"
+
+    try:
+        return standby.handover(name, why, manual=True)
+    finally:
+        standby._BY.v = ""
+
+
 def beside(aid: int, snap: dict, kind: str, why: str, before: float, revert: bool = False, lossy: dict | None = None, close: bool = True) -> str:
     """Change the type of the tunnel in `snap` to `kind` without a cut (see the module's text). `why`: the sentence of the change; `before`: what the tunnel gives now (Mb/s). Returns what became of it (DONE, CANNOT, HOLD,
     REJECTED, ROLLED_BACK, KEPT).
@@ -387,7 +400,7 @@ def _work(aid: int, snap: dict, cur: str, kind: str, why: str, before: float, sa
 
     if not carried:
         try:
-            standby.handover(name, why, manual=True)
+            _hand_over(name, why)
         except (ValueError, RuntimeError, SSHError) as e:
             say(f"The new connections could not be handed over ({str(e)[:140]}): nothing was changed.", done=True, ok=False)
             return CANNOT
