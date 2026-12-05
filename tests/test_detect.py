@@ -117,3 +117,57 @@ def test_a_foreign_server_that_drops_ping_is_ranked_by_tcp_handshakes(client, mo
 
     monkeypatch.setattr(detect, "run_script", answers)
     assert all("ping_filtered" not in x and x["score"] > 0 for x in detect.auto_iran(3, ""))
+
+
+def test_a_foreign_server_that_answers_nothing_from_iran_is_asked_from_its_own_side(client, monkeypatch):
+    """(1.69.334) No ping answer and no TCP handshake for anything an Iran server starts, while the foreign server itself reaches the Iran server: a tunnel type the foreign server dials still works there."""
+    client.post("/api/servers", json={"name": "ir1", "host": "1.1.1.1", "role": "iran"})
+    client.post("/api/servers", json={"name": "ir2", "host": "3.3.3.3", "role": "iran"})
+    client.post("/api/servers", json={"name": "de3", "host": "2.2.2.2", "role": "foreign"})
+    from nikatel.db import session
+    from nikatel.models import Server
+
+    with session() as db:
+        for s in db.scalars(__import__("sqlalchemy").select(Server)):
+            s.online = True
+            s.facts = {"cpu": 10, "ram": 30, "load1": 0.5, "cores": 4}
+
+    asked = []
+
+    def run(node, name, params=None, timeout=30):
+        asked.append((node.host, name))
+
+        if name == "ping_host":
+            return "4 packets transmitted, 0 received, 100% packet loss, time 3050ms"
+
+        if name == "tcp_ping":
+            return "TPING 2.2.2.2:22 10 0 0\n"
+
+        assert name == "loss_many" and node.host == "2.2.2.2" and params == {"HOSTS": "1.1.1.1 3.3.3.3"}
+        return "LOSS 1.1.1.1 20 19 88.46\nLOSS 3.3.3.3 20 0 -\n"
+
+    monkeypatch.setattr(detect, "run_script", run)
+    r = detect.auto_iran(3, "")
+    assert [x["name"] for x in r] == ["ir1", "ir2"]
+    assert r[0]["score"] > 0 and r[0]["reverse_only"] is True and r[0]["rtt_ms"] == 88.5 and r[0]["loss_pct"] == 5 and "only a tunnel type the foreign server dials" in r[0]["reason"] and "ping_filtered" not in r[0]
+    assert r[1]["score"] == 0 and r[1]["reason"] == "cannot reach the foreign server" and "reverse_only" not in r[1] and "_ask_foreign" not in r[1] and "_ask_foreign" not in r[0]
+    assert asked.count(("2.2.2.2", "loss_many")) == 1                               # one question for all of them
+    assert detect.parse_seen_from("LOSS a 20 20 41.25\nLOSS b 20 0 -\nLOSS c 0 0 -\nnoise") == {"a": (41.2, 0)}
+
+    with session() as db:
+        db.get(Server, 3).online = False
+
+    asked.clear()
+    assert all(x["score"] == 0 for x in detect.auto_iran(3, "")) and ("2.2.2.2", "loss_many") not in asked          # a foreign server that is off is not asked
+
+    with session() as db:
+        db.get(Server, 3).online = True
+
+    def broken(node, name, params=None, timeout=30):
+        if name == "loss_many":
+            raise KeyError(node.host)
+
+        return run(node, name, params, timeout)
+
+    monkeypatch.setattr(detect, "run_script", broken)
+    assert all(x["score"] == 0 and x["reason"] == "cannot reach the foreign server" for x in detect.auto_iran(3, ""))      # whatever stops the look from the other side, the ranking stays as it was

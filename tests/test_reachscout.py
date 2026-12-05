@@ -22,9 +22,11 @@ def test_who_is_looked_at_who_reaches_and_what_comes_next():
     assert [r["name"] for r in reachscout.reaching(rows, {1})] == ["ir2", "ir4"] and reachscout.reaching(rows, {1}, limit=1)[0]["id"] == 2
     now = 1_000_000
     assert reachscout.next_step(want, {}, now) == ("look", 5)
-    assert reachscout.next_step(want, {"5": {"at": now - 60, "queue": [2]}}, now) == ("survey", 5)
-    assert reachscout.next_step(want, {"5": {"at": now - 60, "queue": []}}, now) == ("", 0)
-    assert reachscout.next_step(want, {"5": {"at": now - reachscout.LOOK_EVERY, "queue": [2]}}, now) == ("look", 5)          # a day later: a new look first
+    v = reachscout.STATE_V
+    assert reachscout.next_step(want, {"5": {"at": now - 60, "queue": [2], "v": v}}, now) == ("survey", 5)
+    assert reachscout.next_step(want, {"5": {"at": now - 60, "queue": [], "v": v}}, now) == ("", 0)
+    assert reachscout.next_step(want, {"5": {"at": now - 60, "queue": []}}, now) == ("look", 5)          # (1.69.334) a look an older version kept: made again at once
+    assert reachscout.next_step(want, {"5": {"at": now - reachscout.LOOK_EVERY, "queue": [2], "v": v}}, now) == ("look", 5)          # a day later: a new look first
     assert reachscout.next_step({}, {}, now) == ("", 0)
     assert reachscout.queue_of(rows[:2], {"2": now - 3600}, now) == [1] and reachscout.queue_of(rows[:2], {"2": now - reachscout.PAIR_FRESH}, now) == [2, 1]
 
@@ -119,3 +121,20 @@ def test_no_other_server_reaches_it_is_told_once_and_a_clean_server_is_left_alon
 
     reachscout.run()
     assert st.get("reachscout")["seen"] == {} and len(_events()) == 1               # clean again: forgotten, nothing more is asked
+
+
+def test_a_look_kept_by_the_version_before_is_made_again_and_the_new_answer_is_told(monkeypatch):
+    """(1.69.334) 1.69.331 asked one direction only and said "no other Iran server reaches it": its look is made again at once, and the Iran servers the foreign server reaches are told and queued."""
+    ids = _world()
+    _calm(monkeypatch)
+    st.put("reachscout", {"seen": {str(ids["fx"]): {"at": int(time.time()) - 60, "reach": [], "queue": []}}})
+    how = "88.5 ms, 5% loss as the foreign server sees this Iran server (nothing that starts here is answered: only a tunnel type the foreign server dials)"
+    monkeypatch.setattr(detect, "auto_iran", lambda fid, ports="": [{"id": ids["ir2"], "name": "ir2", "score": 70, "reverse_only": True, "reason": how}, {"id": ids["ir1"], "name": "ir1", "score": 60, "reverse_only": True, "reason": how}])
+    reachscout.run()
+    e = st.get("reachscout")["seen"][str(ids["fx"])]
+    assert e["v"] == reachscout.STATE_V and e["reach"] == ["ir2"] and e["queue"] == [ids["ir2"]] and e["rev"] == [ids["ir2"]]
+    assert len(_events()) == 1 and "only a tunnel type the foreign server dials" in _events()[0]
+    started = []
+    monkeypatch.setattr(knowledge, "survey_start", lambda iran_id, foreign_id, source="survey-manual", kinds=None: started.append(list(kinds)) or "cmp1")
+    reachscout.run()
+    assert len(started) == 1 and "bp:wss" in started[0] and started[0] and all(knowledge.dial_side(k) != "iran" for k in started[0])          # the types the Iran server would dial are not tested on this pair

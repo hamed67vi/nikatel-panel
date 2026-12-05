@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.334 - A foreign server that answers nothing from Iran is asked from its own side (reverse reach)
+
+> به زبان ساده: نسخهٔ قبل فرض می‌کرد اگر ping جواب ندهد شاید TCP جواب بدهد. روی سیستم واقعی معلوم شد server خارجی فیلترشده به هیچ اتصالی که از ایران شروع شود جواب نمی‌دهد و tunnel آن فقط چون از طرف خارج وصل می‌شود کار می‌کند. حالا Doctor از خود server خارجی هم می‌پرسد به کدام serverهای ایران می‌رسد؛ اگر برسد، آن server ایرانی مقصد درستی است و همان نوع tunnel که از خارج وصل می‌شود آنجا ساخته می‌شود.
+> In short: `detect.auto_iran` asks the foreign server to ping the Iran servers that got neither a ping answer nor a TCP handshake; one it reaches is ranked (`reverse_only`), a dead server's tunnel that runs as a type the foreign server dials is built there as that type at once, and the reach scout makes its looks again with both directions.
+
+Found on the live panel one minute after 1.69.331 went live (2026-12-05): for the foreign server that is filtered in Iran, every Iran server - the one that carries its working tunnel too - got no TCP handshake on its SSH port either, and the reach scout wrote «a new foreign server is the way out». That conclusion was wrong: the tunnel works because the FOREIGN server dials in (a reverse type), so what counts is whether the foreign server reaches the Iran server, not the other way round.
+
+- **`detect.auto_iran`**: the Iran servers that got no ping answer and no TCP handshake are pinged BY the foreign server in one question (the existing read-only `loss_many` script, 20 pings each; `parse_seen_from` is pure). One that answers gets its scores from that delay and loss, `reverse_only: true`, and a reason that says only a type the foreign server dials works there. A foreign server that is off is not asked; whatever stops the question leaves the ranking as it was. The scoring moved into one inner function (`rate`), unchanged.
+- **The move** (`failover.py`): `assign_target` carries `reverse_only` into the plan's target. `_fast_kind` builds a dead server's tunnel at once as the type it has when that type is one the foreign server dials; `_test_pair` leaves the types the Iran server would dial out of the test of such a pair (each would only fail, a minute a piece).
+- **The reach scout**: a look saved by 1.69.331 (one direction only) is made again at once (`STATE_V`); the «nobody reaches it» event now says that neither side reaches the other.
+
 ## 1.69.333 - The Tunnel cores card shows its last row again: the rows are 32 px, and a card with more rows than room scrolls
 
 > به زبان ساده: در Settings → About & update، کارت «Tunnel cores» ردیف آخرش، یعنی «WireGuard tools» و دکمهٔ «Put on 20 servers»، از پایین نصفه بریده می‌شد. دلیلش این بود که کارت یک ارتفاع ثابت (۳۱۶ پیکسل) دارد و بعد از اضافه شدن core مربوط به xhttps هفت ردیف ۳۸ پیکسلی دیگر در آن جا نمی‌شد. حالا هر ردیف ۳۲ پیکسل است و هر هفت ردیف کامل دیده می‌شود. اگر روزی ردیف بیشتری اضافه شود، کارت داخل خودش scroll می‌کند و ردیفی را نمی‌برد. فقط CSS عوض شده.

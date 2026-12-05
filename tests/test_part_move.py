@@ -158,3 +158,28 @@ def test_the_simulation_shows_the_part_that_would_move(monkeypatch):
     m = j["moves"][0]
     assert j["stuck"] == [] and m["target"] is None and m["parts"] == [{"tunnels": ["d0-t0"], "target": "alive0"}] and m["stay"] == ["d0-t1"]
     assert j["load_after"] == {"alive0": 2} and failover.held() == {}
+
+
+def test_a_target_only_the_foreign_server_reaches_gets_a_type_the_foreign_server_dials(monkeypatch):
+    """(1.69.334) The target of a dead server's plan is reached only from the foreign side: the plan says so, a tunnel that runs as a type the foreign server dials is built as that type at once, and a test of the pair
+    leaves out the types the Iran server would have to dial."""
+    from nikatel.services import knowledge
+
+    row = {**_row(102, "B"), "reverse_only": True}
+    p = failover.assign_target({"server_id": 10, "tunnels": [], "problems": [], "target": None, "_rankings": {1: [row]}})
+    assert p["target"]["reverse_only"] is True
+    plain = failover.assign_target({"server_id": 10, "tunnels": [], "problems": [], "target": None, "_rankings": {1: [_row(102, "B")]}})
+    assert "reverse_only" not in plain["target"]
+    said, tested = [], []
+    monkeypatch.setattr(failover, "PICK_BEST", True)
+    monkeypatch.setattr(failover, "FAST_KIND", True)
+    monkeypatch.setattr(autopilot, "_say", lambda aid, line, done=None, ok=None: said.append(line))
+    monkeypatch.setattr(knowledge, "plan_for", lambda i, f, cur, a, b, now=None: (["bpd:pck", "tcpmux", "chisel:fwd", "bp:tcpmux"], []))
+    monkeypatch.setattr(autopilot, "_recommend_now", lambda aid, i, f, kinds, first_ok=False: tested.append(list(kinds)) or [])
+    wss = {"name": "t1", "type": "backpack", "transport": "wss", "record": {}, "foreign_id": 9, "foreign_name": "fx"}
+    assert autopilot.kind_of("backpack", "wss", {}) == "bp:wss" and knowledge.dial_side("bp:wss") == "foreign" and knowledge.dial_side("bpd:pck") == "iran"
+    assert failover._fast_kind(1, wss, p["target"]) == "bp:wss" and "a type the foreign server dials" in said[-1]
+    assert failover._fast_kind(1, wss, plain["target"]) == ""                      # an ordinary target: the Doctor's order decides, as before
+    failover._test_pair(1, wss, p["target"], "bp:wss", True)
+    failover._test_pair(1, wss, plain["target"], "bp:wss", True)
+    assert tested == [["bp:wss", "tcpmux", "bp:tcpmux"], ["bp:wss", "bpd:pck", "tcpmux", "chisel:fwd", "bp:tcpmux"]]

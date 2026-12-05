@@ -320,7 +320,7 @@ def assign_target(p: dict, book: dict | None = None) -> dict:
     if target:
         with session() as db:
             row = db.get(Server, target["id"])
-            p["target"] = {"id": target["id"], "name": target.get("name"), "ip": row.host if row is not None else None}
+            p["target"] = {"id": target["id"], "name": target.get("name"), "ip": row.host if row is not None else None, **({"reverse_only": True} if target.get("reverse_only") else {})}          # (1.69.334: see `_fast_kind`)
     elif moving:
         p["problems"].append("no other Iran server can carry all of these tunnels")
 
@@ -1724,6 +1724,10 @@ def _test_pair(aid: int, snap: dict, target: dict, old: str, first_ok: bool) -> 
 
     try:
         kinds, _notes = knowledge.plan_for(target["id"], snap["foreign_id"], old, False, True)
+
+        if target.get("reverse_only"):          # (1.69.334: nothing that starts on this Iran server reaches the foreign server - a type the Iran server dials would only fail its test, a minute each)
+            kinds = [k for k in kinds if knowledge.dial_side(k) != "iran"]
+
         kinds = kinds if old in kinds else [old] + kinds
         return autopilot._recommend_now(aid, target["id"], snap["foreign_id"], kinds, first_ok=first_ok)
     except Exception as e:      # noqa: BLE001 - a test that cannot run (another test too long, an SSH error) must not stop the move: the old type is built as before
@@ -1828,6 +1832,11 @@ def _fast_kind(aid: int, snap: dict, target: dict) -> str:
     from . import knowledge
 
     old = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
+
+    if target.get("reverse_only") and knowledge.dial_side(old) == "foreign":          # (1.69.334)
+        autopilot._say(aid, f"{snap['name']}: {old} is built at once - nothing that starts on {target['name']} reaches {snap.get('foreign_name') or 'the foreign server'}, and {old} is a type the foreign server dials, as the tunnel "
+                            "runs now (the server is off: no test first).")
+        return old
 
     try:
         kinds, _notes = knowledge.plan_for(target["id"], snap["foreign_id"], old, False, True)

@@ -3,15 +3,15 @@
 that foreign server lost its own network; the Doctor found no other Iran server for the tunnel, because every one of them got no ping answer from the foreign server - and nobody had ever asked them anything else.)
 
   who is looked at      a foreign server that is on, that the daily filter check calls `filtered` or `blocked` in Iran, and that carries a live tunnel (`wanted`).
-  the look              once a day per foreign server: `detect.auto_iran` from every Iran server of the tunnel's folder - four pings and, where no ping comes back, ten TCP handshakes on the foreign server's SSH port
-                        (read-only, a few seconds). The OTHER Iran servers that reach it (`reaching`, at most MAX_PAIRS) are told in one event - or that there is none, which means a new foreign server is the only
+  the look              once a day per foreign server: `detect.auto_iran` from every Iran server of the tunnel's folder - four pings and, where no ping comes back, ten TCP handshakes on the foreign server's SSH port;
+                        (1.69.334) the Iran servers that get neither are pinged by the foreign server itself - where it reaches one, a type the foreign server dials still works (read-only, a few seconds). The OTHER Iran servers that reach it (`reaching`, at most MAX_PAIRS) are told in one event - or that there is none, which means a new foreign server is the only
                         way out. The event comes again only when the answer changes.
   the survey            every pair (one of those Iran servers, the foreign server) the scout did not survey in the last week is surveyed by the night survey's own engine (`knowledge.survey_start`: a temporary tunnel of
                         every type the repair reaches for, a few pings through each, no speed test; nothing stays): one pair a turn, only when no survey, repair or failover runs, only on quiet servers (the night
                         survey's own bar: `knowledge.not_now`), by night as a night survey and by day as a first survey. What it finds is kept in the Doctor's memory of the pair, where a move reads it
                         (`failover._fast_kind` / `_best_kind`), and its end is told by the survey's own event.
 
-Nothing here moves or changes a tunnel. `wanted`, `reaching`, `next_step` and `queue_of` are pure and tested. Settings key `reachscout`: on, seen (foreign server id -> at, reach, queue, done)."""
+Nothing here moves or changes a tunnel. `wanted`, `reaching`, `next_step` and `queue_of` are pure and tested. Settings key `reachscout`: on, seen (foreign server id -> at, reach, queue, done, v, rev: the Iran servers only the foreign server reaches)."""
 from __future__ import annotations
 
 import time
@@ -33,6 +33,7 @@ LOOK_RETRY = 3600           # a look that could not be made is tried again after
 PAIR_FRESH = 7 * 86400      # a pair the scout surveyed less than this ago is not queued again
 MAX_PAIRS = 3               # the other Iran servers surveyed for one foreign server, at most
 LEVELS = ("filtered", "blocked")
+STATE_V = 2                 # (1.69.334) a look kept by an older version asked one direction only: it is made again at once
 
 
 # ------------------------------------------------------------------ pure helpers (tested)
@@ -63,7 +64,7 @@ def reaching(rows: list[dict], carrying: set[int], limit: int = MAX_PAIRS) -> li
 def next_step(want: dict, seen: dict, now: int) -> tuple[str, int]:
     """Pure: what this turn does - ("look", foreign id): the foreign server whose last look is the oldest, when it is LOOK_EVERY old (never looked at = first); ("survey", foreign id): a foreign server with a pair
     still waiting for its survey; ("", 0): nothing."""
-    looks = sorted((int((seen.get(str(f)) or {}).get("at") or 0), f) for f in want)
+    looks = sorted((int(e.get("at") or 0) if e.get("v") == STATE_V else 0, f) for f in want for e in [seen.get(str(f)) or {}])
     due = [f for at, f in looks if now - at >= LOOK_EVERY]
 
     if due:
@@ -92,12 +93,12 @@ def _look(fid: int, w: dict, seen: dict, now: int) -> None:
         rows = folders.in_pool(detect.auto_iran(fid, ""), min(w["iran"]))          # (the Iran servers of the tunnel's own Servers folder, as every move)
     except (ValueError, RuntimeError) as e:
         log.info("reach scout: %s could not be looked at: %s", w["name"], str(e)[:120])
-        seen[str(fid)] = {**old, "at": now - LOOK_EVERY + LOOK_RETRY}
+        seen[str(fid)] = {**old, "at": now - LOOK_EVERY + LOOK_RETRY, "v": STATE_V}
         return
 
     reach = reaching(rows, w["iran"])
     names = [r["name"] for r in reach]
-    seen[str(fid)] = {"at": now, "reach": names, "queue": queue_of(reach, done, now), "done": done}
+    seen[str(fid)] = {"at": now, "reach": names, "queue": queue_of(reach, done, now), "done": done, "v": STATE_V, "rev": [r["id"] for r in reach if r.get("reverse_only")]}
 
     if "reach" in old and old.get("reach") == names:
         return                                         # (the same answer as at the last look: not told again)
@@ -107,8 +108,8 @@ def _look(fid: int, w: dict, seen: dict, now: int) -> None:
             emit(db, "info", "tunnels", f"Reach scout: {w['name']} is filtered in Iran, and besides the server that carries its tunnel these Iran servers reach it: "
                  + "; ".join(f"{r['name']} ({r.get('reason', '')})" for r in reach) + ". The tunnel types between them are tested on quiet servers, one pair at a time, so that a move knows what to build.", w["name"])
         else:
-            emit(db, "warn", "tunnels", f"Reach scout: {w['name']} is filtered in Iran and no other Iran server reaches it - no ping answer and no TCP handshake on its SSH port. Its tunnel(s) ({', '.join(w['tunnels'])}) "
-                 "have nowhere to move when their Iran server fails: a new foreign server is the way out.", w["name"])
+            emit(db, "warn", "tunnels", f"Reach scout: {w['name']} is filtered in Iran, no other Iran server reaches it (no ping answer, no TCP handshake on its SSH port) and it reaches none of them either. Its tunnel(s) "
+                 f"({', '.join(w['tunnels'])}) have nowhere to move when their Iran server fails: a new foreign server is the way out.", w["name"])
 
 
 def _survey(fid: int, w: dict, seen: dict, now: int) -> None:
@@ -126,6 +127,9 @@ def _survey(fid: int, w: dict, seen: dict, now: int) -> None:
     for iid in list(e.get("queue") or []):
         pair = doc["pairs"].get(knowledge.pair_key(iid, fid)) or {}
         kinds = knowledge.plan_kinds(pair, allowed, now, frozenset(), knowledge.no_tools_on(doc, iid, fid, now))[0]
+
+        if iid in (e.get("rev") or []):          # (1.69.334: only the foreign server reaches this Iran server - a type the Iran server dials would only fail, a minute each)
+            kinds = [k for k in kinds if knowledge.dial_side(k) != "iran"]
 
         if not kinds or iid in w["iran"]:              # (nothing is due for this pair any more, or it carries a tunnel now: the night survey has it)
             e["queue"] = [x for x in e["queue"] if x != iid]

@@ -55,12 +55,31 @@ def parse_tcp_reach(out: str) -> tuple[float, int] | None:
     return float(avg), round((sent - got) * 100.0 / sent)
 
 
+REVERSE_HOW = " as the foreign server sees this Iran server (nothing that starts here is answered: only a tunnel type the foreign server dials)"
+
+
+def parse_seen_from(out: str) -> dict[str, tuple[float, int]]:
+    """Pure (1.69.334): {host: (average ms, loss %)} from the answer of the `loss_many` script ("LOSS host <sent> <received> <average ms, or - when nothing came back>") - only the hosts that answered."""
+    res: dict[str, tuple[float, int]] = {}
+
+    for m in re.finditer(r"^LOSS (\S+) (\d+) (\d+) ([\d.]+)\s*$", str(out), flags=re.MULTILINE):
+        sent, got = int(m.group(2)), int(m.group(3))
+
+        if sent > 0 and got > 0:
+            res[m.group(1)] = (round(float(m.group(4)), 1), round((sent - got) * 100.0 / sent))
+
+    return res
+
+
 def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
     """Rank the Iran servers for a new tunnel to this foreign server: ping quality from each one (loss,
     rtt), free resources, how many tunnels it already carries, and whether the wanted ports are free.
     (1.69.331, the owner, 2026-12-05: a foreign server whose ping is filtered inside Iran carried a working tunnel, and every Iran server - the one that carried it too - was "cannot reach the foreign server", so its tunnel
     had nowhere to move) An Iran server that gets NO ping answer asks ten TCP handshakes of the foreign server's SSH port (the `tcp_ping` script: it only connects): when they answer, the server is ranked by their delay
-    and loss and the row says `ping_filtered`; only a server that gets neither is "cannot reach"."""
+    and loss and the row says `ping_filtered`.
+    (1.69.334, found on the live panel the same evening: that foreign server answers NOTHING an Iran server starts - no handshake either - and its tunnel works because the FOREIGN server dials in) The Iran servers that got
+    neither are then looked at from the other side: the foreign server pings them (the `loss_many` script, 20 pings each, read-only). One that answers is ranked by that delay and loss and its row says `reverse_only`:
+    a tunnel type the foreign server dials can be built there. Only a server that is reached from neither side is "cannot reach"."""
     from .builder import parse_ports
 
     wanted = {p.listen for p in parse_ports(ports_text)} if ports_text.strip() else set()
@@ -76,6 +95,8 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
         fhost = f.host
         fname = f.name
         fport = int(f.ssh_port or 22)
+        fnode = Node(f.host, f.ssh_user, f.ssh_port)
+        f_on = bool(f.enabled) and f.online is not False          # (a foreign server that is off is not asked anything)
         iran = [(s.id, s.name, Node(s.host, s.ssh_user, s.ssh_port), dict(s.facts or {}), dict((s.extra or {}).get("gre") or {})) for s in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True), Server.online.is_(True))) if walls.compatible(s.id, foreign_id)]
         load = {}
         prev = {}              # iran server id -> the worst state of ITS tunnel to this foreign server ("down" beats "degraded")
@@ -90,6 +111,23 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
 
             if t.enabled and t.foreign_server_id == foreign_id and t.state in ("down", "degraded") and prev.get(t.iran_server_id) != "down":
                 prev[t.iran_server_id] = t.state
+
+    def rate(row: dict, sid: int, facts: dict, busy: set, avg, loss: int, how: str = "") -> dict:
+        """The scores of an Iran server that reaches the foreign server (or is reached by it) with this delay and loss."""
+        q = max(0.0, 100 - loss * 10) * 0.6 + max(0.0, 100 - max(0.0, (avg or 0) - 40) / 2) * 0.4
+        r = max(0.0, 100 - (facts.get("cpu") or 0)) * 0.5 + max(0.0, 100 - (facts.get("ram") or 0)) * 0.3 + max(0.0, 100 - min(100, (facts.get("load1") or 0) / (facts.get("cores") or 1) * 50)) * 0.2
+        u = max(0.0, 100 - load.get(sid, 0) * 12.5)
+        score = round(q * 0.4 + r * 0.3 + u * 0.3)
+        note = ""
+
+        if busy:          # (tolerant: the ports are told, the score pays 3 points each)
+            score = max(1, score - 3 * len(busy))
+            note = " · port " + ", ".join(map(str, sorted(busy))) + " is used here already"
+            row["clash"] = sorted(busy)
+
+        row.update(rtt_ms=avg, loss_pct=loss, quality=round(q), resources=round(r), unused=round(u), score=score,
+                   reason=f"{avg} ms, {loss}% loss" + how + f", {load.get(sid, 0)} tunnels, cpu {facts.get('cpu')}%" + (" · GRE not OK: last choice" if row.get("gre_bad") else "") + (f" · its tunnel to {fname} is {prev[sid]}" if sid in prev else "") + note)
+        return row
 
     def one(item):
         sid, name, node, facts, gre = item
@@ -116,6 +154,7 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
 
             if tcp is None:
                 row.update(score=0, reason="cannot reach the foreign server", rtt_ms=None, loss_pct=100)
+                row["_ask_foreign"] = f_on          # (1.69.334: nothing that starts here is answered - the foreign server is asked whether IT reaches this server)
                 return row
 
             avg, loss = tcp
@@ -123,22 +162,27 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
         else:
             loss = round((tx - rx) * 100.0 / max(tx, 1))
 
-        q = max(0.0, 100 - loss * 10) * 0.6 + max(0.0, 100 - max(0.0, (avg or 0) - 40) / 2) * 0.4
-        r = max(0.0, 100 - (facts.get("cpu") or 0)) * 0.5 + max(0.0, 100 - (facts.get("ram") or 0)) * 0.3 + max(0.0, 100 - min(100, (facts.get("load1") or 0) / (facts.get("cores") or 1) * 50)) * 0.2
-        u = max(0.0, 100 - load.get(sid, 0) * 12.5)
-        score = round(q * 0.4 + r * 0.3 + u * 0.3)
-        note = ""
-
-        if busy:          # (tolerant: the ports are told, the score pays 3 points each)
-            score = max(1, score - 3 * len(busy))
-            note = " · port " + ", ".join(map(str, sorted(busy))) + " is used here already"
-            row["clash"] = sorted(busy)
-
-        row.update(rtt_ms=avg, loss_pct=loss, quality=round(q), resources=round(r), unused=round(u), score=score,
-                   reason=f"{avg} ms, {loss}% loss" + (f" over TCP port {fport} (ping gets no answer on this path)" if row.get("ping_filtered") else "") + f", {load.get(sid, 0)} tunnels, cpu {facts.get('cpu')}%" + (" · GRE not OK: last choice" if gre_bad else "") + (f" · its tunnel to {fname} is {prev[sid]}" if sid in prev else "") + note)
-        return row
+        return rate(row, sid, facts, busy, avg, loss, f" over TCP port {fport} (ping gets no answer on this path)" if row.get("ping_filtered") else "")
 
     with ThreadPoolExecutor(8) as ex:
         rows = list(ex.map(one, iran))
+
+    ask = [(row, item) for row, item in zip(rows, iran) if row.pop("_ask_foreign", False)]
+
+    for i in range(0, len(ask), 12):          # (1.69.334; the `loss_many` script takes twelve hosts at a time)
+        part = ask[i:i + 12]
+
+        try:
+            back = parse_seen_from(run_script(fnode, "loss_many", {"HOSTS": " ".join(item[2].host for _, item in part)}, timeout=60))
+        except Exception:
+            log.info("auto_iran: %s could not be asked which Iran servers it reaches", fname, exc_info=True)
+            break
+
+        for row, item in part:
+            got = back.get(item[2].host)
+
+            if got is not None:
+                row["reverse_only"] = True
+                rate(row, item[0], item[3], wanted & load.get(("ports", item[0]), set()), got[0], got[1], REVERSE_HOW)
 
     return sorted(rows, key=rank_key)
