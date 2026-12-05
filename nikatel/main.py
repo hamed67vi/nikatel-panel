@@ -62,6 +62,7 @@ from .services import (
     probe,
     pulse,
     purpose,
+    reachscout,
     report,
     reserveports,
     retypewatch,
@@ -254,6 +255,7 @@ def _register_jobs() -> None:
     jobs.register("userq", 300, userq.run)                      # what the USERS get through every tunnel: the probe's tests of the configs that ride it, each against its own week; the grade of the tunnel, a look by the Doctor when it falls (services/userq.py)
     jobs.register("pathprobe", pathprobe.EVERY, pathprobe.run)   # the LAYERED look (1.69.290): the node from abroad, the tunnel on its Iran server itself, the Iran network to it - light, in parallel, a verdict per tunnel, a restart of a tunnel that resets new connections, a small tag on a foreign server whose node does not answer (services/pathprobe.py)
     jobs.register("comeback", 60, comeback.run)                 # a cut tunnel that was swapped to an emergency type: its old type is tested again with growing waits (5, 10, 20 ... min) and the tunnel goes back when it is clearly better (services/comeback.py)
+    jobs.register("reachscout", reachscout.EVERY, reachscout.run)          # (1.69.331) a foreign server that is filtered in Iran: which OTHER Iran servers reach it (ping, then TCP handshakes), and the tunnel types surveyed between them on quiet servers - before its Iran server fails (services/reachscout.py)
     jobs.register("knowledge", 600, knowledge.run)            # what the Doctor KNOWS about every pair of servers: the night survey of the tunnel types, one pair at a time, when nothing else needs the servers (services/knowledge.py)
     jobs.register("wiremeter", wiremeter.EVERY, wiremeter.run)    # what every tunnel costs on the wire against what its users move: three light reads of an Iran server every 10 minutes, nothing is changed (1.69.266)
     jobs.register("duel", duel.EVERY, duel.run)                    # the duel (1.69.268): a tunnel and its warm standby tested one after the other, round after round; a standby that is clearly faster in every round becomes the tunnel's type, by the Doctor's own no-cut change and its rails

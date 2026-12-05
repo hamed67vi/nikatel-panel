@@ -346,6 +346,39 @@ def closure(move: set[int], recs: list[dict]) -> set[int]:
     return move
 
 
+def move_groups(ids, recs: list[dict]) -> list[set[int]]:
+    """Pure (1.69.331): the tunnels `ids` in the groups that must move TOGETHER - two tunnels that a DNS record ties (a record that serves both would be torn in two) are one group, a tunnel no record ties to another
+    is a group of its own. In the order of `ids`."""
+    left = list(dict.fromkeys(ids))
+    mine = set(left)
+    out: list[set[int]] = []
+
+    while left:
+        g = (closure({left[0]}, recs) & mine) | {left[0]}
+        out.append(g)
+        left = [x for x in left if x not in g]
+
+    return out
+
+
+def split_groups(groups: list[set[int]], rankings: dict[int, list[dict]]) -> tuple[list[set[int]], list[int]]:
+    """Pure (1.69.331, the owner, 2026-12-05: an Iran server lost its own network; one of its two tunnels had three Iran servers to go to, the other had none - a foreign server that is filtered in Iran - and so NOTHING moved:
+    "fix the Doctor so that it moves it by itself"): what can still move when no Iran server can carry EVERY tunnel of a dead server. A group (`move_groups`) can move when one server is in the ranking of every tunnel of
+    it; the groups that can are taken together when one server carries them all, else each group goes its own way. Returns (the sets of tunnels to plan - each gets a target of its own -, the tunnels that stay)."""
+    can = [g for g in groups if rank_targets({t: rankings.get(t) or [] for t in g})]
+    stay = sorted(t for g in groups if g not in can for t in g)
+
+    if not can:
+        return [], stay
+
+    union = set().union(*can)
+
+    if len(can) > 1 and rank_targets({t: rankings.get(t) or [] for t in union}):
+        return [union], stay
+
+    return can, stay
+
+
 def _tunnels_of(server_id: int) -> list[dict]:
     with session() as db:
         return [{"id": t.id, "name": t.name, "state": t.state, "ports": {int(x) for x in (t.forwarded_ports or []) if str(x).isdigit()}, "protected": is_protected(t)}
@@ -557,13 +590,15 @@ def plan_ports_problem(p: dict, target_id: int) -> str:
     return _ports_problem(target_id, _plan_ports(p) - left)
 
 
-def _make_plan(server_id: int, move: set[int] | None, reason: str, target_id: int | None = None, strict: bool = False, defer: bool = False, exclude: frozenset = frozenset(), dns: bool = True) -> dict:
+def _make_plan(server_id: int, move: set[int] | None, reason: str, target_id: int | None = None, strict: bool = False, defer: bool = False, exclude: frozenset = frozenset(), dns: bool = True,
+               ranked: dict | None = None, known: tuple | None = None) -> dict:
     """move=None: every tunnel of the server (it is dead). Otherwise the given tunnels, widened so that the DNS stays consistent.
     `target_id`: the Iran server the operator (or the return) chose; else the one that ranks best for every moved tunnel - with the tunnels that are already on their way to a server counted against it (`with_reserved`).
     `defer` (the plans of one outage): the tunnels are ranked but the target is NOT picked - `assign_target` does it, one plan at a time, so that plans made at the same moment do not all choose the same server.
     `exclude`: Iran servers that are not candidates (a simulation of servers that are off); `dns=False`: the DNS accounts are not asked (a simulation).
     `strict` (the "Move the tunnels" button): only a server with room is a target - `room_for` (line quality, resources, tunnels on it after the move) - and every port of the moved tunnels is proved free on it
-    (the panel's own tunnels there AND what listens on the server); the plan also lists the best three targets (`candidates`) and the servers left out with the reason (`skipped`)."""
+    (the panel's own tunnels there AND what listens on the server); the plan also lists the best three targets (`candidates`) and the servers left out with the reason (`skipped`).
+    `ranked` / `known` (1.69.331, a part of a dead server's plan - `part_plans`): the rankings of the tunnels and the DNS records (with the tunnels each serves) as they were read a moment ago - nothing is pinged or fetched again."""
     with session() as db:
         s = db.get(Server, server_id)
 
@@ -573,7 +608,7 @@ def _make_plan(server_id: int, move: set[int] | None, reason: str, target_id: in
         info = {"server_id": s.id, "server": s.name, "ip": s.host}
 
     tunnels = _tunnels_of(server_id)
-    recs, dns_error = _records(info["ip"], tunnels, hosts=move is not None) if dns else ([], "")       # (a whole-server move takes every record: the panels are not asked)
+    recs, dns_error = known if known is not None else _records(info["ip"], tunnels, hosts=move is not None) if dns else ([], "")       # (a whole-server move takes every record: the panels are not asked)
     all_ids = {t["id"] for t in tunnels}
     fixed = {t["id"] for t in tunnels if t.get("protected")}          # (1.69.221: a protected tunnel stays where it is, whatever the plan - and a DNS record it shares with a moved tunnel is left alone, as one that serves a tunnel that stays)
     asked = (all_ids if move is None else set(move) & all_ids) - fixed
@@ -604,7 +639,9 @@ def _make_plan(server_id: int, move: set[int] | None, reason: str, target_id: in
         if not strict and not folders.same_pool(server_id, target["id"]):          # (1.69.286: a plan the panel makes by itself stays in the folder; the strict plan of the Move button judges it by the ranking, which is the folder's)
             raise ValueError(f"{target['name']} is in another Servers folder than {info['server']}: the tunnels are moved only inside their folder")
 
-    if strict or not target_id:
+    if ranked is not None:          # (1.69.331: a part of a dead server's plan - its tunnels were ranked a moment ago for the whole plan)
+        rankings = {t["id"]: [r for r in ranked.get(t["id"]) or [] if r["id"] not in exclude] for t in moving}
+    elif strict or not target_id:
         def rank_one(t: dict) -> tuple[list[dict] | None, str]:
             from . import detect
 
@@ -720,7 +757,8 @@ def plan_dead(server_id: int) -> dict:
 
 def simulate(off_ids: list[int]) -> dict:
     """What the Doctor would do if these Iran servers were all off at the same moment (1.69.230; read-only: nothing is built, no DNS account is asked, nothing is saved). The servers are taken busiest first, as in a real outage, and each plan sees the
-    tunnels the plans before it sent to a server (`assign_target`): the answer shows how the load would be spread, which dead server finds no room, and how many tunnels each server that is left would carry at the end."""
+    tunnels the plans before it sent to a server (`assign_target`): the answer shows how the load would be spread, which dead server finds no room, and how many tunnels each server that is left would carry at the end.
+    (1.69.331) A server whose tunnels cannot all go to one server shows what would still move (`parts`: tunnels -> target) and what would stay (`stay`); it is `stuck` only when nothing of it can move."""
     off = {int(x) for x in off_ids}
 
     with session() as db:
@@ -739,19 +777,36 @@ def simulate(off_ids: list[int]) -> dict:
             continue
 
         try:
-            p = assign_target(_make_plan(sid, None, "down", defer=True, exclude=frozenset(off), dns=False), book)
+            p = _make_plan(sid, None, "down", defer=True, exclude=frozenset(off), dns=False)
+            rk = dict(p.get("_rankings") or {})
+            p = assign_target(p, book)
         except (ValueError, RuntimeError) as e:
             rows.append({"server": iran[sid][0], "tunnels": [f"{load[sid]} tunnel(s)"], "target": None, "problems": [str(e)[:160]]})
             continue
 
         tid = (p.get("target") or {}).get("id")
+        row = {"server": iran[sid][0], "tunnels": [t["name"] for t in p["tunnels"]], "target": (p.get("target") or {}).get("name"), "problems": p["problems"]}
 
         if tid:
             after[tid] = after.get(tid, 0) + len(p["tunnels"])
+        elif len(p["tunnels"]) > 1 and any(rk.values()):          # (1.69.331: what `part_plans` would do - without the DNS, so every tunnel is a group of its own)
+            names = {t["id"]: t["name"] for t in p["tunnels"]}
+            sets, stay = split_groups([{t["id"]} for t in p["tunnels"]], rk)
+            row["parts"], row["stay"] = [], [names[x] for x in stay]
 
-        rows.append({"server": iran[sid][0], "tunnels": [t["name"] for t in p["tunnels"]], "target": (p.get("target") or {}).get("name"), "problems": p["problems"]})
+            for ids in sets:
+                q = assign_target({"server_id": sid, "tunnels": [t for t in p["tunnels"] if t["id"] in ids], "problems": [], "_rankings": {x: rk[x] for x in ids}}, book)
 
-    return {"off": sorted(iran[x][0] for x in off & set(iran)), "moves": rows, "load_after": {iran[sid][0]: n for sid, n in sorted(after.items())}, "stuck": [r["server"] for r in rows if r["tunnels"] and not r["target"]]}
+                if q.get("target"):
+                    after[q["target"]["id"]] = after.get(q["target"]["id"], 0) + len(ids)
+                    row["parts"].append({"tunnels": [names[x] for x in sorted(ids)], "target": q["target"]["name"]})
+                else:
+                    row["stay"] += [names[x] for x in sorted(ids)]
+
+        rows.append(row)
+
+    return {"off": sorted(iran[x][0] for x in off & set(iran)), "moves": rows, "load_after": {iran[sid][0]: n for sid, n in sorted(after.items())},
+            "stuck": [r["server"] for r in rows if r["tunnels"] and not r["target"] and not r.get("parts")]}
 
 
 def route_plan(tunnel_id: int, cause: str = "route_cut") -> dict:
@@ -904,7 +959,7 @@ def _busy(s: dict, sid: int, now: int) -> bool:
     if any(p["server_id"] == sid and p.get("reason") != "replace" for p in s["pending"]):
         return True
 
-    mine = [h for h in s["history"] if h["server_id"] == sid and h.get("reason") == "down" and now - h["at"] < 6 * 3600]
+    mine = [h for h in s["history"] if h["server_id"] == sid and h.get("reason") == "down" and now - h["at"] < 6 * 3600 and not h.get("part")]          # (1.69.331: a PART that moved leaves tunnels behind: they are looked at again every RETRY_NO_TARGET)
     last = max((h["at"] for h in mine if _did_something(h)), default=0)
     back = max((h["at"] for h in s["history"] if h.get("reason") == "return" and (h.get("target") or {}).get("id") == sid), default=0)
     fails = [h["at"] for h in mine if not _did_something(h)]
@@ -991,6 +1046,97 @@ def _vet_target(p: dict, sid: int) -> dict:
         p["problems"] = [*p.get("problems", []), f"{t.get('name')}: {why}"]
 
     return p
+
+
+def part_plans(p: dict, rankings: dict[int, list[dict]], sid: int) -> tuple[list[dict], list[dict]]:
+    """(1.69.331) No Iran server can carry ALL the tunnels of this dead server (`p`: its whole plan, without a target; `rankings` as `plan_dead` made them): the plans of the parts that CAN move - each one a plan like a route
+    plan (its tunnels, the DNS records that serve only them, a target `assign_target` picked and reserved and that takes a file) - and the tunnels that stay, each with the reason: ([plans], [{"id", "name", "why"}]).
+    Nothing is pinged again (the rankings of the whole plan are used); the DNS accounts and the hosts of the panels are read once, because here the records must know which tunnel they serve.
+    ([], []) when nothing can move or the server has one tunnel only."""
+    names = {t["id"]: t["name"] for t in p.get("tunnels") or []}
+    bad = bad_targets()
+    live = {tid: [c for c in rankings.get(tid) or [] if c["id"] not in bad] for tid in names}
+
+    if len(names) < 2 or not any(live.values()):
+        return [], []
+
+    known = _records(p["ip"], _tunnels_of(sid))
+    sets, stay_ids = split_groups(move_groups(list(names), known[0]), live)
+    why = {tid: "no other Iran server reaches its foreign server" if not live[tid] else "no Iran server can take it together with the tunnels that share its DNS record" for tid in stay_ids}
+    parts: list[dict] = []
+
+    try:
+        for ids in sets:
+            q: dict = {}
+
+            for _ in range(3):
+                q = assign_target(_make_plan(sid, set(ids), "down", defer=True, exclude=bad_targets(), ranked=live, known=known))
+                t = q.get("target")
+
+                if not t or not PUSH_CHECK:
+                    break
+
+                ok, said = target_pushable(t["id"])
+
+                if ok:
+                    break
+
+                mark_bad_target(t["id"], said)          # (as `_vet_target`: a server that cannot be pushed a file only ever fails the build)
+                release(q)
+                q["target"] = None
+
+            if q.get("target") and q.get("tunnels"):
+                parts.append(q)
+            else:
+                release(q)
+                why.update({tid: "the Iran server that could take it cannot be used right now" for tid in ids})
+    except BaseException:
+        for q in parts:
+            release(q)
+
+        raise
+
+    return parts, [{"id": tid, "name": names[tid], "why": w} for tid, w in why.items()]
+
+
+def run_parts(parts: list[dict]) -> int:
+    """(1.69.331) Start the parts of a dead server's plan (`part_plans`) as ONE story, one part after the other: one story per server, as for a whole plan, so that the next round cannot plan the same tunnels again while it runs.
+    Returns the repair story id."""
+    if not parts or any(not q.get("target") for q in parts):
+        raise ValueError("there is no replacement server for this plan")
+
+    if len(parts) == 1:
+        return run_plan(parts[0])
+
+    autopilot.mass_begin()
+
+    try:
+        return autopilot._start(f"failover {parts[0]['server']}", _run_parts, parts, action="move")
+    except BaseException:
+        autopilot.mass_end()
+        raise
+
+
+def _run_parts(aid: int, parts: list[dict]) -> bool:
+    oks: list[bool] = []
+
+    try:
+        for q in parts:
+            try:
+                oks.append(bool(_work(aid, q, finish=False)))
+            except (ValueError, RuntimeError) as e:
+                autopilot._say(aid, f"This part stopped: {str(e)[:200]}")
+                oks.append(False)
+            finally:
+                release(q)
+
+        autopilot._say(aid, "Done." if all(oks) else "Done with problems: look at the lines above.", done=True, ok=all(oks))
+        return all(oks)
+    finally:
+        for q in parts:
+            release(q)                                 # (whatever happened, the tunnels on their way are not counted any more)
+
+        autopilot.mass_end()
 
 
 RETRY_NO_TARGET = 120     # a dead server whose tunnels found no target is looked at again after this long (it was ten minutes: with half the servers off, the first plans leave a server with room later)
@@ -1222,6 +1368,7 @@ def _check() -> None:
         if p is None:
             continue
 
+        rk = dict(p.get("_rankings") or {})    # (1.69.331: kept for the parts, when no server can carry everything)
         p = assign_target(p)                   # (instant: one plan after the other, so that the second one sees what the first one took)
         p = _vet_target(p, sid)                # (1.69.260: the server that cannot be pushed a file is left out, another one is picked)
         p["id"] = f"{sid}-{now}"
@@ -1240,6 +1387,38 @@ def _check() -> None:
             _save(s)
 
         if not p["target"]:
+            if f"failover {name}" in autopilot._BUSY:          # (1.69.331: a story of this server still runs - a part of it is being moved: its end is waited for, and nothing is told twice)
+                continue
+
+            parts, stay = [], []
+
+            try:
+                parts, stay = part_plans(p, rk, sid)          # (1.69.331: the tunnels that CAN move do not wait for the one that cannot)
+            except Exception:
+                log.exception("failover: the parts of %s could not be planned", name)
+
+            if parts:
+                for n, q in enumerate(parts, 1):
+                    q.update(id=f"{sid}-{now}-{n}", down_since=since, why=p.get("why") or q.get("why"), part=True)
+
+                said = "; ".join(f"{x['name']} ({x['why']})" for x in stay)
+                _notice(f"🔶 Iran server {name} {lead}. No Iran server can carry all of its {len(p['tunnels'])} tunnels, so the Doctor moves the ones that can move: " + " ".join(_describe(q) + "." for q in parts)
+                        + (f" Staying for now: {said}." if said else ""))
+
+                with session() as db:
+                    emit(db, "warn", "actions", f"Doctor: {name}: no Iran server can take all of its tunnels; {sum(len(q['tunnels']) for q in parts)} of {len(p['tunnels'])} move now"
+                         + (f", staying: {said}" if said else "") + f". What stays is looked at again in {RETRY_NO_TARGET // 60} minutes.", name)
+
+                try:
+                    run_parts(parts)                   # (one story for this server, its parts one after the other)
+                except Exception:
+                    for q in parts:
+                        release(q)
+
+                    log.exception("failover of a part of %s could not start", name)
+
+                continue
+
             _notice(f"⚠ Iran server {name} {lead}, but no healthy Iran server can carry its {len(p['tunnels'])} tunnel(s) right now" + (f" ({'; '.join(p['problems'])})" if p["problems"] else "")
                     + f". The Doctor tries again in {RETRY_NO_TARGET // 60} minutes.")
 
@@ -1981,7 +2160,7 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
         s["dns_log"].extend(logged)
         s["pending"] = [x for x in s["pending"] if x["id"] != p["id"]]
         s["history"].append({"id": p["id"], "at": int(time.time()), "server_id": p["server_id"], "server": p["server"], "ip": p["ip"], "reason": p.get("reason", "down"), "target": p["target"],
-                             "moved": moved, "gone": len(gone), "tunnels": total, "dns": done_dns, "errors": errors, "ok": ok, "undone": False})
+                             "moved": moved, "gone": len(gone), "tunnels": total, "dns": done_dns, "errors": errors, "ok": ok, "undone": False, **({"part": True} if p.get("part") else {})})
         _save(s)
 
     if p["tunnels"]:

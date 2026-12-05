@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import re
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import select
@@ -43,9 +44,23 @@ def tolerant(on: bool = True):
         _TOLERANT.reset(token)
 
 
+def parse_tcp_reach(out: str) -> tuple[float, int] | None:
+    """Pure (1.69.331): (average ms, loss %) from the answer of the `tcp_ping` script ("TPING host:port <sent> <answered> <average ms>"); None when no handshake was answered, or the answer is not one."""
+    m = re.search(r"TPING \S+ (\d+) (\d+) (\d+)", str(out))
+
+    if not m or int(m.group(1)) <= 0 or int(m.group(2)) <= 0:
+        return None
+
+    sent, got, avg = (int(x) for x in m.groups())
+    return float(avg), round((sent - got) * 100.0 / sent)
+
+
 def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
     """Rank the Iran servers for a new tunnel to this foreign server: ping quality from each one (loss,
-    rtt), free resources, how many tunnels it already carries, and whether the wanted ports are free."""
+    rtt), free resources, how many tunnels it already carries, and whether the wanted ports are free.
+    (1.69.331, the owner, 2026-12-05: a foreign server whose ping is filtered inside Iran carried a working tunnel, and every Iran server - the one that carried it too - was "cannot reach the foreign server", so its tunnel
+    had nowhere to move) An Iran server that gets NO ping answer asks ten TCP handshakes of the foreign server's SSH port (the `tcp_ping` script: it only connects): when they answer, the server is ranked by their delay
+    and loss and the row says `ping_filtered`; only a server that gets neither is "cannot reach"."""
     from .builder import parse_ports
 
     wanted = {p.listen for p in parse_ports(ports_text)} if ports_text.strip() else set()
@@ -60,6 +75,7 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
 
         fhost = f.host
         fname = f.name
+        fport = int(f.ssh_port or 22)
         iran = [(s.id, s.name, Node(s.host, s.ssh_user, s.ssh_port), dict(s.facts or {}), dict((s.extra or {}).get("gre") or {})) for s in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True), Server.online.is_(True))) if walls.compatible(s.id, foreign_id)]
         load = {}
         prev = {}              # iran server id -> the worst state of ITS tunnel to this foreign server ("down" beats "degraded")
@@ -93,10 +109,20 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
             return row
 
         if rx == 0:
-            row.update(score=0, reason="cannot reach the foreign server", rtt_ms=None, loss_pct=100)
-            return row
+            try:
+                tcp = parse_tcp_reach(run_script(node, "tcp_ping", {"HOST": fhost, "PORT": str(fport)}, timeout=20))          # (1.69.331: ping is dropped on this path - or the server is really out of reach)
+            except (SSHError, ValueError):
+                tcp = None
 
-        loss = round((tx - rx) * 100.0 / max(tx, 1))
+            if tcp is None:
+                row.update(score=0, reason="cannot reach the foreign server", rtt_ms=None, loss_pct=100)
+                return row
+
+            avg, loss = tcp
+            row["ping_filtered"] = True
+        else:
+            loss = round((tx - rx) * 100.0 / max(tx, 1))
+
         q = max(0.0, 100 - loss * 10) * 0.6 + max(0.0, 100 - max(0.0, (avg or 0) - 40) / 2) * 0.4
         r = max(0.0, 100 - (facts.get("cpu") or 0)) * 0.5 + max(0.0, 100 - (facts.get("ram") or 0)) * 0.3 + max(0.0, 100 - min(100, (facts.get("load1") or 0) / (facts.get("cores") or 1) * 50)) * 0.2
         u = max(0.0, 100 - load.get(sid, 0) * 12.5)
@@ -109,7 +135,7 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
             row["clash"] = sorted(busy)
 
         row.update(rtt_ms=avg, loss_pct=loss, quality=round(q), resources=round(r), unused=round(u), score=score,
-                   reason=f"{avg} ms, {loss}% loss, {load.get(sid, 0)} tunnels, cpu {facts.get('cpu')}%" + (" · GRE not OK: last choice" if gre_bad else "") + (f" · its tunnel to {fname} is {prev[sid]}" if sid in prev else "") + note)
+                   reason=f"{avg} ms, {loss}% loss" + (f" over TCP port {fport} (ping gets no answer on this path)" if row.get("ping_filtered") else "") + f", {load.get(sid, 0)} tunnels, cpu {facts.get('cpu')}%" + (" · GRE not OK: last choice" if gre_bad else "") + (f" · its tunnel to {fname} is {prev[sid]}" if sid in prev else "") + note)
         return row
 
     with ThreadPoolExecutor(8) as ex:
