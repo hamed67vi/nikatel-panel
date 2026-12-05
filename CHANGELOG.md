@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.333 - The Tunnel cores card shows its last row again: the rows are 32 px, and a card with more rows than room scrolls
+
+> به زبان ساده: در Settings → About & update، کارت «Tunnel cores» ردیف آخرش، یعنی «WireGuard tools» و دکمهٔ «Put on 20 servers»، از پایین نصفه بریده می‌شد. دلیلش این بود که کارت یک ارتفاع ثابت (۳۱۶ پیکسل) دارد و بعد از اضافه شدن core مربوط به xhttps هفت ردیف ۳۸ پیکسلی دیگر در آن جا نمی‌شد. حالا هر ردیف ۳۲ پیکسل است و هر هفت ردیف کامل دیده می‌شود. اگر روزی ردیف بیشتری اضافه شود، کارت داخل خودش scroll می‌کند و ردیفی را نمی‌برد. فقط CSS عوض شده.
+> In short: the last row of the Tunnel cores card («WireGuard tools» with its «Put on N servers» button) was cut in half at the bottom of the card. The card has a fixed height (316 px) and since the xhttps core there are seven rows of 38 px, more than fits. The rows are 32 px now and all seven show; a card with more rows than room scrolls in its box instead of cutting a row. CSS only.
+
+The owner, 2026-12-05, with a picture of the card: «it is cut off here» (the row «WireGuard tools» and its button, half hidden at the card's edge, the strip «Works by / Mode / Tunnel checks» under it). The card sits in the second row of the About grid, which is 316 px high on a wide page; its box (`#eng-box`) keeps `overflow: hidden` so the glow of a switch has its room, and the list inside it is as tall as its rows. Six cores (Backhaul, BackPack, Paqet, Chisel, Xray, and the xhttps core since 1.69.316) and the WireGuard row are seven rows; at 38 px they are 268 px and the card leaves about 237 px, so the last row was cut after about 18 px.
+
+- `lab.css`: `.tcr-row` `min-height` 38 px -> 32 px (the button of the row is 24 px, the text 13.5 px); seven rows and the border are 226 px of the 237 px.
+- `lab.css`: `.tcr-list` is `flex: none` (it keeps the height of its rows), and `#eng-box` takes `overflow-y: auto` (thin scrollbar, `overscroll-behavior: contain`) after its `overflow: hidden`, so one more row one day scrolls in the box instead of being cut. The sides still clip and the switch glow room is untouched (`test_switch_glow_room`).
+- `tests/test_cores_card_fits.py` (new): the rows counted from the real `ENGINES` plus the WireGuard row fit the card (a core added later fails the test and says how many pixels are missing), and the scroll fallback is in the CSS.
+
+Not changed: the rows' texts, the order, the nightly update, the narrow layout (under 1000 px the card has no fixed height and never clipped), the PasarGuard card beside it.
+
+Not proved: in a real browser (the fit is counted from the CSS, 226 px of about 237 px, not measured on screen); after the Update the page needs a reload to take the new stylesheet.
+
+Tests: The whole suite: 4302 passed and 22 skipped in four chunks, all green; ruff and the secrets check clean. `tests/test_cores_card_fits.py` (new), `tests/test_web_menu.py`, `tests/test_engine_rollback.py` and `tests/test_switch_glow_room.py` pass.
+
 ## 1.69.332 - The Dashboard: ONE Log box for everything the panel does and everything that goes wrong (kept for ever), and a small card of the tunnels' connections beside it
 
 > به زبان ساده: سه باکس قدیمی داشبورد (Infrastructure health و Problems و Activity) حذف شد و به جایشان فقط یک باکس به اسم Log آمد: هر کاری که پنل می‌کند و هر چیزی که خراب می‌شود، با جستجو، دسته‌ها و تاریخچه، و هیچ ردیفی هرگز پاک نمی‌شود. عملیات ناموفق، خطاها و عملیات ناقص هم ردیف جدا می‌گیرند. کنار Log یک کارت کوچک فقط وضعیت اتصال tunnelها را نشان می‌دهد.

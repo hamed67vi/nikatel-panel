@@ -1390,8 +1390,8 @@ html body #page .abt-pg .pgu-i { display: inline-grid; place-items: center; box-
 html body #page .abt-pg .pgu-i:hover, html body #page .abt-pg .pgu-i:focus-visible { color: var(--uk-text); border-color: #4a5a8a; outline: none; }
 html[data-mode="light"] body #page .abt-pg .pgu-i { background: #f3f6fc; border-color: rgba(30, 50, 100, .2); color: #5b6888; }
 /* the cores card after the owner's words (2026-11-04): neat and MacBook-like - one grouped list, a line per core (name, newest release, one word of state), no buttons: the Doctor updates by itself at night */
-html body #page .tcr-list { display: flex; flex-direction: column; overflow: hidden; border-radius: 12px; border: 1px solid rgba(128, 140, 170, .2); background: rgba(128, 140, 170, .07); }
-html body #page .tcr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 132px; align-items: center; gap: 14px; min-height: 38px; padding: 0 14px; }
+html body #page .tcr-list { display: flex; flex: none; flex-direction: column; overflow: hidden; border-radius: 12px; border: 1px solid rgba(128, 140, 170, .2); background: rgba(128, 140, 170, .07); }
+html body #page .tcr-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 132px; align-items: center; gap: 14px; min-height: 32px; padding: 0 14px; }      /* (1.69.333: 32 px - seven rows, six cores and the WireGuard tools, fit the 316 px card; at 38 px the last row was cut in half, the owner, 2026-12-05) */
 html body #page .tcr-row + .cr-row { border-top: 1px solid rgba(128, 140, 170, .18); }
 html body #page .tcr-n { font-size: 13.5px; font-weight: 600; color: var(--text); }
 html body #page .tcr-v { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: var(--mut); }
@@ -1400,3 +1400,5 @@ html body #page .tcr-s.ok { color: #2fbf7a; } html body #page .tcr-s.warn { colo
 html body #page .tcr-s .spin { display: inline-block; width: 12px; height: 12px; }
 html body #page .tcr-s button.tcr-b { flex: none; box-sizing: border-box; height: 24px !important; min-height: 24px !important; padding: 0 12px !important; border: 0 !important; border-radius: 999px !important; background: #2f7bf5 !important; box-shadow: none !important; color: #fff !important; font-size: 12px !important; font-weight: 600; line-height: 1; cursor: pointer; }      /* (the Settings rule gives every button 32 px with !important: the small button of this row says !important too) */
 html body #page .tcr-empty { padding: 12px 14px; font-size: 12.5px; color: var(--mut); }
+/* 1.69.333 - a card that has more rows than room scrolls inside its box, it never cuts a row (the box keeps `overflow: hidden` on the sides: the glow of a switch has its room, see test_switch_glow_room) */
+html body #page #eng-box { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
