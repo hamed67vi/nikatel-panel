@@ -1,7 +1,11 @@
 """Housekeeping: the tables that grow for ever are trimmed, so the database stays small and the pages that read them stay fast.
 
 What is kept: server samples 7 days (facts.py), tunnel checks 14 days (tunnels.py), config samples 7 days (configs.py), repair cases the last
-2,000 (analyst.py) - and here: events 60 days, finished repair stories 90 days. Nothing a running action needs is ever removed."""
+2,000 (analyst.py), finished repair stories 90 days - and the LOG (the events table) FOR EVER: nothing in the panel deletes a log row.
+A finished repair story is copied into the log (its steps are the `detail` of the "Finished" / "Failed" row, see oplog.py) before it is trimmed here,
+so removing the story takes nothing away from the history. Nothing a running action needs is ever removed.
+
+Hung operations (running for hours with no end) are written to the log as "Not finished" here, once each."""
 from __future__ import annotations
 
 import time
@@ -11,12 +15,13 @@ from sqlalchemy import delete, func, select, text
 from ..db import engine, session
 from ..log import get_logger
 from ..models import ActionLog, Event
+from . import oplog
 
 log = get_logger("housekeeping")
 
-KEEP_EVENTS_SECONDS = 60 * 86400
 KEEP_ACTIONS_SECONDS = 90 * 86400
-ORPHAN_AFTER = 12 * 3600         # a story still open this long after it began belongs to a thread that is gone (the panel was restarted in the middle of it): the longest work of the panel (a smart repair that tries every type) takes about an hour
+STUCK_SECONDS = 3 * 3600          # a run with no end after this long is written to the log as "not finished" (the orphans below are closed later, after 12 hours)
+ORPHAN_AFTER = 12 * 3600        # a story still open this long after it began belongs to a thread that is gone (the panel was restarted in the middle of it): the longest work of the panel (a smart repair that tries every type) takes about an hour
 
 
 def close_orphans(now: int | None = None) -> int:
@@ -35,16 +40,16 @@ def close_orphans(now: int | None = None) -> int:
 
 
 def trim(now: int | None = None) -> dict:
-    """Remove what is older than the keep windows. Returns what was removed (so the log and the tests can say it)."""
+    """Remove the finished repair stories older than the keep window (they are in the log). Returns what was removed (so the log and the tests can say it).
+    The log itself is never trimmed."""
     now = int(now or time.time())
     orphans = close_orphans(now)
 
     with session() as db:
-        ev = db.execute(delete(Event).where(Event.ts < now - KEEP_EVENTS_SECONDS)).rowcount
         ac = db.execute(delete(ActionLog).where(ActionLog.ts < now - KEEP_ACTIONS_SECONDS, ActionLog.finished_at > 0)).rowcount
         left = {"events": db.scalar(select(func.count()).select_from(Event)) or 0, "actions": db.scalar(select(func.count()).select_from(ActionLog)) or 0}
 
-    return {"events_removed": int(ev or 0), "actions_removed": int(ac or 0), "orphans_closed": orphans, **left}
+    return {"events_removed": 0, "actions_removed": int(ac or 0), "orphans_closed": orphans, **left}
 
 
 def checkpoint() -> None:
@@ -62,5 +67,6 @@ def run() -> None:
 
     r = trim()
     commander.trim()          # the phone assistant's orders, 90 days
+    stuck = oplog.sweep_unfinished("It has been running for hours and never reported an end.", STUCK_SECONDS)
     checkpoint()
-    log.info("trimmed: %s events, %s repair stories removed, %s open stories of a stopped run closed; %s events, %s stories kept", r["events_removed"], r["actions_removed"], r["orphans_closed"], r["events"], r["actions"])
+    log.info("trimmed: %s repair stories removed, %s open stories of a stopped run closed, %s kept; the log keeps all %s rows; %s hung operations written to the log", r["actions_removed"], r["orphans_closed"], r["actions"], r["events"], stuck)

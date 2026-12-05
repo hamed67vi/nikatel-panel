@@ -792,8 +792,8 @@ window.dqPick = i => {
 /* the numbers at a glance, beside the search; and a row of free slots under the cards, kept empty for whatever is added to the dashboard later */
 const dashKpis = (o, cfg, cUp, su) => {
   const nProb = (o.tunnels.down || 0) + (o.tunnels.degraded || 0) + (o.servers.offline || 0) + (CONFIGS_UI ? cfg.configs.length - cUp : 0);
-  const k = (label, val, cls, to) => `<a class="kpi" ${to ? `onclick="go('${to}')"` : ""}><i class="dash-dot ${cls}"></i><span><b>${val}</b><small>${label}</small></span></a>`;
-  return `<div class="dash-kpis">${k("Tunnels up", `${o.tunnels.up}/${o.tunnels.total}`, o.tunnels.down ? "red" : o.tunnels.degraded ? "yellow" : "green", "tunnels")}${k("Servers online", `${o.servers.online}/${o.servers.total}`, o.servers.offline ? "red" : "green", "nodes")}${CONFIGS_UI ? k("Configs up", `${cUp}/${cfg.configs.length}`, cfg.configs.length && cUp === cfg.configs.length ? "green" : cUp ? "yellow" : "red", "configs") : ""}${k("Problems", nProb, nProb ? "red" : "green", "")}${su && su.dismissed && su.done < su.total ? `<a class="kpi" onclick="setupShow()" title="Show the setup checklist again"><i class="dash-dot yellow"></i><span><b>${su.done}/${su.total}</b><small>Setup</small></span></a>` : ""}</div>`;
+  const k = (label, val, cls, to, js) => `<a class="kpi" ${js ? `onclick="${js}" title="Show them in the log"` : to ? `onclick="go('${to}')"` : ""}><i class="dash-dot ${cls}"></i><span><b>${val}</b><small>${label}</small></span></a>`;
+  return `<div class="dash-kpis">${k("Tunnels up", `${o.tunnels.up}/${o.tunnels.total}`, o.tunnels.down ? "red" : o.tunnels.degraded ? "yellow" : "green", "tunnels")}${k("Servers online", `${o.servers.online}/${o.servers.total}`, o.servers.offline ? "red" : "green", "nodes")}${CONFIGS_UI ? k("Configs up", `${cUp}/${cfg.configs.length}`, cfg.configs.length && cUp === cfg.configs.length ? "green" : cUp ? "yellow" : "red", "configs") : ""}${k("Problems", nProb, nProb ? "red" : "green", "", "lbShow('problems')")}${su && su.dismissed && su.done < su.total ? `<a class="kpi" onclick="setupShow()" title="Show the setup checklist again"><i class="dash-dot yellow"></i><span><b>${su.done}/${su.total}</b><small>Setup</small></span></a>` : ""}</div>`;
 };
 /* the first-run checklist (the owner, 2026-10-16: "a new user who installs the panel is asked for the API keys at the start"): a card above the three boxes while the panel is not set up; GET /api/setup says what is done.
    Open for a new panel (fewer than three done), a thin strip after that, hidden when the owner hides it (a small Setup chip then brings it back). The API keys come first and are typed right here. */
@@ -835,70 +835,36 @@ window.setupSave = async (e, kind) => {
   } catch (err) { toast("✕ " + err.message, "bad"); } finally { if (b) b.disabled = false; }
   return false;
 };
+/* the small card beside the Log: ONLY the connection of the tunnels (the owner, 2026-12-05) - how many are connected, and every tunnel with its state, the broken ones first; a click opens the tunnel */
+const TN_ST = {up: ["green", "Connected"], degraded: ["yellow", "Unstable"], down: ["red", "Disconnected"], unknown: ["grey", "Checking"], starting: ["grey", "Checking"]};
+const tunnelsCard = tl => {
+  const on = tl.filter(t => t.enabled), off = tl.filter(t => !t.enabled), n = s => on.filter(t => (s === "unknown" ? t.state === "unknown" || t.state === "starting" : t.state === s)).length;
+  const rank = {down: 0, degraded: 1, unknown: 2, starting: 2, up: 3}, up = n("up"), tone = n("down") ? "red" : n("degraded") ? "yellow" : "green";
+  const tnRow = t => { const st = t.enabled ? (TN_ST[t.state] || TN_ST.unknown) : ["off", "Off"]; return `<a class="tn-r" onclick="go('tunnels','list');state.open=${t.id};refresh()" title="${esc(t.iran_name)} → ${esc(t.foreign_name)}${t.enabled && t.last_error && t.state !== "up" ? " · " + esc(t.last_error) : ""}"><i class="dash-dot ${st[0] === "off" ? "" : st[0]}"></i><span class="tn-n">${esc(t.name)}</span><small class="tn-s ${st[0]}">${st[1]}${t.enabled && t.state_since ? ` · ${ago(t.state_since)}` : ""}</small></a>`; };
+  const list = [...on].sort((a, b) => ((rank[a.state] ?? 2) - (rank[b.state] ?? 2)) || String(a.name).localeCompare(String(b.name), undefined, {numeric: true})).concat([...off].sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, {numeric: true})));
+  const seg = (k, c) => k ? `<u class="${c}" style="flex:${k}"></u>` : "";
+  return `<div class="tn-card"><div class="tn-h"><div class="tn-t"><b>Tunnel connections</b><small>${on.length ? `${up} of ${on.length} connected` : "No tunnels yet"}</small></div><i class="dash-dot ${on.length ? tone : ""}"></i></div>
+    <div class="tn-bar">${seg(up, "green")}${seg(n("degraded"), "yellow")}${seg(n("down"), "red")}${seg(n("unknown"), "grey")}</div>
+    <div class="tn-list" id="tn-list">${list.length ? list.map(tnRow).join("") : '<div class="tn-none">No tunnels yet</div>'}</div></div>`;
+};
 PAGES.dashboard = async () => {
-  const [o, ev, cfg, srv, tl, su] = await Promise.all([api("/api/overview"), api("/api/events?limit=" + state.actLimit), CONFIGS_UI ? api("/api/configs").catch(() => ({configs: []})) : {configs: []}, api("/api/servers").catch(() => []), api("/api/tunnels").catch(() => []), api("/api/setup").catch(() => null)]);
-  if (!CONFIGS_UI) ev.events = ev.events.filter(e => e.domain !== "configs");      // what the probe says about configs is not shown while the Configs list is off
+  const [o, cfg, srv, tl, su] = await Promise.all([api("/api/overview"), CONFIGS_UI ? api("/api/configs").catch(() => ({configs: []})) : {configs: []}, api("/api/servers").catch(() => []), api("/api/tunnels").catch(() => []), api("/api/setup").catch(() => null)]);
   state.tunnelsCache = tl; state.cfgCache = cfg.configs; state.serversCache = srv;
   $("#version").textContent = "v" + o.version; $("#ro-badge").classList.toggle("hidden", !o.read_only);
- 
-  const cUp = cfg.configs.filter(c => c.status === "up").length, foreign = srv.filter(s => s.role === "foreign"), checked = foreign.filter(s => (s.extra || {}).iran_filter);
-  const clean = checked.filter(s => s.extra.iran_filter.level === "clean"), bad = checked.filter(s => ["filtered", "blocked"].includes(s.extra.iran_filter.level));
-  const hd = await api("/api/health/detail").catch(() => null);      // the panel itself: what to look at when it does not run well (database, jobs, SSH key, disk, backup, errors)
-  const dot = cls => `<i class="dash-dot ${cls}"></i>`;
-  const hrow = (name, sub, val, cls) => `<div class="dash-row">${dot(cls)}<div class="dash-name">${name}<small title="${sub}">${sub}</small></div><b class="${cls === "red" ? "err" : cls === "green" ? "gw-ok" : ""}">${val}</b></div>`;
+  const cUp = cfg.configs.filter(c => c.status === "up").length;
+  /* the number chips and the getting-started card on top; under them ONE box, the Log (logbox.js): what happened, what failed, what was left unfinished - searchable, with its whole history */
+  const tnScroll = ($("#tn-list") || {}).scrollTop || 0;          // (the page draws itself again every few seconds: the list of the tunnels keeps where it was scrolled to)
   $("#page").innerHTML = `
     <div class="dash-top">${dashSearch()}${dashKpis(o, cfg, cUp, su)}</div>
     ${setupCard(su)}
-    <div class="dash-cols ${state.actBig ? "exp" : ""}"><div class="card health"><h3>Infrastructure health</h3><div class="hl-list">
-      ${hrow("Iran ↔ Foreign tunnels", o.tunnels.down ? o.tunnels.down + " down" : (o.tunnels.degraded ? o.tunnels.degraded + " unstable" : "all carrying users"), `${o.tunnels.up} / ${o.tunnels.total}`, o.tunnels.down ? "red" : o.tunnels.degraded ? "yellow" : "green")}
-      ${hrow("SSH connected nodes", o.servers.offline ? o.servers.offline + " offline" : o.servers.iran + " Iran · " + o.servers.foreign + " foreign", `${o.servers.online} / ${o.servers.total}`, o.servers.offline ? "red" : "green")}
-      ${CONFIGS_UI ? hrow("VLESS / VMess connectivity", cfg.configs.length - cUp ? (cfg.configs.length - cUp) + " down on the probe" : "all answer from inside Iran", `${cUp} / ${cfg.configs.length}`, cfg.configs.length && cUp === cfg.configs.length ? "green" : cUp ? "yellow" : cfg.configs.length ? "red" : "") : ""}
-      ${hrow("Reachable from Iran", "clean filter check", `${clean.length} / ${foreign.length}`, bad.length ? "red" : clean.length === foreign.length && foreign.length ? "green" : "yellow")}
-      ${hrow("Last filter checks", checked.length ? checked.sort((a, b) => b.extra.iran_filter.checked_at - a.extra.iran_filter.checked_at).slice(0, 3).map(s => esc(s.name) + (s.extra.iran_filter.level === "clean" ? " ✓" : " ✕")).join(" · ") : "none yet", `${bad.length} filtered`, bad.length ? "red" : checked.length ? "green" : "")}
-      ${hrow("Background jobs", o.jobs.failing.length ? "failing: " + esc(o.jobs.failing.join(", ")) : o.jobs.stale.length ? "stale: " + esc(o.jobs.stale.join(", ")) : "all running", `${o.jobs.total}`, o.jobs.failing.length ? "red" : o.jobs.stale.length ? "yellow" : "green")}
-       ${hd ? hrow("The panel itself", hd.problems.length ? esc(hd.problems.map(p => p.text).join(" · ")) : "database, jobs, SSH key, disk, backup and log are fine", hd.ok ? "ok" : hd.problems.length + " to look at", hd.ok ? "green" : "yellow") : ""}</div></div>
-    ${problemsCard(o, tl, srv, cfg.configs, bad)}
-    <div class="card act ${state.actBig ? "big" : ""}"><h3>Activity <span class="sp"></span><a class="mut" onclick="actBig()" title="${state.actBig ? "Back to the three boxes" : "The activity alone, the whole width"}">${state.actBig ? "⤡ Collapse" : "⤢ Expand"}</a></h3>${actHead(ev.events)}<div class="act-list">${eventsHtml(actFilter(ev.events))}</div>${actFoot(ev)}</div></div>
+    <div class="dash-row"><div id="lb-slot"></div>${tunnelsCard(tl)}</div>
 `;
+  if (tnScroll && $("#tn-list")) $("#tn-list").scrollTop = tnScroll;
+  /* logbox.js is one of the last scripts of the page: on a slow first load this runs before it is there, then the box is put in when the page has loaded */
+  const slotIn = () => { const s = $("#lb-slot"); if (s && window.lbMount) lbMount(s); };
+  if (window.lbMount) slotIn(); else window.addEventListener("load", slotIn, {once: true});
 };
-/* ---- the Problems box: only what is wrong right now (read from the live state, so a solved problem leaves it by itself), each with its way to fix it */
-/* the raw error of a check in plain words (the full text stays as the tooltip) */
-const plainErr = e => { e = String(e || ""); if (!e) return ""; if (/Could not resolve|resolve host/i.test(e)) return "the domain does not resolve"; if (/SSL|TLS|handshake/i.test(e)) return "TLS handshake failed (blocked, or the TLS settings are wrong)"; if (/timed out|timeout/i.test(e)) return "no answer within 5 seconds"; if (/refused/i.test(e)) return "the port refuses the connection"; if (/reset by peer|closed/i.test(e)) return "the connection is cut while it is being made"; if (/flaps/i.test(e)) return "the link keeps dropping"; const m = e.match(/(\d+(?:\.\d+)?)\s*% (?:packet )?loss/i); if (m) return m[1] + " % of the packets are lost"; if (/not listening/i.test(e)) return "the port is closed on the server"; if (/no data/i.test(e)) return "connects, but no data comes back"; if (/Permission denied|key/i.test(e)) return "the panel can not log in over SSH"; if (/Iran servers lose packets/.test(e)) return e.slice(0, 140); return e.replace(/^curl: \(\d+\) /, "").slice(0, 90); };
-state.actBig = false; state.actLimit = 60;
-window.actBig = () => { state.actBig = !state.actBig; refresh(); };
-window.actMore = () => { state.actLimit = Math.min(500, state.actLimit + 60); refresh(); };
-const actFoot = ev => { const n = actFilter(ev.events).length, tot = ev.total || ev.events.length, more = ev.events.length < tot && state.actLimit < 500; return `<div class="act-foot"><span>Showing ${n} of ${fmt(tot)}${state.actProb || state.actCat !== "all" ? " (filtered)" : ""}</span>${more ? `<button class="sm" onclick="actMore()">Load more</button>` : ""}</div>`; };
-state.pbAll = false; window.pbAll = () => { state.pbAll = !state.pbAll; refresh(); };
-function problemsCard(o, tl, srv, configs, filtered) {
-  const rows = [];
-  const row = (lvl, title, sub, btn, open) => rows.push(`<div class="pb-row ${open ? "click" : ""}" ${open ? `onclick="${open}" title="Open it"` : ""}><i class="dash-dot ${lvl === "bad" ? "red" : "yellow"}"></i><div class="pb-t"><b>${title}</b><small title="${esc(String(sub || ""))}">${esc(plainErr(sub))}</small></div>${btn ? `<span onclick="event.stopPropagation()">${btn}</span>` : ""}</div>`);
-  const fix = (fn, id) => `<button class="sm pri" onclick="${fn}(${id}${fn === "apDiagnose" ? ", {auto: true}" : ""})" title="Finds the cause and repairs it by itself where that is possible">✨ Fix with AI</button>`;
-  tl.filter(t => t.enabled !== false && (t.state === "down" || t.state === "degraded")).sort((a, b) => (a.state === "down" ? 0 : 1) - (b.state === "down" ? 0 : 1))
-    .forEach(t => row(t.state === "down" ? "bad" : "warn", `Tunnel ${esc(t.name)} <span class="mut">${esc(stName(t.state))}</span>`, t.last_error || `${t.iran_name} ⇄ ${t.foreign_name}`, fix("apDiagnose", t.id), `go('tunnels','list');state.open=${t.id};refresh()`));
-  srv.filter(srvProblem).forEach(s => { const f = s.facts || {}; row(s.online === false ? "bad" : "warn", `Server ${esc(s.name)} <span class="mut">${s.online === false ? "offline" : "overloaded"}</span>`, s.online === false ? (s.last_error || "does not answer over SSH") : `CPU ${f.cpu ?? "—"} % · RAM ${f.ram ?? "—"} % · disk ${f.disk ?? "—"} %`, `<button class="sm" onclick="checkServer(${s.id})" title="Ask the server now">Check now</button>`, `docOpen(${s.id})`); });
-  const down = CONFIGS_UI ? configs.filter(c => c.status === "down") : [];
-  down.slice(0, state.pbAll ? 999 : 5).forEach(c => row("bad", `Config ${esc(c.name)} <span class="mut">down</span>`, c.last_error || "the probe gets no answer through it", fix("cfDiagnose", c.id), `go('configs');cf.open=${c.id};refresh()`));
-  if (down.length > 5) rows.push(`<div class="pb-more"><a onclick="pbAll()">${state.pbAll ? "show fewer" : `and ${down.length - 5} more configs are down → show them`}</a> · <a onclick="go('configs')">open the list</a></div>`);
-  srv.filter(s => s.role === "foreign" && s.enabled && ((s.extra || {}).reach_ir || {}).level === "bad").forEach(s => { const r = s.extra.reach_ir; row("bad", `Server ${esc(s.name)} <span class="mut">bad route from Iran</span>`, `${r.bad} of ${r.total} Iran servers lose packets toward it (worst ${r.worst} %) - the tunnels on it suffer; the fault is this server or its provider`, `<button class="sm" onclick="go('tunnels','list')" title="The tunnels of this server: compare them in the Tunnel manager">Test</button>`, `docOpen(${s.id})`); });
-  filtered.forEach(s => row("warn", `Server ${esc(s.name)} <span class="mut">filtered from Iran</span>`, "its address cannot be reached from inside Iran", `<button class="sm" onclick="srvFilter(${s.id})" title="Check again from the Iran servers">Re-check</button>`, `docOpen(${s.id})`));
-  (o.jobs.failing || []).forEach(n => row("bad", `Job ${esc(n)} <span class="mut">failing</span>`, "a background job keeps failing", `<button class="sm" onclick="runJob('${esc(n)}')">Run now</button>`));
-  (o.jobs.stale || []).forEach(n => row("warn", `Job ${esc(n)} <span class="mut">stale</span>`, "a background job did not run on time", `<button class="sm" onclick="runJob('${esc(n)}')">Run now</button>`));
-  const n = rows.length - (down.length > 5 ? 1 : 0) + Math.max(0, down.length - 5);
-  const brokenT = tl.filter(t => t.enabled !== false && (t.state === "down" || t.state === "degraded")).length;
-  return `<div class="card problems"><h3>Problems <span class="sp"></span>${brokenT ? `<button class="sm pri" onclick="go('tunnels','repairs');setTimeout(apFixAll, 600)" title="Repair every broken tunnel, one after the other">✨ Fix all</button>` : ""}<span class="pill ${n ? "err" : "ok"}">${n ? n + " now" : "all clear"}</span></h3><div class="pb-list">${rows.join("") || '<div class="empty" style="padding:18px 0">Nothing is wrong right now.</div>'}</div></div>`;
-}
-/* ---- the activity box: categories and problems only */
-const EV_CATS = {tunnels: "Tunnels", configs: "Configs", servers: "Servers", actions: "Repairs", alerts: "Alerts", system: "System", jobs: "Jobs", panels: "Panels", gateway: "Gateway"};
-state.actCat = localStorage.getItem("nk.actcat") || "all"; state.actProb = localStorage.getItem("nk.actprob") === "1";
-const evProblem = e => e.level === "bad" || e.level === "warn";
-const actFilter = list => list.filter(e => (state.actCat === "all" || e.domain === state.actCat) && (!state.actProb || evProblem(e)));
-function actHead(list) {
-  const cnt = {}; list.forEach(e => { cnt[e.domain] = (cnt[e.domain] || 0) + 1; });
-  const cats = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]), prob = list.filter(evProblem).length;
-  return `<div class="act-cats"><button class="${state.actCat === "all" ? "on" : ""}" onclick="actSet('all')">All <small>${list.length}</small></button>${cats.map(c => `<button class="${state.actCat === c ? "on" : ""}" onclick="actSet('${esc(c)}')">${esc(EV_CATS[c] || c.charAt(0).toUpperCase() + c.slice(1))} <small>${cnt[c]}</small></button>`).join("")}<span class="sp"></span><button class="${state.actProb ? "on" : ""}" onclick="actProb()" title="Only warnings and failures">⚠ Problems <small>${prob}</small></button></div>`;
-}
-window.actSet = c => { state.actCat = c; localStorage.setItem("nk.actcat", c); refresh(); };
-window.actProb = () => { state.actProb = !state.actProb; localStorage.setItem("nk.actprob", state.actProb ? "1" : "0"); refresh(); };
+state.actLimit = 60;      // (the events page and the status bar's History read this many rows)
 window.cfDiagnose = async id => {
   showModal("<b>✨ Diagnosis</b>", '<div class="mut" style="padding:20px;text-align:center">Looking at the config, the others behind the same address and its tunnel…</div>', "wide");
   try {
@@ -3678,7 +3644,7 @@ async function sbServers() {
   sbBody(`<div class="sb-card sb-ptool"><button type="button" class="sb-btn pri sm0" onclick="sbSrvEdit(null)">${sbPlusIc}Add server</button>${r.panels.length ? `<button type="button" class="sb-btn sm0" onclick="sbSrvFromPanel()" title="Make a bot server from a panel this control panel already manages">From a managed panel</button>` : ""}<span class="sb-hint">a server = a Marzban / PasarGuard panel the bot creates accounts on</span></div>
     ${sbListCard(SV_COLS, 1050, [["#"], ["Title"], ["Type"], ["Panel"], ["Capacity", "r"], ["Active subs", "r"], ["On"], ["Action", "r"]])}`);
   await sbListInit({cols: SV_COLS, base: 44, fetch: sbClient(() => sb.servers || []), empty: () => "No server yet.", cls: s => svOn(s) ? "" : "dim",
-    row: (s, ask) => { const on = svOn(s), first = `<span class="mono">${esc(s.id)}</span><span class="sb-pu"><b dir="auto" title="${esc(s.title)}">${esc(s.flag && s.flag !== "NULL" ? s.flag + " " : "")}${esc(s.title)}</b>${s.remark && s.remark !== "NULL" ? `<small dir="auto">${esc(s.remark)}</small>` : ""}</span>`;
+    row: (s, ask) => { const on = svOn(s), first = `<span class="mono">${esc(s.id)}</span><span class="sb-pu"><b dir="auto" title="${esc(s.title)}">${esc(s.flag && s.flag !== "NULL" ? s.flag + " " : "")}${esc(s.title)}</b>${s.remark && s.remark !== "NULL" ? `<small dir="auto">${esc(s.remark)}</small>` : ""}${s.single === "1" ? "<small>🔗 Single links only</small>" : ""}</span>`;
       if (ask) return sbAskRow(first, "Remove this server and its plans? Refused while subscriptions live on it.", 8, `<button type="button" class="sb-btn sm0" onclick="sbAsk(0)">Keep</button><button type="button" class="sb-btn red sm0" onclick="sbSrvDel(${s.id})">Delete</button>`);
       return `${first}<span>${esc(s.type || "?")}</span><span class="mono sb-cut" title="${esc(s.panel_url || "")}">${esc((s.panel_url || "").replace(/^https?:\/\//, "").slice(0, 40))}</span><span class="r">${fmt(s.ucount)}</span><span class="r">${fmt(s.active_orders)}</span><span>${sbSw(on, `sbSrvToggle(${s.id}, ${on ? 0 : 1})`, `${on ? "Turn off" : "Turn on"} ${s.title}`, on ? "On: click to turn it off" : "Off: click to turn it on")}</span><span class="sb-pact"><button type="button" class="sb-btn sm0" onclick="sbSrvEdit(${s.id})">Edit</button><button type="button" class="sb-btn dec sm0" onclick="sbAsk(${s.id})">Delete</button></span>`; }});
 }
@@ -4196,23 +4162,24 @@ Object.assign(sb, {sv: null});
 window.sbSrvEdit = id => {
   const s = id ? (sb.servers || []).find(x => +x.id === +id) || {} : {}, has = v => v && v !== "NULL";
   sb.sv = {id: id || 0, title: s.title || "", flag: has(s.flag) ? s.flag : "", remark: has(s.remark) ? s.remark : "", type: s.type || "pasarguard", panel_url: has(s.panel_url) ? s.panel_url : "", username: has(s.username) ? s.username : "", password: "", sni: has(s.sni) ? s.sni : "",
-    ucount: String(id ? +s.ucount || 0 : 1000), active: !id || s.active === "1", state: !id || s.state === "1", err: ""};
+    ucount: String(id ? +s.ucount || 0 : 1000), active: !id || s.active === "1", state: !id || s.state === "1", single: !!id && s.single === "1", note: has(s.note) ? s.note : "", err: ""};
   svDraw();
 };
 function svDraw() {
-  const f = sb.sv, inp = (k, label, ph = "", mode = "text", extra = "") => `<div class="qp-f ${extra}"><label for="sv-${k}">${label}</label><input id="sv-${k}" class="qp-in" type="${mode === "password" ? "password" : "text"}" ${mode === "num" ? 'inputmode="numeric"' : ""} autocomplete="${mode === "password" ? "new-password" : "off"}" spellcheck="false" placeholder="${esc(ph)}" value="${esc(f[k])}" oninput="sbSv('${k}', this, '${mode}')"></div>`;
+  const f = sb.sv, inp = (k, label, ph = "", mode = "text", extra = "") => `<div class="qp-f ${extra}"><label for="sv-${k}">${label}</label><input id="sv-${k}" class="qp-in" type="${mode === "password" ? "password" : "text"}" ${mode === "num" ? 'inputmode="numeric"' : ""} autocomplete="${mode === "password" ? "new-password" : "off"}" spellcheck="false" ${k === "note" ? 'dir="auto"' : ""} placeholder="${esc(ph)}" value="${esc(f[k])}" oninput="sbSv('${k}', this, '${mode}')"></div>`;
   showModal(`<b>${f.id ? "Edit server #" + f.id : "New server"}</b>`, `<form class="qp" onsubmit="return sbSrvSave(event)" novalidate>
       <div class="qp-grid three">${inp("title", "Title", "Germany 1")}${inp("flag", "Flag / emoji", "🇩🇪")}${inp("remark", "Note")}
         <div class="qp-f"><label for="sv-type">Type</label><span class="qp-sw"><select id="sv-type" class="qp-sel" onchange="sb.sv.type=this.value">${[["pasarguard", "PasarGuard"], ["marzban", "Marzban"], ["marzneshin", "Marzneshin"], ["sanaei", "3x-ui (sanaei)"], ["alireza", "x-ui (alireza)"]].map(([v, l]) => `<option value="${v}" ${f.type === v ? "selected" : ""}>${l}</option>`).join("")}</select>${qpChev}</span></div>
         ${inp("panel_url", "Panel address", "https://panel.example.com:8000", "text", "span2")}
         ${inp("username", "Panel user")}${inp("password", "Panel password <small>(empty keeps)</small>", "", "password")}${inp("sni", "SNI <small>(optional)</small>")}
-        ${inp("ucount", "Capacity (accounts)", "1000", "num")}<div class="qp-f"><label>&nbsp;</label>${qpChk(f.active, "sb.sv.active=!sb.sv.active;svDraw()", "Active")}</div><div class="qp-f"><label>&nbsp;</label>${qpChk(f.state, "sb.sv.state=!sb.sv.state;svDraw()", "Selling (state)")}</div></div>
+        ${inp("ucount", "Capacity (accounts)", "1000", "num")}<div class="qp-f"><label>&nbsp;</label>${qpChk(f.active, "sb.sv.active=!sb.sv.active;svDraw()", "Active")}</div><div class="qp-f"><label>&nbsp;</label>${qpChk(f.state, "sb.sv.state=!sb.sv.state;svDraw()", "Selling (state)")}</div>
+        ${inp("note", "Short description for customers", "مثلاً: فقط کانفیگ‌های تانل ترکیه، بدون لینک اشتراک", "text", "span2")}<div class="qp-f"><label>&nbsp;</label>${qpChk(f.single, "sb.sv.single=!sb.sv.single;svDraw()", "Single links only")}</div></div>
       <div class="qp-act"><span class="qp-lerr"><button type="submit" class="qp-pri">${f.id ? "Save" : "Add server"}</button><span role="alert" id="qp-err"></span></span></div></form>`, "plan-add plan-edit");
   sbSvErr(f.err);
 }
 window.sbSv = (k, el, mode) => { const v = mode === "num" ? sbDigits(el) : el.value; if (v !== el.value) el.value = v; sb.sv[k] = v; sbSvErr(""); };
 window.sbSvErr = m => {
-  sb.sv.err = m; const e = $("#qp-err"); if (e) e.textContent = m; const key = {Title: "title", Address: "panel_url", User: "username", Password: "password", Capacity: "ucount"}[(m || "").split(" ")[0]];
+  sb.sv.err = m; const e = $("#qp-err"); if (e) e.textContent = m; const key = {Title: "title", Address: "panel_url", User: "username", Password: "password", Capacity: "ucount", Description: "note"}[(m || "").split(" ")[0]];
   document.querySelectorAll("#modal .qp-in").forEach(i => { const bad = !!m && i.id === "sv-" + key; i.classList.toggle("bad", bad); i.setAttribute("aria-invalid", bad); });
 };
 window.sbSrvSave = async e => {
@@ -4222,8 +4189,9 @@ window.sbSrvSave = async e => {
   if (!f.id && !f.username.trim()) return fail("User is needed for a new server.");
   if (!f.id && !f.password) return fail("Password is needed for a new server.");
   if (!(parseInt(f.ucount, 10) >= 0)) return fail("Capacity must be 0 or more.");
+  if (f.note.trim().length > 140) return fail("Description is too long: 140 letters at most.");
   const info = {title: f.title.trim(), flag: f.flag.trim(), remark: f.remark.trim(), ucount: parseInt(f.ucount, 10), active: f.active ? 1 : 0, state: f.state ? 1 : 0}, config = {type: f.type, panel_url: f.panel_url.trim(), username: f.username.trim(), password: f.password, sni: f.sni.trim()};
-  try { await api(f.id ? `/api/shopbot/servers/${f.id}` : "/api/shopbot/servers", {method: f.id ? "PUT" : "POST", body: JSON.stringify({info, config})}); closeModal(); toast("✓ Server saved", "ok"); sb.infoAt = 0; await sbServers(); } catch (err) { fail(err.message); } return false;
+  try { await api(f.id ? `/api/shopbot/servers/${f.id}` : "/api/shopbot/servers", {method: f.id ? "PUT" : "POST", body: JSON.stringify({info, config, label: {single: !!f.single, note: f.note.trim()}})}); closeModal(); toast("✓ Server saved", "ok"); sb.infoAt = 0; await sbServers(); } catch (err) { fail(err.message); } return false;
 };
 window.sbSrvFromPanel = () => {
   const ps = sb.knownPanels || [];

@@ -138,7 +138,7 @@ nikatel/
     checkall.py      check every server in one go (answers, GRE through a temporary link, filtering in Iran): ONE action on the panel server, progress from the
                      action log, Stop ends it, a page reload does not
     setup.py         the first-run checklist of the Dashboard (1.57.54): the API keys and the rest a new panel still needs (panel, Telegram, AI key, DNS account, servers, probe, backup passphrase, two-step sign-in), each with what is done; reads only, the owner can hide it; api/setup.py, web/app.js (setupCard)
-    housekeeping.py  the growing tables trimmed (events 60 days, finished stories 90 days), the write-ahead log folded back
+    housekeeping.py  the growing tables trimmed (finished repair stories 90 days; the LOG is never trimmed), hung operations written to the log, the write-ahead log folded back
     demo.py          the public demo: invented data, no sign-in, every change refused (NIKATEL_DEMO=true; docs/demo.md)
     alerts.py        every 5 s: the states the checkers wrote → one DOWN / UP message after `down_seconds` / `up_seconds` (the clock starts at the checker's own `state_since`), one message for a mass event (`MASS`: many of a kind falling together wait, then are one line with the shared error), flapping control, an outbox that sends again what Telegram did not take; report.py daily report; telegram.py; backup.py (encrypted; one file per PART - the panel, the shop bot and, since 1.69.248, the L2TP entry's accounts; a part may have a schedule of its own, L2TP's is every hour into a topic of its own in the Telegram group; the L2TP restore is the reviewed action `l2tp_restore`, mode `missing` or `all`, and never changes the shared key)
     configs.py       configs on the probe, subscriptions, group sync (the full round every 2 min; `sync_fast` reads the probe every 15 s and counts DIFFERENT tests of the probe, two must agree); probe.py probe API client; probe_install.py
@@ -184,7 +184,12 @@ nikatel/
                      (the read script relay_status) and queues a notice; the relay itself talks to the customers in Bale and tells them by itself when the international internet is cut
     importer.py      the old panel's JSON -> rows, idempotent
     settings.py      typed settings in the database (secrets masked in responses)
-    events.py        the sentences the operator reads
+    events.py        the log of the panel (the Log box of the Dashboard): one row per thing that happened, kept for ever; `outcome` marks a failed or an unfinished operation, `detail` holds the full
+                     error, `actor` who did it. `emit()` writes a row; api/events.py reads them (search, category, kind, time, pages, CSV)
+    oplog.py         every run of action_log (repair, build, test ...) is a row of the log when it starts, ends or fails - SQLAlchemy listeners installed by init_db; `sweep_unfinished`
+                     marks a run that never ended (a restart cut it, or it hangs) as "Not finished"
+    logcapture.py    one handler on the root logger: every WARNING / ERROR of the code becomes a row of the log (with the traceback), written by a thread in batches; also takes the
+                     request middleware's rows (every change asked through /api, and every failed request, with who asked)
   api/             FastAPI routers, one file per resource; thin: validate, call a service, answer
                    (auth, tokens, servers, tunnels, nodes, gateway, engines, actions, autopilot, ai, configs, panels, accounts, outbound, radar, shopbot, bale,
                     alerts, events, jobs, failover, doctor, dns, license, balance, analyst, reviewer, commander, checkall, best, setup, system = health, logs, update of the panel itself)
@@ -289,7 +294,7 @@ old file is replaced, previous copy kept) and reads its state with `bot_miniapp_
 ## 4. Data
 
 SQLite in WAL mode at `<data_dir>/nikatel.db`. What is kept: server and config samples 7 days, tunnel checks 14 days,
-events 60 days, finished repair stories 90 days, the last 2,000 repair cases (`services/housekeeping.py` runs every 6 hours). Schema changes are entries in `db.MIGRATIONS`, applied on start.
+finished repair stories 90 days, the last 2,000 repair cases (`services/housekeeping.py` runs every 6 hours). **The log (the `events` table) is kept for ever: no job and no route deletes a row of it.** Schema changes are entries in `db.MIGRATIONS`, applied on start.
 
 ## 5. Adding a feature
 

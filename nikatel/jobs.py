@@ -137,6 +137,11 @@ def start_all() -> None:
             if job is None:
                 db.add(Job(name=spec.name, interval=spec.interval))
             else:
+                if job.running:          # it was in the middle of a run when the panel went down: that run never ended, and the log says so
+                    from .services.events import emit
+
+                    emit(db, "warn", "jobs", f"Job {spec.name} was cut off by a restart in the middle of its run", spec.name, outcome="incomplete", detail=f"The run started at {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(job.last_start or 0))}.", actor="panel", op=f"job:{spec.name}")
+
                 job.interval = spec.interval
                 job.running = False
 

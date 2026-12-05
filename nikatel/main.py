@@ -6,6 +6,7 @@ import secrets
 import sys
 import time
 from contextlib import asynccontextmanager
+from http import HTTPStatus
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, Request
@@ -20,7 +21,7 @@ from . import log as logmod
 from .api import router as api_router
 from .api import sub as sub_api
 from .config import get_settings
-from .db import init_db
+from .db import init_db, session
 from .services import (
     alerts,
     autopilot,
@@ -50,9 +51,11 @@ from .services import (
     l2tpwatch,
     lanes,
     livebw,
+    logcapture,
     netwatch,
     nodedns,
     nodes,
+    oplog,
     orphans,
     outbound,
     panels,
@@ -78,6 +81,7 @@ from .services import (
     wiremeter,
     witness,
 )
+from .services import events as evlog
 
 log = logmod.get_logger("http")
 WEB = Path(__file__).parent / "web"
@@ -91,6 +95,34 @@ def error_json(status: int, message: str, code: str | None = None, headers: dict
 
 
 SLOW_MS = 3000          # an API answer slower than this is written to the log, so the slow routes are found instead of guessed
+MUTATING = {"POST", "PUT", "PATCH", "DELETE"}      # the requests that change something: every one of them is a row of the log (who, what, how it ended)
+
+
+def _audit_row(request: Request, status: int, ms: float, actor: str, rid: str) -> dict | None:
+    """The log row of one API request: every change the operator (or a token) asked for, and every request that failed. None for the rest (the page's own reads)."""
+    path, method = request.url.path, request.method
+
+    if not path.startswith("/api/") or path.startswith("/api/auth/") or get_settings().demo:      # (signing in has its own rows, the "security" ones)
+        return None
+
+    if method not in MUTATING and status < 400:
+        return None
+
+    op = f"http:{method} {path}"[:64]
+
+    if status < 400:
+        return evlog.row("info", "audit", f"Request {method} {path} done in {int(ms)} ms", "", actor=actor, op=op)
+
+    why = str(getattr(request.state, "nk_err", "") or "")
+
+    if not why:
+        try:
+            why = HTTPStatus(status).phrase
+        except ValueError:
+            why = "error"
+
+    return evlog.row("bad" if status >= 500 else "warn", "audit" if method in MUTATING else "api", f"Request {method} {path} failed with {status}: {why[:300]}", "", outcome="failed", actor=actor,
+                     detail=f"{method} {path} answered {status} after {int(ms)} ms. Request id: {rid}.", op=op)
 MAX_BODY = 8 * 1024 * 1024      # a request body this big is never a real one (the biggest honest JSON is a core config); the backup upload has its own, larger limit
 
 
@@ -127,7 +159,7 @@ def _index_html() -> str:
     """index.html; the script and stylesheet links carry their change time, so a deploy never shows an old copy."""
     html = (WEB / "index.html").read_text(encoding="utf-8")
 
-    for name in ("app.js", "analyst.js", "knowledge.js", "review.js", "outbound.js", "bale.js", "pg_common.js", "pg_access.js", "pg_nodes.js", "pg_srvnode.js", "pg_cores.js", "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "lab.js", "costs.js", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css", "pg_usage.css", "pg_configs.css", "pg_kinds.css", "lab.css", "costs.css", "doctor.css", "fluid.css", "uikit.css", "login.css", "light.css", "app.css", "mobile.css", "mobile2.css", "early.js", "fluid.js", "i18n.js", "i18n.fa.ui.js", "i18n.fa.msg.js", "i18n.fa.doctor.js", "i18n.fa.ui2.js"):
+    for name in ("app.js", "analyst.js", "knowledge.js", "review.js", "outbound.js", "bale.js", "pg_common.js", "pg_access.js", "pg_nodes.js", "pg_srvnode.js", "pg_cores.js", "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "lab.js", "logbox.js", "logbox.css", "i18n.fa.log.js", "costs.js", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css", "pg_usage.css", "pg_configs.css", "pg_kinds.css", "lab.css", "costs.css", "doctor.css", "fluid.css", "uikit.css", "login.css", "light.css", "app.css", "mobile.css", "mobile2.css", "early.js", "fluid.js", "i18n.js", "i18n.fa.ui.js", "i18n.fa.msg.js", "i18n.fa.doctor.js", "i18n.fa.ui2.js"):
         try:
             stamp = int((WEB / name).stat().st_mtime)
         except OSError:
@@ -295,6 +327,44 @@ def _register_jobs() -> None:
     jobs.register("cfgstats", 300, cfgstats.run)               # the usage of the configs of a PasarGuard panel (services/cfgstats.py): the counters of the servers whose meter the owner switched on are read every five minutes into hours, the CDN reports of the DNS accounts once an hour (read only); nothing happens while no meter is on and no host is behind a CDN
 
 
+def _log_boot(demo: bool) -> None:
+    """The start of the panel is a row of the log, and so is what the last run left unfinished: a start that follows a start (no "stopped" between) means the last run
+    was killed or lost power; every operation that had no end is written as "not finished". Never stops the panel from starting."""
+    if demo:
+        return
+
+    try:
+        from sqlalchemy import select
+
+        from .models import Event
+
+        with session() as db:
+            last = db.scalar(select(Event.op).where(Event.op.in_(("lifecycle:start", "lifecycle:stop"))).order_by(Event.id.desc()).limit(1))
+
+            if last == "lifecycle:start":
+                evlog.emit(db, "warn", "system", "The panel did not stop cleanly last time (a crash, a power cut or a forced kill): what it was doing then did not finish",
+                           outcome="incomplete", actor="panel", op="lifecycle:unclean")
+
+            evlog.emit(db, "info", "system", f"The panel started (version {__version__})", actor="panel", op="lifecycle:start")
+
+        oplog.sweep_unfinished("The panel was restarted while it was running.")
+    except Exception:
+        log.exception("could not write the start of the panel to the log")
+
+
+def _log_stop(demo: bool) -> None:
+    """A clean stop is a row too (the next start looks for it), and what the log still holds in memory is written before the process ends."""
+    try:
+        if not demo:
+            with session() as db:
+                evlog.emit(db, "info", "system", "The panel stopped", actor="panel", op="lifecycle:stop")
+
+        logcapture.flush()
+        logcapture.stop()
+    except Exception:  # noqa: BLE001, S110  the stop of the panel never fails because of the log
+        pass
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     s = get_settings()
@@ -313,6 +383,9 @@ async def _lifespan(app: FastAPI):
         (s.data_dir / "initial-admin-password.txt").write_text(pw + "\n")
         (s.data_dir / "initial-admin-password.txt").chmod(0o600)
         log.info("first start: the admin password is in %s", s.data_dir / "initial-admin-password.txt")
+
+    logcapture.start()          # from here every warning and error of the code is a row of the log too
+    _log_boot(s.demo)
 
     if s.demo:
         s.read_only = True
@@ -350,6 +423,7 @@ async def _lifespan(app: FastAPI):
     log.info("nikatel %s listening on %s:%s read_only=%s", __version__, s.listen_host, s.listen_port, s.read_only)
     yield
     jobs.stop_all()
+    _log_stop(s.demo)
 
 
 def create_app(run_jobs: bool = True) -> FastAPI:
@@ -364,6 +438,7 @@ def create_app(run_jobs: bool = True) -> FastAPI:
     async def _request_id(request: Request, call_next):
         rid = secrets.token_hex(3)
         token = logmod.request_id.set(rid)
+        actor, atoken = "", None
         t0 = time.time()
 
         try:
@@ -408,12 +483,32 @@ def create_app(run_jobs: bool = True) -> FastAPI:
             if p in ("/api/docs", "/api/openapi.json") and not auth.session_user(request):   # the API description is for the signed-in operator only
                 return error_json(401, "not logged in", headers={"X-Request-Id": rid})
 
+            if request.method in MUTATING and p.startswith("/api/"):          # who is asking: every log row written while the request runs says it (events.actor_now)
+                try:
+                    actor = auth.session_user(request) or ""
+                except Exception:  # noqa: BLE001
+                    actor = ""
+
+                atoken = evlog.current_actor.set(actor)
+
             response = await call_next(request)
         except Exception:  # the boundary: never a traceback to the browser
             log.exception("unhandled %s %s", request.method, request.url.path)
+
+            try:
+                r = _audit_row(request, 500, (time.time() - t0) * 1000, actor, rid)
+
+                if r is not None:
+                    logcapture.put(r)
+            except Exception:  # noqa: BLE001, S110  the log never breaks the answer
+                pass
+
             return error_json(500, "internal error (request id " + rid + ")", headers={"X-Request-Id": rid})
         finally:
             logmod.request_id.reset(token)
+
+            if atoken is not None:
+                evlog.current_actor.reset(atoken)
 
         response.headers["X-Request-Id"] = rid
         _harden(response)
@@ -430,9 +525,19 @@ def create_app(run_jobs: bool = True) -> FastAPI:
         ms = (time.time() - t0) * 1000
 
         if request.url.path.startswith("/api/") and response.status_code >= 400:
-            log.warning("%s %s -> %s in %dms", request.method, request.url.path, response.status_code, ms)
+            log.warning("%s %s -> %s in %dms", request.method, request.url.path, response.status_code, ms, extra={"nk_audited": True})      # (the log gets this request as its own row, below)
         elif request.url.path.startswith("/api/") and ms > SLOW_MS:
             log.warning("slow %s %s -> %s in %dms", request.method, request.url.path, response.status_code, ms)      # a route that blocks this long belongs behind an action id (docs/api.md)
+
+        try:
+            if request.url.path.startswith("/api/") and (request.method in MUTATING or response.status_code >= 400):
+                who = actor or (auth.session_user(request) or "")
+                r = _audit_row(request, response.status_code, ms, who, rid)
+
+                if r is not None:
+                    logcapture.put(r)          # (queued: the writer thread puts it in the database, the answer does not wait for it)
+        except Exception:  # noqa: BLE001, S110  the log never breaks an answer
+            pass
 
         return response
 
@@ -442,8 +547,10 @@ def create_app(run_jobs: bool = True) -> FastAPI:
         d = exc.detail
 
         if isinstance(d, dict):
+            request.state.nk_err = str(d.get("error") or d.get("detail") or "")          # (the request middleware writes it into the log row of the failed request)
             return error_json(exc.status_code, d.get("error") or d.get("detail") or "", d.get("code"), getattr(exc, "headers", None))
 
+        request.state.nk_err = str(d or "")
         return error_json(exc.status_code, d, None, getattr(exc, "headers", None))
 
     @app.exception_handler(RequestValidationError)
@@ -455,6 +562,7 @@ def create_app(run_jobs: bool = True) -> FastAPI:
             loc = ".".join(str(x) for x in e.get("loc", ()) if x not in ("body", "query", "path"))
             parts.append((loc + ": " if loc else "") + str(e.get("msg", "invalid")))
 
+        request.state.nk_err = "; ".join(parts) or "invalid request"
         return error_json(422, "; ".join(parts) or "invalid request", "invalid")
 
     @app.exception_handler(Exception)
@@ -465,6 +573,8 @@ def create_app(run_jobs: bool = True) -> FastAPI:
         if rid == "-":          # (the request id of the middleware is already gone here: a new one is made and put on the log line, so the id the browser shows finds the story)
             rid = secrets.token_hex(3)
             token = logmod.request_id.set(rid)
+
+        request.state.nk_err = f"internal error (request id {rid})"          # (only the id: an exception text can carry a path, a query, a host - the log row of the error itself has the whole story)
 
         try:
             log.error("error in %s %s: %s", request.method, request.url.path, exc, exc_info=exc)

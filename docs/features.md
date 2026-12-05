@@ -6,9 +6,9 @@ Everything the panel does, by area. Where a feature has its own page in the UI t
 ## 1. Dashboard
 | | |
 |---|---|
-| Infrastructure health | tunnels up / total, SSH-connected nodes, configs answering on the probe, servers reachable from Iran, last filter checks, background jobs |
-| Problems | only what is wrong *now*, read from the live state (a solved problem leaves by itself): tunnels down / degraded, servers offline or overloaded, configs down, filtered servers, failing or stale jobs. *Fix with AI* on each, *Fix all* for every broken tunnel |
-| Activity | the event feed with categories (Tunnels, Configs, Servers, Alerts, …) and a "problems only" filter; click an event for details |
+| Number chips | tunnels up / total, servers online, problems now (the chip opens the Log box on *Problems*), and the getting-started card |
+| Log | ONE box that replaces the old Infrastructure health, Problems and Activity boxes: everything the panel does and everything that goes wrong, with plain words. **Live** shows the newest rows and adds new ones by itself (Pause holds the list still); **History** has every row since the first day (last hour / 24 hours / 7 / 30 days / all time / chosen dates, pages of 50 / 100 / 200). **Search** (every word must be found: in the sentence, the technical detail, the name, who did it), result chips (*All · Problems · Failed · Not finished · Succeeded*) and category chips with counts (Tunnels, Servers, Repairs, Background jobs, Requests, Your actions, …). Failed operations, errors and operations that never ended (a restart cut them) are logged as rows of their own; a click opens a row with its technical details, *Only this name* and *What happened around it*. **Download** gives every matching row as CSV. **Nothing in the log is ever deleted** |
+| Tunnel connections | the small card beside the Log: only the connection of the tunnels - «10 of 12 connected», a bar of connected / unstable / disconnected, and every tunnel with its state and for how long, the broken ones first; a click opens the tunnel |
 | Message bar | the panel's own messages in one bar under the header (click for the last ones) |
 
 ## 2. Nodes (servers)

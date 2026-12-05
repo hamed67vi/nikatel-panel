@@ -84,6 +84,18 @@ EVENTS = [
     ("ok", "tunnels", "Tunnel tr1-north1 works again.", "tr1-north1", 15000),
     ("info", "system", "The tunnel engines are up to date.", "", 30000),
 ]
+# what the Log box shows besides the sentences above: the operations that failed or did not finish, and what the operator did (level, category, text, about, minutes ago, outcome, who, detail)
+LOG_EXTRA = [
+    ("bad", "actions", "Failed: Repair of ae1-north1. Reason: Left for the operator.", "ae1-north1", 190, "failed", "auto",
+     "Starting…\nae1-north1: the foreign server does not answer on SSH or on the tunnel port.\nNothing can be restarted from here: the machine itself is off.\nLeft for the operator."),
+    ("warn", "actions", "Not finished: Building de5-north3. The panel was restarted while it was running.", "de5-north3", 1500, "incomplete", "operator",
+     "Building a gre tunnel de5-north3\nCopying the files to both servers…\n\nStarted 2026-12-01 21:02:11 UTC, still without an end."),
+    ("warn", "jobs", "Job backup was cut off by a restart in the middle of its run", "backup", 1499, "incomplete", "panel", "The run started at 2026-12-01 21:00:03 UTC."),
+    ("info", "audit", "Request POST /api/servers done in 412 ms", "", 2410, "", "demo", ""),
+    ("bad", "api", "Request GET /api/tunnels/999 failed with 404: this tunnel does not exist", "", 620, "failed", "demo", "GET /api/tunnels/999 answered 404 after 6 ms. Request id: 3fa91c."),
+    ("bad", "jobs", "job panels failed", "panels", 95, "failed", "",
+     "Traceback (most recent call last):\n  File \"panels.py\", line 212, in check_all\n    raise TimeoutError(\"the panel did not answer in 20 s\")\nTimeoutError: the panel did not answer in 20 s"),
+]
 
 
 # a well-formed access token that holds nothing real and never ends: the demo panel shows a healthy connection, it is never used
@@ -183,16 +195,25 @@ def seed() -> str:
                             {"id": 2, "name": "nl-edge-1", "address": "203.0.113.21", "status": "connected", "xray": "25.3.6", "message": "", "fails": 0},
                             {"id": 3, "name": "ae-edge-1", "address": "203.0.113.71", "status": "error", "xray": "", "message": "connection timed out", "fails": 7}], created_at=now - 86400 * 30))
 
-        for level, domain, text, ref, ago in EVENTS:
-            db.add(Event(ts=now - ago * 60, level=level, domain=domain, text=text, ref=ref))
+        # oldest first, so the ids of the rows follow the time like in a real log
+        # (the three finished repair stories below are seeded without the "Started" row the log writes for a live run: it is one of these rows, at its own time)
+        starts = [(700, "Repair of de1-north2", "de1-north2"), (3100, "CPU balancing: cpu ir-north-2", "cpu ir-north-2"), (190, "Repair of ae1-north1", "ae1-north1")]
+        rows = [(e[4], e[:4] + ("", "", "")) for e in EVENTS] + [(e[4], e[:4] + e[5:]) for e in LOG_EXTRA] + [(s[0], ("info", "actions", f"Started: {s[1]}", s[2], "", "auto", "")) for s in starts]
+        for ago, (level, domain, text, ref, outcome, actor, detail) in sorted(rows, key=lambda r: -r[0]):
+            db.add(Event(ts=now - ago * 60, level=level, domain=domain, text=text, ref=ref, outcome=outcome, actor=actor, detail=detail))
 
-        db.add(ActionLog(ts=now - 700 * 60, ref="de1-north2", action="fix", source="auto", dry_run=False, ok=True, finished_at=now - 700 * 60 + 14,
-                         story=["Starting…", "de1-north2: the tunnel unit on the Iran side stopped answering.", "Restarted the units on both sides.", "The link answers again after 9 s.", "Done."]))
-        db.add(ActionLog(ts=now - 3100 * 60, ref="cpu ir-north-2", action="balance", source="auto", dry_run=False, ok=True, finished_at=now - 3100 * 60 + 31,
-                         story=["Starting…", "ir-north-2: 4 cores - one core processes 97 % of the network packets and is 88 % busy while the other 3 are 24 % busy.",
-                                "Packet steering (RPS) turned on for the network card.", "After: busiest core 60 % (was 88 %), all cores on average 31 % (was 40 %).", "Done."]))
-        db.add(ActionLog(ts=now - 190 * 60, ref="ae1-north1", action="fix", source="auto", dry_run=False, ok=False, finished_at=now - 190 * 60 + 40,
-                         story=["Starting…", "ae1-north1: the foreign server does not answer on SSH or on the tunnel port.", "Nothing can be restarted from here: the machine itself is off.", "Left for the operator."]))
+        runs = [ActionLog(ts=now - 700 * 60, ref="de1-north2", action="fix", source="auto", dry_run=False, ok=True, finished_at=now - 700 * 60 + 14,
+                          story=["Starting…", "de1-north2: the tunnel unit on the Iran side stopped answering.", "Restarted the units on both sides.", "The link answers again after 9 s.", "Done."]),
+                ActionLog(ts=now - 3100 * 60, ref="cpu ir-north-2", action="balance", source="auto", dry_run=False, ok=True, finished_at=now - 3100 * 60 + 31,
+                          story=["Starting…", "ir-north-2: 4 cores - one core processes 97 % of the network packets and is 88 % busy while the other 3 are 24 % busy.",
+                                 "Packet steering (RPS) turned on for the network card.", "After: busiest core 60 % (was 88 %), all cores on average 31 % (was 40 %).", "Done."]),
+                ActionLog(ts=now - 190 * 60, ref="ae1-north1", action="fix", source="auto", dry_run=False, ok=False, finished_at=now - 190 * 60 + 40,
+                          story=["Starting…", "ae1-north1: the foreign server does not answer on SSH or on the tunnel port.", "Nothing can be restarted from here: the machine itself is off.", "Left for the operator."])]
+
+        for r in runs:
+            r.nk_seeded = True
+            db.add(r)
+
         db.add(Gateway(server_id=by_name["ir-north-1"].id, mode="auto", ports=[], borrowed=[], installed=False))
 
         for name, interval in (("servers", 120), ("pulse", 5), ("tunnels", 60), ("tunnels-fast", 8), ("repair", 20), ("cpu-balance", 600), ("configs", 120), ("panels", 30), ("backup", 300), ("alerts", 60), ("demo", 30)):

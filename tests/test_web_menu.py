@@ -1051,11 +1051,28 @@ def test_the_light_theme_sheet_holds_only_light_rules_and_loads_last():
     assert 'html[data-mode="light"] body #modal :is(button.pri, button.primary, .cta) {' in css and "color: #fff !important;" in css
 
 
-def test_the_health_box_of_the_dashboard_keeps_each_detail_on_one_line():
-    """A long list of stale jobs was three lines high and ran over the next row: one line, an ellipsis, the whole text as the tooltip."""
-    app, css = _web("app.js"), _web("lab.css")
-    assert '<small title="${sub}">${sub}</small>' in app
-    assert "html body #page .dash-cols .dash-name small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }" in css
+def test_the_dashboard_is_one_log_box_with_search_history_and_categories():
+    """The owner (2026-12-02): the three boxes (health, problems, activity) became ONE log box - everything logged, nothing deleted, with a history, a search and categories."""
+    app, box, css, html = _web("app.js"), _web("logbox.js"), _web("logbox.css"), _web("index.html")
+    assert 'id="lb-slot"' in app and "lbMount(s)" in app and "window.lbMount" in app and "Infrastructure health" not in app and "problemsCard" not in app and "actHead" not in app
+    assert "lbShow('problems')" in app                                      # the Problems chip on top opens the rows that are problems
+    assert 'id="lb-q"' in box and "lbTab('history')" in box and "lbTab('live')" in box                                  # search, History, Live
+    assert "/api/events/summary" in box and "/api/events/export" in box and "/api/events/\" + id" in box               # the counts under the chips, the CSV, the technical detail of one row
+    assert '["failed", "Failed"' in box and '["incomplete", "Not finished"' in box                                      # failed and unfinished operations are chips of their own
+    assert "S.rows.concat(r.events)" in box and "S.fresh" in box and "document.hidden" in box                           # Load more; new rows light up; nothing is asked while the page is hidden
+    assert '<link rel="stylesheet" href="/static/logbox.css">' in html and '<script src="/static/logbox.js"></script>' in html and '<script src="/static/i18n.fa.log.js"></script>' in html
+    assert "html body #page .lb-r {" in css and "inset-inline" in css and 'html[data-mode="light"] body #page .lb {' in css          # one row grid; mirrors in Persian; has its light look
+
+
+def test_the_dashboard_has_a_small_card_beside_the_log_with_only_the_connection_of_the_tunnels():
+    """The owner (2026-12-05): next to the log box, a small dashboard that shows only the connection state of the tunnels."""
+    app, css, fa = _web("app.js"), _web("logbox.css"), _web("i18n.fa.log.js")
+    assert '<div class="dash-row"><div id="lb-slot"></div>${tunnelsCard(tl)}</div>' in app                         # the log and the card side by side, drawn from the tunnels the page already read
+    assert 'up: ["green", "Connected"]' in app and 'degraded: ["yellow", "Unstable"]' in app and 'down: ["red", "Disconnected"]' in app      # the connection, in words; "Down" is the download in the Persian dictionary
+    assert "const rank = {down: 0, degraded: 1" in app and "go('tunnels','list');state.open=${t.id};refresh()" in app    # the broken ones first; a click opens the tunnel
+    assert "tnScroll" in app                                                                                          # the page draws itself again every few seconds: the list keeps its place
+    assert "html body #page .tn-card {" in css and "html body #page .dash-row {" in css and 'html[data-mode="light"] body #page .tn-card' in css and ".tn-card { order: -1;" in css.replace("html body #page ", "")
+    assert '"Tunnel connections"' in fa and '"Disconnected"' in fa
 
 
 def test_the_page_tells_the_panel_about_its_script_errors_and_copies_the_diagnostics():

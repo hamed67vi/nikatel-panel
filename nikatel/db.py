@@ -56,7 +56,16 @@ MIGRATIONS: list[tuple[int, str, list[str] | Callable[[Session], None]]] = [
     (22, "panels.host_server_id column (the server that runs a PasarGuard panel, chosen by the owner)", lambda db: _add_column(db, "panels", "host_server_id", "INTEGER")),
     (23, "commander_runs table (created by create_all)", []),
     (24, "field_runs table (created by create_all)", []),
+    (25, "events: outcome / detail / actor / op columns - the permanent log (failed and unfinished operations, errors, who did it)", lambda db: _events_log_columns(db)),
 ]
+
+
+def _events_log_columns(db: Session) -> None:
+    """The log keeps every row for ever and is searched by category, so the columns it is read by are added to the old table, with the index of the category."""
+    for col, ddl in (("outcome", "VARCHAR(12) DEFAULT ''"), ("detail", "TEXT DEFAULT ''"), ("actor", "VARCHAR(40) DEFAULT ''"), ("op", "VARCHAR(64) DEFAULT ''")):
+        _add_column(db, "events", col, ddl)
+
+    db.execute(text("CREATE INDEX IF NOT EXISTS ix_events_domain_id ON events (domain, id)"))
 
 
 def _auto_nodes(db: Session) -> None:
@@ -158,6 +167,9 @@ def session() -> Iterator[Session]:
 def init_db() -> int:
     """Create tables, apply migrations. Returns the schema version."""
     from . import models  # noqa: F401  (registers the tables)
+    from .services import oplog
+
+    oplog.install()          # every run of the panel (repair, build, test ...) is written to the log when it starts, ends or fails
 
     e = engine()
     Base.metadata.create_all(e)

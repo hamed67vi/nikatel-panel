@@ -1195,13 +1195,16 @@ def test_a_standby_that_is_removed_makes_no_event_and_a_tunnel_that_is_removed_d
     res = builder.delete_tunnel(sid)
     assert res == ["Iran: removed", "foreign: removed"]
 
+    def news(db):          # (the log also keeps a line for every run - "Started: Removing ..." - that is the ledger of what the panel did, not news)
+        return [e for e in db.scalars(select(Event)) if not e.op.startswith("action:")]
+
     with session() as db:
-        assert db.get(Tunnel, sid) is None and db.scalars(select(Event)).all() == []                                      # a spare that is replaced is not news
+        assert db.get(Tunnel, sid) is None and news(db) == []                                                             # a spare that is replaced is not news
 
     builder.delete_tunnel(w["id"])
 
     with session() as db:
-        assert [e.ref for e in db.scalars(select(Event))] == ["qr1"]                                                      # the tunnel itself is
+        assert [e.ref for e in news(db)] == ["qr1"]                                                                       # the tunnel itself is
 
 
 # ------------------------------------------------------------------ the owner's switch, the page and the API

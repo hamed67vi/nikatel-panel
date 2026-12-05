@@ -142,16 +142,21 @@ class TunnelCheck(Base):
 
 
 class Event(Base):
-    """What the operator reads on the dashboard: one plain sentence per thing that happened."""
+    """The log of the panel (the dashboard's Log box reads it): one plain sentence per thing that happened. Rows are only ever added - nothing deletes them
+    (services/housekeeping.py keeps them for ever); a failed or an unfinished operation is a row like any other, marked by `outcome`."""
     __tablename__ = "events"
-    __table_args__ = (Index("ix_events_ts", "ts"),)
+    __table_args__ = (Index("ix_events_ts", "ts"), Index("ix_events_domain_id", "domain", "id"))
 
     id: Mapped[int] = mapped_column(primary_key=True)
     ts: Mapped[int] = mapped_column(Integer, default=now)
     level: Mapped[str] = mapped_column(String(8))         # ok | info | warn | bad
-    domain: Mapped[str] = mapped_column(String(16))       # servers | tunnels | jobs | auth | system
+    domain: Mapped[str] = mapped_column(String(16))       # servers | tunnels | jobs | security | system | api | audit ... (the category in the Log box)
     text: Mapped[str] = mapped_column(Text)
     ref: Mapped[str] = mapped_column(String(64), default="")   # the server / tunnel name it is about
+    outcome: Mapped[str] = mapped_column(String(12), default="")   # "" | failed (an operation or a request that did not work) | incomplete (it started and never finished)
+    detail: Mapped[str] = mapped_column(Text, default="")      # the technical part: the full error, the traceback, the steps of a repair
+    actor: Mapped[str] = mapped_column(String(40), default="")     # who did it: a user name, or the part of the panel (a job, the doctor ...)
+    op: Mapped[str] = mapped_column(String(64), default="")    # what produced the row: log:<logger>, http:<METHOD path>, action:<id>, job:<name> ...
 
 
 class Setting(Base):
