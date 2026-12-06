@@ -34,7 +34,7 @@ users ──> Iran server : users' port ══ an ordinary tunnel ══> middle
 
 The job `onward` looks at every route every five minutes (`onward_look`, read-only): a unit that is gone, or that points at an address the far server no longer has, is put again; a far server that does not
 answer on two looks in a row is told once (the tunnel itself is fine then: the fault is on the far server) and told again when it answers. A unit that is healthy is never touched, so the watch cuts nobody's
-connection. The tunnels that ride an onward port carry `onward: <far server>` in their record and the Tunnels page writes `→ <far server>` on their row.
+connection. The layered look (the node asked from outside) asks the FAR server for a tunnel that rides an onward port: the onward port itself is closed to the world (1.69.339). The tunnels that ride an onward port carry `onward: <far server>` in their record and the Tunnels page writes `→ <far server>` on their row.
 
 ## The ways: every road in one ranking (1.69.338)
 

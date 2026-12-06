@@ -359,6 +359,31 @@ def test_the_job_does_not_run_twice_at_once(calm):
         pathprobe._RUNNING[0] = False
 
 
+def test_the_node_of_a_chained_tunnel_is_asked_on_the_far_server(calm):
+    """(1.69.339; the owner, 2026-12-06: the middle server of the first chained tunnel was tagged "node problem" - the look knocked from outside on its onward port, which listens on 127.0.0.1 only.)"""
+    from nikatel.services import onward
+
+    _layers, _started, _spent, _calls = calm
+    w = _world(2)
+    (tid, mid), (_t1, _f1) = w["t"]
+
+    with session() as db:
+        far = Server(name="far", host="203.0.113.99", role="foreign", online=True)
+        db.add(far)
+        db.flush()
+        far_id = far.id
+        db.get(Tunnel, tid).record = {"port_mapping": f"11430:{onward.BAND[0]}"}
+
+    assert onward.hops({"a": {"via": 5, "to": 9, "ports": [[36000, 1820], [36001, 8680]]}, "b": {"via": 6, "to": 9, "ports": [[36000, 443]]}}) == {(5, 36000): (9, 1820), (5, 36001): (9, 8680), (6, 36000): (9, 443)}
+    assert onward.hops({}) == {} and onward.hops(None) == {}
+    st.put("onward", {"routes": {f"{mid}:{far_id}": {"via": mid, "to": far_id, "host": "203.0.113.99", "ports": [[onward.BAND[0], 8680]]}}})
+    items = {i["name"]: i for i in pathprobe.plan()}
+    assert (items["t0"]["foreign_host"], items["t0"]["target"], items["t0"]["foreign_id"]) == ("203.0.113.99", 8680, far_id)          # the far server's own node, on its own port
+    assert (items["t1"]["foreign_host"], items["t1"]["target"]) == ("203.0.113.51", 8680)                                             # an ordinary tunnel: as before
+    st.put("onward", {"routes": {f"{mid}:{far_id + 50}": {"via": mid, "to": far_id + 50, "host": "203.0.113.98", "ports": [[onward.BAND[0], 8680]]}}})
+    assert [i["name"] for i in pathprobe.plan()] == ["t1"]                                                                            # the far server is gone: nothing to knock on
+
+
 def test_the_job_is_registered_and_the_module_is_in_the_architecture():
     from pathlib import Path
 

@@ -147,6 +147,11 @@ def riders(routes: dict, tunnels: list[dict], names: dict[int, str]) -> dict[int
     return out
 
 
+def hops(routes: dict) -> dict[tuple[int, int], tuple[int, int]]:
+    """Pure (1.69.339): {(middle server id, onward port): (far server id, port of the far server)} - where a port that a tunnel forwards to on a middle server really ends."""
+    return {(int(r["via"]), int(lp)): (int(r["to"]), int(t)) for r in (routes or {}).values() for lp, t in r.get("ports") or []}
+
+
 # ------------------------------------------------------------------ the routes
 def _routes() -> dict:
     return {k: dict(v) for k, v in (st.get("onward").get("routes") or {}).items()}

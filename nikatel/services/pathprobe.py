@@ -212,9 +212,10 @@ def _remote(node: Node, host: str, ports: list[int], sni: str) -> dict[int, dict
 
 def plan() -> list[dict]:
     """The user ports to look at: one item per (tunnel, port of a config that rides it) - {tunnel_id, name, iran_id, iran_host, ..., listen, target, sni, grade}. Only configs whose port the tunnel forwards (a CDN name's port is the CDN's)."""
-    from . import userq
+    from . import onward, userq
 
     items: dict[tuple, dict] = {}
+    hops = onward.hops(onward._routes())          # (1.69.339) a tunnel that rides an onward port: its node is the FAR server
 
     with session() as db:
         cfgs, placed = userq._placement(db)
@@ -238,9 +239,20 @@ def plan() -> list[dict]:
             if not sni or len(sni) > 99:
                 continue
 
+            fid, fhost, target = t.foreign_server_id, t.foreign.host, node_target(t.record, listen)
+            far = hops.get((fid, target))
+
+            if far is not None:          # (1.69.339: the owner, 2026-12-06 - the first chained tunnel got its healthy middle server tagged "node problem": the look knocked from outside on the onward
+                srv = db.get(Server, far[0])          # port, which listens on 127.0.0.1 only. The node that port leads to is on the far server: that one is asked, and that one is tagged when it fails)
+
+                if srv is None:
+                    continue
+
+                fid, fhost, target = srv.id, srv.host, far[1]
+
             key = (t.id, listen, sni)
-            items.setdefault(key, {"tunnel_id": t.id, "name": t.name, "iran_id": t.iran_server_id, "iran_host": t.iran.host, "iran_user": t.iran.ssh_user, "iran_port": t.iran.ssh_port, "foreign_id": t.foreign_server_id,
-                                   "foreign_host": t.foreign.host, "listen": listen, "target": node_target(t.record, listen), "sni": sni, "protected": is_protected(t),
+            items.setdefault(key, {"tunnel_id": t.id, "name": t.name, "iran_id": t.iran_server_id, "iran_host": t.iran.host, "iran_user": t.iran.ssh_user, "iran_port": t.iran.ssh_port, "foreign_id": fid,
+                                   "foreign_host": fhost, "listen": listen, "target": target, "sni": sni, "protected": is_protected(t),
                                    "grade": str(((t.record or {}).get("ux") or {}).get("grade") or ""), "was": str(((t.record or {}).get("layers") or {}).get("state", {}).get("code") or "")})
 
     return sorted(items.values(), key=lambda x: (x["tunnel_id"], x["listen"]))[:MAX_PORTS]

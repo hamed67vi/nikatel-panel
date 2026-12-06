@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.69.339 - A chained tunnel no longer gets its healthy middle server tagged "node problem"
+
+> به زبان ساده: اولین tunnel دوتکه باعث شد panel روی server وسط برچسب «node problem» بزند، در حالی که node آن server سالم بود. panel از بیرون به port ادامه در می‌زد که عمداً فقط از داخل خود server باز است. حالا برای چنین tunnel از server مقصد می‌پرسد که node واقعی همان‌جا است.
+> In short: `pathprobe.plan` resolves the node of a tunnel that rides an onward port to the far server (`onward.hops`): its address, its port, and its id for the tag.
+
+Seen by the owner on 2026-12-06 on the Tunnels page: the row of the first chained tunnel showed «⚠ node problem» on its middle server. The layered look had asked eight TLS handshakes of the middle server's onward port from outside; that port listens on 127.0.0.1 only (by design), so every one was refused, and with the eight good answers of the server's own node the tag said «8 of 16».
+
+- `onward.hops` (pure): {(middle server, onward port): (far server, its port)}.
+- `pathprobe.plan`: a port that a tunnel forwards to an onward port is looked at on the far server - the node the users really reach - and a failing node there tags the far server, not the middle one. A route whose far server is gone is not looked at.
+
 ## 1.69.338 - Ways: every road to a foreign server in one ranking, and the best road in two pieces built with one call
 
 > به زبان ساده: حالا Doctor همهٔ راه‌های رسیدن به یک server خارجی را کنار هم می‌گذارد و رتبه می‌دهد: راه مستقیم که server ایران شروع می‌کند، راه مستقیم که server خارجی شروع می‌کند، و راه دوتکه از هر server خارجی سالم. برای serverهای فیلترشده روزی یک بار این فهرست را در Events می‌نویسد، و بهترین راه دوتکه با یک دستور ساخته می‌شود.
