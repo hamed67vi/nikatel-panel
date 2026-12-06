@@ -13,7 +13,7 @@ import re
 import threading
 import time
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Panel, Profile, Server, Setting
@@ -369,6 +369,24 @@ def rename_nodes_tag(db: Session) -> int:
 
     return n
 
+def _keep_server_listed(db: Session, node_name) -> None:
+    """(1.69.340) The page lists a server through its profile, and the server of a node through the NODE's profile: when the node is deleted in PasarGuard its profile goes off the page - and the server it ran on, which the
+    panel still watches and holds in its inventory, had no profile of its own and vanished from the page (PTR02, 2026-12-06: the owner could not see it to delete it). The server that has the node's name gets its
+    own profile when it has none. Nothing is guessed: no name, or no server of that name, does nothing."""
+    name = str(node_name or "").strip()
+
+    if not name:
+        return
+
+    s = db.scalar(select(Server).where(func.lower(Server.name) == name.lower()))
+
+    if s is None or db.scalar(select(Profile.id).where(Profile.server_id == s.id)) is not None:
+        return
+
+    ensure_server(db, s)
+    emit(db, "info", "servers", f"Server {s.name} stays on the Lab page: its node left the panel, the server did not.", s.name)
+
+
 def drop_gone_nodes(db: Session, panel: Panel, names: dict[str, str] | None = None) -> int:
     """A node that was taken out of the PasarGuard panel itself goes off the Lab page too (the owner: "I deleted the node in PasarGuard and it stayed here"): the profiles of this panel whose node the panel
     no longer has are removed (nothing is changed anywhere). `names` = the names the nodes had at the last check, for the event. Call it only after a good read of the node list. Returns how many."""
@@ -381,6 +399,7 @@ def drop_gone_nodes(db: Session, panel: Panel, names: dict[str, str] | None = No
     for p in gone:
         name = (names or {}).get(str(p.node_id)) or f"node {p.node_id}"
         emit(db, "info", "servers", f"Node {name} is not in the panel {panel.name} any more: taken off the Lab page.", name)
+        _keep_server_listed(db, (names or {}).get(str(p.node_id)))
         db.delete(p)
 
     if gone:

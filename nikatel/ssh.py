@@ -135,6 +135,7 @@ echo "CONN=$(ss -tan state established 2>/dev/null | tail -n +2 | wc -l)"
 echo "HOST=$(hostname) $(uname -r)"
 echo "TOP=$(ps -eo comm=,pcpu= --sort=-pcpu 2>/dev/null | head -1)"
 echo "ABUSE=$(iptables -S abuse-defender 2>/dev/null | grep -c DROP)"
+echo "V6=$(ip -6 addr show scope global 2>/dev/null | grep -c inet6)"
 echo "MZNODE=$(command -v docker >/dev/null 2>&1 && timeout 3 docker ps --format '{{.Names}} {{.Status}}' 2>/dev/null | grep -ci 'marzban-node.* Up')"
 """, {}),
 
@@ -2525,6 +2526,38 @@ systemctl disable --now abuse-defender-update.timer >/dev/null 2>&1 || true; rm 
 rm -f /root/abuse-defender*.sh /etc/cron.d/abuse-defender*
 if [ -s /etc/iptables/rules.v4 ]; then t=$(mktemp); grep -v -E '^(:abuse-defender|-A OUTPUT -j abuse-defender|-A abuse-defender)' /etc/iptables/rules.v4 > "$t" || true; iptables-restore --test < "$t" 2>/dev/null && cat "$t" > /etc/iptables/rules.v4; rm -f "$t"; fi
 echo ABUSE_REMOVED
+""", {}),
+
+    # (1.69.340) IPv6 off on an exit server (services/noipv6.py, the owner's leak list of 2026-12-06): a sysctl file that survives a reboot (all and default off, the loopback left alone), the old addresses and routes kept in a
+    # file, then CHECKED - as many listening sockets and xray processes as before, and the server still reaches the internet over IPv4 - and put back by itself when a check fails.
+    # Prints "IPV6_OFF changed|same|reverted|failed|skipped ...".
+    "ipv6_off": (r"""F=/etc/sysctl.d/99-nikatel-noipv6.conf
+A=$(sysctl -n net.ipv6.conf.all.disable_ipv6 2>/dev/null) || { echo "IPV6_OFF skipped this kernel has no IPv6 switch"; exit 0; }
+V6=$(ip -6 addr show scope global 2>/dev/null | grep -c inet6)
+if [ -f "$F" ] && [ "$A" = 1 ] && [ "$V6" = 0 ]; then echo "IPV6_OFF same"; exit 0; fi
+BK=/root/nikatel-ipv6-before-$(date -u +%Y%m%d-%H%M%S).txt
+OD=$(sysctl -n net.ipv6.conf.default.disable_ipv6 2>/dev/null || echo 0)
+{ date -u; echo "--- ip -6 addr"; ip -6 addr; echo "--- ip -6 route"; ip -6 route; echo "--- sysctl"; sysctl net.ipv6.conf.all.disable_ipv6 net.ipv6.conf.default.disable_ipv6 net.ipv6.conf.lo.disable_ipv6; echo "--- listeners"; ss -ltnH | awk '{print $4}' | sort; } > "$BK" 2>&1
+L0=$(ss -ltnH | wc -l); X0=$(pgrep -cx xray || true)
+cat > "$F" <<'EOS'
+# nikatel: no IPv6 on an exit server - every name and address goes out over IPv4 only (the owner's DNS / IPv6 leak list, 2026-12-06). Done by the Doctor (services/noipv6.py).
+# Undo: remove this file, `sysctl -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0`, then bring the network up again so the addresses come back
+# (systemctl restart systemd-networkd on netplan hosts, ifdown eth0 && ifup eth0 on ifupdown hosts); the addresses and routes of before are in /root/nikatel-ipv6-before-*.txt
+net.ipv6.conf.all.disable_ipv6 = 1
+net.ipv6.conf.default.disable_ipv6 = 1
+net.ipv6.conf.lo.disable_ipv6 = 0
+EOS
+if ! sysctl -q -p "$F" >/dev/null 2>&1; then rm -f "$F"; sysctl -q -w net.ipv6.conf.all.disable_ipv6="$A" net.ipv6.conf.default.disable_ipv6="$OD" >/dev/null 2>&1; echo "IPV6_OFF failed the kernel refused the setting"; exit 0; fi
+sleep 2
+L1=$(ss -ltnH | wc -l); X1=$(pgrep -cx xray || true); V6=$(ip -6 addr show scope global 2>/dev/null | grep -c inet6)
+H=$(curl -4 -s -m 8 -o /dev/null -w '%{http_code}' https://example.com 2>/dev/null || true)
+if [ "$L1" -ge "$L0" ] && [ "$X1" -ge "$X0" ] && [ "$H" = 200 ]; then
+  echo "IPV6_OFF changed v6=$V6 listeners=$L0/$L1 xray=$X0/$X1"
+else
+  rm -f "$F"; sysctl -q -w net.ipv6.conf.all.disable_ipv6="$A" net.ipv6.conf.default.disable_ipv6="$OD" >/dev/null 2>&1
+  systemctl is-active systemd-networkd >/dev/null 2>&1 && systemctl restart systemd-networkd >/dev/null 2>&1
+  echo "IPV6_OFF reverted listeners=$L0/$L1 xray=$X0/$X1 https=${H:-none}"
+fi
 """, {}),
 
     # shop bot: one UPDATE/INSERT with validated values (statement chosen here, values are quoted by the regexes)
