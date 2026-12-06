@@ -1823,9 +1823,21 @@ def _best_kind(aid: int, snap: dict, target: dict, cache: dict, first_ok: bool =
 FAST_KIND = True     # (1.69.262) a dead server's tunnel is built as the type it has, without a test first, when nothing in the Doctor's knowledge puts another type before it
 
 
+def _reverse_pick(iran_id: int, foreign_id: int, old: str) -> dict | None:
+    """(1.69.336) `knowledge.reverse_pick` for the pair of a move; None when the Doctor's memory cannot be read (that must not stop a move: the tunnel's own type is built, as before)."""
+    from . import knowledge, license
+
+    try:
+        return knowledge.reverse_pick(knowledge.pair(iran_id, foreign_id), old, int(time.time()), license.tunnel_kind_allowed, autopilot.BETTER_BY)
+    except Exception:      # noqa: BLE001 - what is known that cannot be read must not stop a move
+        return None
+
+
 def _fast_kind(aid: int, snap: dict, target: dict) -> str:
     """The type to build AT ONCE for a tunnel of a server that is off: the type it has now, when the Doctor's own order for the new pair puts that type FIRST (`knowledge.plan_for`: nothing known against it, nothing known
-    better). A test of a type is a temporary tunnel of about a minute, one at a time for the whole panel - on 2026-11-13 it was a third of every tunnel's move. '' = test as before (another type comes first, or nothing is known)."""
+    better). A test of a type is a temporary tunnel of about a minute, one at a time for the whole panel - on 2026-11-13 it was a third of every tunnel's move. '' = test as before (another type comes first, or nothing is known).
+    (1.69.334) A target only the foreign server reaches: the tunnel's own type at once when it is one the foreign server dials - (1.69.336) unless the Doctor's last test of that pair says it did not pass there and
+    another type that needs no dial from Iran did clearly better (`knowledge.reverse_pick`): then that one."""
     if not FAST_KIND or not PICK_BEST:
         return ""
 
@@ -1834,6 +1846,14 @@ def _fast_kind(aid: int, snap: dict, target: dict) -> str:
     old = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
 
     if target.get("reverse_only") and knowledge.dial_side(old) == "foreign":          # (1.69.334)
+        pick = _reverse_pick(target["id"], snap["foreign_id"], old)
+
+        if pick:          # (1.69.336: the Doctor tested this very pair, the tunnel's own type did not pass there and another type did clearly better)
+            was = f"scored {pick['old_score']}" if pick["old_score"] is not None else "did not build"
+            autopilot._say(aid, f"{snap['name']}: {pick['kind']} is built at once, not {old} - nothing that starts on {target['name']} reaches {snap.get('foreign_name') or 'the foreign server'}, and in the Doctor's last test "
+                                f"of this pair {old} {was} and {pick['kind']} scored {pick['score']} (the server is off: no test first).")
+            return pick["kind"]
+
         autopilot._say(aid, f"{snap['name']}: {old} is built at once - nothing that starts on {target['name']} reaches {snap.get('foreign_name') or 'the foreign server'}, and {old} is a type the foreign server dials, as the tunnel "
                             "runs now (the server is off: no test first).")
         return old

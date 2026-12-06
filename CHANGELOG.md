@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.69.336 - A move to an Iran server only the foreign server reaches builds the type that tested best there
+
+> به زبان ساده: وقتی tunnel یک server خارجی فیلترشده باید به server ایرانی دیگری برود که فقط از سمت خارج دیده می‌شود، Doctor همان نوع فعلی tunnel را فوری می‌ساخت. شبی که نسخهٔ قبل فعال شد test خود Doctor نشان داد آن نوع روی جفت تازه خوب جواب نمی‌دهد و چند نوع دیگر بهترند. حالا Doctor قبل از ساختن، نتیجهٔ آخرین test همان جفت را می‌خواند و اگر نوع فعلی آنجا قبول نشده و نوع دیگری به‌روشنی بهتر بوده، همان نوع بهتر را می‌سازد.
+> In short: `_fast_kind` on a `reverse_only` target reads the Doctor's last test of that very pair (`knowledge.reverse_pick`); the tunnel's own type is still built at once unless it did not pass there and another type that needs no dial from Iran scored `BETTER_BY` points more.
+
+Seen on the live panel the night 1.69.334 went live (2026-12-06): the reach scout found one more Iran server that the filtered foreign server reaches and surveyed the pair. Every type the foreign server dials was built but with a jumpy delay and no data in the small pull (score 15), the kernel links over tcpmux were steady (score 34), the UDP links passed nothing. A failover would still have built the tunnel's own type there at once, because 1.69.334 never read what the survey had found.
+
+- **`knowledge.reverse_pick`** (pure, tested): only when the tunnel's own type was tested on the pair less than 14 days ago and did not pass - the best other type that was built and scored there in that time, that the Iran server does not have to dial, that the cores run and the licence allows, when it scored 10 points more (a type that did not build counts as 0). A full test and a delay-only test are not compared; a tie goes by the standard order. Its own type passed there, was never tested there, or nothing is clearly better: the type stays the same.
+- **`failover._fast_kind`**: on a target only the foreign server reaches it builds that pick at once and says why in the story; when that build does not come up, the types are tested as before (without the ones the Iran server would dial). Memory that cannot be read changes nothing.
+
 ## 1.69.335 - A page left open across an Update loads itself again, so it never goes on showing the old screens
 
 > به زبان ساده: بعد از Update، صفحه‌ای که از قبل در مرورگر باز بود همان نسخهٔ قدیمی را نشان می‌داد، چون فقط صفحه‌ای که تازه باز شود فایل‌های جدید را می‌گیرد. برای همین سه باکس قدیمی داشبورد بعد از Update هنوز روی صفحه مانده بود. حالا هر صفحه هر یک دقیقه از پنل می‌پرسد «فایل‌ها عوض شده‌اند؟» و اگر عوض شده باشند، خودش را دوباره بارگذاری می‌کند. اگر یک پنجره باز باشد یا در یک فیلد چیزی تایپ شده باشد، صفحه صبر می‌کند و نواری با دکمهٔ «Reload now» نشان می‌دهد؛ بعد از تمام شدن آن کار، صفحه خودش تازه می‌شود.

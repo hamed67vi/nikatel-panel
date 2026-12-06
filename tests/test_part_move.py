@@ -183,3 +183,60 @@ def test_a_target_only_the_foreign_server_reaches_gets_a_type_the_foreign_server
     failover._test_pair(1, wss, p["target"], "bp:wss", True)
     failover._test_pair(1, wss, plain["target"], "bp:wss", True)
     assert tested == [["bp:wss", "tcpmux", "bp:tcpmux"], ["bp:wss", "bpd:pck", "tcpmux", "chisel:fwd", "bp:tcpmux"]]
+
+
+def _last(score, now, ok=False, measured=True, age=3600, measure="latency", **more):
+    return {"last": {"ok": ok, "measured": measured, "at": now - age, "measure": measure, "score": score, "error": "", **more}}
+
+
+def test_the_type_the_doctor_measured_best_on_a_pair_only_the_foreign_server_reaches():
+    """(1.69.336) The night 1.69.334 went live the survey of such a pair gave the types the foreign server dials 15 and the kernel links over tcpmux 34: the choice reads that - and only that."""
+    from nikatel.services import knowledge
+
+    now = int(time.time())
+    night = {"bp:wss": _last(15, now), "bp:tcp": _last(15, now), "ipip:tcpmux": _last(34, now), "gretap:tcpmux": _last(33, now), "bpd:pck": _last(60, now, ok=True), "fou:tcpmux": _last(None, now, measured=False)}
+    assert knowledge.dial_side("bpd:pck") == "iran" and knowledge.dial_side("ipip:tcpmux") == "" and knowledge.dial_side("tcpmux") == ""
+    assert knowledge.reverse_pick({"kinds": night}, "bp:wss", now) == {"kind": "ipip:tcpmux", "score": 34, "old_score": 15, "at": now - 3600}      # (never the type the Iran server would have to dial, however it scored)
+    assert knowledge.reverse_pick({"kinds": {**night, "ipip:tcpmux": _last(24, now), "gretap:tcpmux": _last(20, now)}}, "bp:wss", now) is None          # not clearly better: the type stays
+    assert knowledge.reverse_pick({"kinds": {**night, "bp:wss": _last(52, now, ok=True)}}, "bp:wss", now) is None                                       # its own type passed there: it stays
+    assert knowledge.reverse_pick({"kinds": {k: v for k, v in night.items() if k != "bp:wss"}}, "bp:wss", now) is None                                  # its own type was never tested there
+    old = knowledge.FAIL_FRESH + 60
+    assert knowledge.reverse_pick({"kinds": {**night, "bp:wss": _last(15, now, age=old)}}, "bp:wss", now) is None                                       # an old test of its own type says nothing
+    assert knowledge.reverse_pick({"kinds": {**night, "ipip:tcpmux": _last(34, now, age=old)}}, "bp:wss", now)["kind"] == "gretap:tcpmux"               # an old test of another type does not count
+    assert knowledge.reverse_pick({"kinds": {**night, "bp:wss": _last(None, now, measured=False)}}, "bp:wss", now) == {"kind": "ipip:tcpmux", "score": 34, "old_score": None, "at": now - 3600}
+    assert knowledge.reverse_pick({"kinds": {**night, "bp:wss": _last(None, now, measured=False, skipped="server")}}, "bp:wss", now) is None           # not tested at all (a server went off): nothing is known
+    assert knowledge.reverse_pick({"kinds": night}, "bp:wss", now, lambda k: k != "ipip:tcpmux")["kind"] == "gretap:tcpmux"                           # what the licence does not allow is not built
+    assert knowledge.reverse_pick({"kinds": {**night, "ipip:tcpmux": _last(45, now, measure="full"), "gretap:tcpmux": _last(20, now)}}, "bp:wss", now) is None      # a full test and a delay-only one are not compared
+    assert knowledge.reverse_pick({"kinds": {"bp:wss": _last(15, now), "bp:tcp": _last(30, now), "tcpmux": _last(30, now)}}, "bp:wss", now)["kind"] == "tcpmux"    # a tie: the standard order
+    assert knowledge.reverse_pick({"kinds": night}, "bp:wss", now, by=25) is None
+    assert knowledge.reverse_pick(None, "bp:wss", now) is None and knowledge.reverse_pick({}, "bp:wss", now) is None
+
+
+def test_the_move_to_a_target_only_the_foreign_server_reaches_builds_the_type_measured_best_there(monkeypatch):
+    """(1.69.336) `_fast_kind` on such a target: the tunnel's own type as before - unless the Doctor's last test of the pair says it did not pass there and another type did clearly better."""
+    from nikatel.services import knowledge, license
+
+    now = int(time.time())
+    said, book = [], {}
+    monkeypatch.setattr(failover, "PICK_BEST", True)
+    monkeypatch.setattr(failover, "FAST_KIND", True)
+    monkeypatch.setattr(autopilot, "_say", lambda aid, line, done=None, ok=None: said.append(line))
+    monkeypatch.setattr(license, "tunnel_kind_allowed", lambda k: True)
+    monkeypatch.setattr(knowledge, "pair", lambda i, f: book[(i, f)])
+    target = {"id": 102, "name": "B", "reverse_only": True}
+    wss = {"name": "t1", "type": "backpack", "transport": "wss", "record": {}, "foreign_id": 9, "foreign_name": "fx"}
+    book[(102, 9)] = {"kinds": {"bp:wss": _last(15, now), "ipip:tcpmux": _last(34, now)}}
+    assert failover._fast_kind(1, wss, target) == "ipip:tcpmux"
+    assert "ipip:tcpmux is built at once, not bp:wss" in said[-1] and "bp:wss scored 15 and ipip:tcpmux scored 34" in said[-1] and "reaches fx" in said[-1]
+    monkeypatch.setattr(license, "tunnel_kind_allowed", lambda k: k != "ipip:tcpmux")
+    assert failover._fast_kind(1, wss, target) == "bp:wss" and "a type the foreign server dials" in said[-1]
+    monkeypatch.setattr(license, "tunnel_kind_allowed", lambda k: True)
+    book[(102, 9)] = {"kinds": {"bp:wss": _last(None, now, measured=False), "ipip:tcpmux": _last(34, now)}}
+    assert failover._fast_kind(1, wss, target) == "ipip:tcpmux" and "bp:wss did not build and ipip:tcpmux scored 34" in said[-1]
+    book[(102, 9)] = {"kinds": {"bp:wss": _last(55, now, ok=True), "ipip:tcpmux": _last(70, now, ok=True)}}
+    assert failover._fast_kind(1, wss, target) == "bp:wss" and "a type the foreign server dials" in said[-1]      # it passed there: the type stays the same
+    book.clear()
+    assert failover._fast_kind(1, wss, target) == "bp:wss"                                                         # the memory cannot be read: as before
+    book[(102, 9)] = {"kinds": {"bp:wss": _last(15, now), "ipip:tcpmux": _last(34, now)}}
+    monkeypatch.setattr(knowledge, "plan_for", lambda i, f, cur, a, b, now=None: (["tcpmux", "bp:wss"], []))
+    assert failover._fast_kind(1, wss, {"id": 102, "name": "B"}) == ""                                             # an ordinary target: the Doctor's order decides, as before

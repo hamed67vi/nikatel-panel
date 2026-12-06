@@ -707,6 +707,48 @@ def dial_side(kind: str) -> str:
     return "iran" if kind in FORWARD_KINDS or kind in CARRIED_FORWARD else "foreign" if kind in REVERSE_KINDS or kind in CARRIED_REVERSE else ""
 
 
+def reverse_pick(pair: dict | None, old: str, now: int, allowed=lambda k: True, by: int = 10) -> dict | None:
+    """Pure (1.69.336): the type to build instead of `old` on a pair where nothing the Iran server starts reaches the foreign server, by the Doctor's own last tests of THAT pair - or None, and `old` is built.
+    Only when `old` was tested on this pair less than FAIL_FRESH ago and did NOT pass (it scored under the line, or it did not build): then the best other type that was built and scored there in that time, that the
+    Iran server does not have to dial (`dial_side`), that the cores of today run and the licence allows, when it scored `by` points more than `old` (a type that did not build counts as 0). Two tests are compared only
+    when they measured the same thing (a full test and a delay-only one are not comparable); a tie goes by the standard order. `old` passed there, was never tested there, or nothing is clearly better: None -
+    the type stays the same, as the owner asked for every move. {"kind", "score", "old_score" (None: it did not build), "at"}."""
+    from .license import RETIRED_KINDS
+
+    kinds = (pair or {}).get("kinds") or {}
+
+    def fresh(k: str) -> dict | None:
+        last = (kinds.get(k) or {}).get("last") or {}
+        return last if last and not last.get("skipped") and now - int(last.get("at") or 0) < FAIL_FRESH else None
+
+    mine = fresh(old)
+
+    if mine is None or mine.get("ok"):
+        return None
+
+    built = bool(mine.get("measured")) and mine.get("score") is not None
+    base = float(mine["score"]) if built else 0.0
+    pool = []
+
+    for k in kinds:
+        last = fresh(k)
+
+        if k == old or last is None or not last.get("measured") or last.get("score") is None or dial_side(k) == "iran" or k in RETIRED_KINDS or not allowed(k):
+            continue
+
+        if built and last.get("measure") != mine.get("measure"):
+            continue
+
+        if float(last["score"]) >= base + by:
+            pool.append((k, last))
+
+    if not pool:
+        return None
+
+    k, last = min(pool, key=lambda x: (-float(x[1]["score"]), PRIOR.index(x[0]) if x[0] in PRIOR else 99, x[0]))
+    return {"kind": k, "score": last["score"], "old_score": mine["score"] if built else None, "at": int(last.get("at") or 0)}
+
+
 READY_SCORE = 50                  # a type that scored at least this on its last test carries users well enough to be a way out of a cut
 CUT_SCENARIOS = (("iran_cut", FORWARD_KINDS), ("foreign_cut", REVERSE_KINDS), ("both_cut", frozenset()))          # (the Iran server cut from abroad: only the types where IT dials out stay possible; the foreign server filtered from Iran: only the types where the foreign server dials in; both: no dial at all)
 
