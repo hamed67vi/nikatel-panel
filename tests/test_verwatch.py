@@ -35,7 +35,7 @@ const mkEl = () => {
   return el;
 };
 const stamped = sc.stamps.map(v => ({getAttribute: k => k === "src" ? "/static/x.js?v=" + v : null}));
-const plain = [{getAttribute: k => k === "src" ? "/static/patch.js" : null}, {getAttribute: k => k === "href" ? "/static/field.css" : null}];
+const plain = [{getAttribute: k => k === "src" ? "/static/patch.js" : null}, {getAttribute: k => k === "href" ? "/static/lab.css" : null}];
 const document = {
   hidden: false,
   querySelectorAll: () => [...stamped, ...plain],

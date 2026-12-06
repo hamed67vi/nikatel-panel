@@ -1,7 +1,7 @@
 """API tokens: the sign-in of a machine (a script, a Telegram bot, an AI agent) - docs/api.md section 3.
 
 A token is `nkt_` plus 40 random characters, shown ONCE when it is made; the panel keeps only its SHA-256. Each token has a scope:
-`read` (GET only), `act` (also the routes that start work on servers), `admin` (everything, including settings, tokens, sign-in and the log), `field` (1.69.231: the Iran test kit - it may send the result of a run, POST /api/field/ingest, and read its live list, GET /api/field/manifest, and nothing else).
+`read` (GET only), `act` (also the routes that start work on servers), `admin` (everything, including settings, tokens, sign-in and the log). (The scope `field` of 1.69.231 - 1.69.342, the Iran test kit, is gone with the Field test: a token that still has it is denied everything except who it is and `/api/health`.)
 A token can be revoked; every use moves `last_used_at` (at most once a minute). `allowed` is pure and tested."""
 from __future__ import annotations
 
@@ -16,12 +16,10 @@ from sqlalchemy import select
 from ..db import session
 from ..models import ApiToken
 
-SCOPES = ("read", "act", "admin", "field")
-FIELD_PATH = "/api/field/ingest"
-FIELD_MANIFEST = "/api/field/manifest"
+SCOPES = ("read", "act", "admin")
 PREFIX = "nkt_"
 ADMIN_PATHS = ("/api/auth", "/api/tokens", "/api/settings", "/api/license", "/api/system", "/api/logs", "/api/dns/accounts", "/api/shopbot/query", "/api/shopbot/table",
-               "/api/backup", "/api/nodes/user-key", "/api/servers/add-many", "/api/shopbot/settings", "/api/shopbot/payment-keys", "/api/commander", "/api/field/testers")      # (a backup restores the sign-in itself; the user key is the PRIVATE key; add-many takes SSH passwords; the bot settings hold its payment keys; the phone assistant is driven by the owner's own phone: a read or act token may not drive it)
+               "/api/backup", "/api/nodes/user-key", "/api/servers/add-many", "/api/shopbot/settings", "/api/shopbot/payment-keys", "/api/commander")      # (a backup restores the sign-in itself; the user key is the PRIVATE key; add-many takes SSH passwords; the bot settings hold its payment keys; the phone assistant is driven by the owner's own phone: a read or act token may not drive it)
 ADMIN_RE = (re.compile(r"/api/servers/\d+/(console|connect|launcher|password)"), re.compile(r"/api/jobs/[^/]+/enabled"))      # (a root shell on a server, an SSH password - to give one or to CHANGE it -, a launcher with the key, and the switch that pauses a background job (pausing `alerts` or `servers` makes the panel blind): the signed-in admin only)
 ADMIN_WRITE_RE = (re.compile(r"/api/panels(/\d+(/forget-login)?)?"),)      # a panel is added, changed or removed (its API key, its login, its address) by the signed-in admin only; READING it and every action of its own stay open to `read` and `act` (review 2026-10-16)
 _LAST_USED: dict[int, float] = {}
@@ -33,8 +31,8 @@ def allowed(scope: str, method: str, path: str) -> bool:
     if scope == "admin" or path in ("/api/auth/me", "/api/health"):          # every token may ask who it is
         return True
 
-    if scope == "field":                                      # a file that leaves the owner's hands (the kit of a person in Iran): ONE route, never a read
-        return (method.upper() == "POST" and path == FIELD_PATH) or (method.upper() == "GET" and path == FIELD_MANIFEST)
+    if scope not in SCOPES:                                   # a token of a scope that is gone (`field`): it may do nothing
+        return False
 
     if any(path == p or path.startswith(p + "/") for p in ADMIN_PATHS) or any(rx.fullmatch(path) for rx in ADMIN_RE):
         return False
@@ -70,7 +68,7 @@ def create(name: str, scope: str, by: str = "admin") -> tuple[str, dict]:
         raise ValueError("give the token a name (what will use it)")
 
     if scope not in SCOPES:
-        raise ValueError("the scope must be read, act, admin or field")
+        raise ValueError("the scope must be read, act or admin")
 
     token = PREFIX + secrets.token_urlsafe(30)
 

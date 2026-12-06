@@ -1,4 +1,4 @@
-/* The L2TP tab of Network (l2tp.js, 1.69.241): the same quiet glass look as the Field test tab - a slim bar of chips, a table of accounts (cards on a phone), a coloured dot for every state - and the windows of an account (New, Edit, Details, Servers),
+/* The L2TP tab of Network (l2tp.js, 1.69.241): the same quiet glass look as the other Network tabs - a slim bar of chips, a table of accounts (cards on a phone), a coloured dot for every state - and the windows of an account (New, Edit, Details, Servers),
    which are windows of their own, never a box over the table. Colours are the panel's own (--ok, --warn, --bad). */
 .l2-app, .l2-dlg { --l2-line: color-mix(in srgb, currentColor 12%, transparent); --l2-fill: color-mix(in srgb, currentColor 5%, transparent); --l2-mut: color-mix(in srgb, currentColor 58%, transparent); --l2-hi: color-mix(in srgb, currentColor 11%, transparent); }
 .l2-app { display: grid; gap: 10px; font: 12.5px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; letter-spacing: -.006em; font-variant-numeric: tabular-nums; }

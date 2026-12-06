@@ -76,7 +76,7 @@ def test_the_menu_of_the_lite_edition():
     assert """document.querySelectorAll('#nav a[data-page="dashboard"]').forEach(a => { if (LITE) { a.classList.add("nav-off");""" in APP      # the Dashboard: grey and shut
     assert 'pgpanel: LITE ? [] : of("pgpanel"),' in APP                         # and no group of its tabs under the missing item
     sub = APP.split("const SUB = {", 1)[1].split("\n};", 1)[0]
-    assert '...(LITE ? [] : [["field", "📡 Field test", ""]])' in sub and sub.count('"📡 Field test"') == 1
+    assert "Field test" not in sub and '"field"' not in sub          # (the Field test tab was removed in 1.69.344)
     assert 'const L2TP_UI = SECTIONS.has("l2tp") && !LITE;' in APP              # L2TP is not in the limited edition, token or not
     for kept in ('["list", "⇄ Tunnel manager"', '["repairs", "🩺 Tunnel Doctor"', '["dns", "🌐 CDN"', '["lab", "All"'):
         assert kept in sub

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.344 - The Field test section is removed: the Network tab, its page, its API routes, the three services behind it and the token scope of its kit
+
+> به زبان ساده: بخش «Field test» که زیر Network بود کلاً حذف شد: خود tab، صفحه‌اش، routeهای API، سه service پشتش (دریافت نتیجهٔ kit، فهرست زندهٔ kit و سازندهٔ kit برای آدم‌ها)، model مربوط و خط «آنچه kit از یک شبکهٔ واقعی دیده» در گزارش Doctor. دادهٔ ذخیره‌شده دست نخورد: جدول `field_runs`، کلید `field` در تنظیمات و tokenهای با scope `field` هنوز در database هستند ولی دیگر هیچ کاری نمی‌توانند بکنند. kitهایی که قبلاً برای آدم‌ها فرستاده شده بودند دیگر نتیجه‌ای به panel نمی‌فرستند (پاسخشان 404 است). اگر پشیمان شدید، برگرداندن همین commit (`git revert`) همه‌چیز را برمی‌گرداند.
+> In short: the Field test (the Iran test kit and its tab of Network) is removed with its code, as asked. The stored rows are kept; a token of the old scope can do nothing.
+
+The owner, 2026-12-06, with a picture of the Network menu (the item «Field test»): «remove this section completely». It was built in 1.69.231 - 1.69.241 (the result of the Iran test kit, its live list, the testers, the tab).
+
+- **Removed:** `web/field.js`, `web/field.css` (and their two lines in `index.html`), the menu entry and the page loader in `app.js`, `api/field.py` (every `/api/field...` route), `services/field.py`, `services/fieldkit.py`, `services/fieldtesters.py`, the model `FieldRun`, the default of the settings key `field`, the line of the Doctor's story «what the Iran test kit saw from a real network» in `services/userq.py`, their three test files, and the rows of `ARCHITECTURE.md`, `docs/api.md` and `docs/licensing.md`.
+- **Tokens:** the scope `field` is no longer one of `read` / `act` / `admin`; `tokens.allowed` denies a token of an unknown scope everything except who it is and `/api/health`, so a token that was sent to a tester with a kit can do nothing even before it is revoked (it still shows in Settings → Api & Key and can be revoked there). A new token cannot have the scope.
+- **Kept, on purpose:** the table `field_runs` (an old database keeps its rows; a new one does not make the table; the migration list keeps its entry 24), the settings key `field` inside the stored document, and the tokens. Nothing reads or writes them any more.
+- **Not changed:** every other Network tab, the Doctor's rules, the L2TP tab (only a comment that named the Field test tab).
+- **Kits already out:** the folder a person in Iran ran asks `GET /api/field/manifest` and sends `POST /api/field/ingest`: both answer 404 now, so those kits stop reporting. Nothing on the panel needs them.
+
+Not proved: in a real browser (the menu and the routes are tested through the code: the menu entry and the loader are gone, the router has no field module, an old-scope token is denied everywhere); an address `#/network/field` left in a browser's history opens the first tab of Network, and a `field` kept in the browser's own memory of the last tab does the same (`sub()` and the route check in `app.js` already ignore a tab name that is not in the menu; read in the code, not tried).
+
+Tests: The whole suite: 4366 passed and 22 skipped in four chunks, all green. After it a comment in app.js and the spelling of one regex flag in the new test were fixed (ruff asked), and the new test, the edition, token, web, release and user-question tests ran again, green; ruff and the secrets check clean. `tests/test_field_removed.py` (new) proves the removal; the three test files of the removed code are removed with it (`test_field.py`, `test_fieldkit.py`, `test_fieldtesters.py`).
+
 ## 1.69.343 - An Iran server that is on but cut off waits five minutes too
 
 > به زبان ساده: در نسخهٔ قبل server ایران خاموش پنج دقیقه صبر می‌کرد، ولی serverی که روشن است و فقط از خارج قطع شده (یا شبکهٔ خودش قطع است) هنوز بعد از یک دقیقه tunnelهایش جابه‌جا می‌شد. حالا این حالت هم پنج دقیقه صبر می‌کند و اگر در این مدت خوب شود هیچ چیز جابه‌جا نمی‌شود.
