@@ -19,12 +19,26 @@ log = get_logger("detect")
 
 
 # ------------------------------------------------------------------ automatic choice of the Iran server
+APART = True              # (1.69.342, the owner, 2026-12-06, after one Iran server went off and took both servers of one location down with it: "the locations that have two servers - their Iran server must be different")
+APART_QUALITY = 50        # an Iran server that carries a tunnel of ANOTHER server of the same location (a twin) comes after every server without one whose line to the foreign server has at least this quality
+
+
+def place(name) -> str:
+    """Pure (1.69.342): the location a foreign server is sold as - its name without the number at its end, in capitals (DE1, DE2, de-3 -> DE; TR2 -> TR; NL -> NL). The name, not the country of the address:
+    a server sold as Germany may stand in a data centre that the address lists put in another country."""
+    s = str(name or "").strip().upper()
+    return re.sub(r"[\s_\-]*\d+$", "", s) or s
+
+
 def rank_key(r: dict) -> tuple:
     """Pure: the order of the Iran servers for a new tunnel - the unusable last; then QUALITY first (ping and loss to the foreign server, in steps of 10 points,
     so that two servers of about the same quality count as equal); inside a step the one with MORE free resources; then the one that carries fewer tunnels.
     A server whose GRE is not OK is ALWAYS after every server whose GRE is fine, however good its ping and resources are; after that, a server whose tunnel to this
     same foreign server is down or degraded comes after the ones without such a history (that tunnel was cut by something on that path: it must not be picked again first)."""
-    return (r.get("score", 0) <= 0, bool(r.get("gre_bad")), bool(r.get("prev_cut")), -(r.get("quality", 0) // 10), -r.get("resources", 0), -r.get("unused", 0), r.get("name", ""))
+    q = r.get("quality", 0)
+    # (1.69.342) a server that carries a twin (`twin`: a tunnel of another server of the same location) comes after every server without one that has a good line - and before the poor ones: a twin is taken only when no
+    # other good server is left. Without a twin in the list the order is exactly what it was (the step of 10 points already puts 50 and more first).
+    return (r.get("score", 0) <= 0, bool(r.get("gre_bad")), bool(r.get("prev_cut")), 2 if q < APART_QUALITY else 1 if r.get("twin") else 0, -(q // 10), -r.get("resources", 0), -r.get("unused", 0), r.get("name", ""))
 
 
 _TOLERANT = contextvars.ContextVar("nikatel_ranking_tolerant", default=False)
@@ -79,7 +93,8 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
     and loss and the row says `ping_filtered`.
     (1.69.334, found on the live panel the same evening: that foreign server answers NOTHING an Iran server starts - no handshake either - and its tunnel works because the FOREIGN server dials in) The Iran servers that got
     neither are then looked at from the other side: the foreign server pings them (the `loss_many` script, 20 pings each, read-only). One that answers is ranked by that delay and loss and its row says `reverse_only`:
-    a tunnel type the foreign server dials can be built there. Only a server that is reached from neither side is "cannot reach"."""
+    a tunnel type the foreign server dials can be built there. Only a server that is reached from neither side is "cannot reach".
+    (1.69.342) An Iran server that carries an enabled tunnel of ANOTHER foreign server of the same location (`place`) says `twin` (that tunnel's name) and is ranked after the good servers without one (`rank_key`)."""
     from .builder import parse_ports
 
     wanted = {p.listen for p in parse_ports(ports_text)} if ports_text.strip() else set()
@@ -101,8 +116,13 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
         load = {}
         prev = {}              # iran server id -> the worst state of ITS tunnel to this foreign server ("down" beats "degraded")
         gre_down = set()       # Iran servers with a tunnel that is down on its GRE link right now: newer than the last GRE check
+        twin: dict[int, str] = {}          # (1.69.342) Iran server id -> its tunnel to ANOTHER foreign server of this location
+        places = {s.id: place(s.name) for s in db.scalars(select(Server).where(Server.role == "foreign"))} if APART else {}
 
         for t in db.scalars(select(Tunnel)):
+            if t.enabled and t.foreign_server_id != foreign_id and places.get(t.foreign_server_id, "") == places.get(foreign_id, "-"):
+                twin.setdefault(t.iran_server_id, t.name)
+
             load[t.iran_server_id] = load.get(t.iran_server_id, 0) + 1
             load.setdefault(("ports", t.iran_server_id), set()).update(int(x) for x in (t.forwarded_ports or []) if str(x).isdigit())
 
@@ -126,7 +146,7 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
             row["clash"] = sorted(busy)
 
         row.update(rtt_ms=avg, loss_pct=loss, quality=round(q), resources=round(r), unused=round(u), score=score,
-                   reason=f"{avg} ms, {loss}% loss" + how + f", {load.get(sid, 0)} tunnels, cpu {facts.get('cpu')}%" + (" · GRE not OK: last choice" if row.get("gre_bad") else "") + (f" · its tunnel to {fname} is {prev[sid]}" if sid in prev else "") + note)
+                   reason=f"{avg} ms, {loss}% loss" + how + f", {load.get(sid, 0)} tunnels, cpu {facts.get('cpu')}%" + (" · GRE not OK: last choice" if row.get("gre_bad") else "") + (f" · its tunnel to {fname} is {prev[sid]}" if sid in prev else "") + (f" · carries {twin[sid]}, a tunnel of another server of this location: taken only when no other good server is left" if sid in twin else "") + note)
         return row
 
     def one(item):
@@ -134,6 +154,10 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
         gre_bad = (bool(gre.get("links")) and not gre.get("ok")) or sid in gre_down       # the last GRE check failed, or a live tunnel of it is cut on the GRE link
         row = {"id": sid, "name": name, "tunnels": load.get(sid, 0), "cpu": facts.get("cpu"), "ram": facts.get("ram"), "load1": facts.get("load1"), "cores": facts.get("cores") or 1,
                "gre_bad": gre_bad, "prev_cut": sid in prev}
+
+        if sid in twin:
+            row["twin"] = twin[sid]
+
         busy = wanted & load.get(("ports", sid), set())
 
         if busy and not tol:

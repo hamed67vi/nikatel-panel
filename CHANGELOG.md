@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.342 - A dead Iran server waits five minutes; the servers of one location ride different Iran servers; the tunnel list is alphabetical
+
+> به زبان ساده: سه خواستهٔ مالک در یک نسخه. اول: وقتی یک server ایران خاموش می‌شود Doctor حداقل پنج دقیقه صبر می‌کند و بعد tunnelها را جابه‌جا می‌کند (قبلاً یک دقیقه بود و serverی که دو دقیقه خاموش بود tunnelهایش جابه‌جا شد). دوم: دو server یک کشور، مثل TR2 و TR3، روی یک server ایران نمی‌نشینند تا با خاموش شدن یک server ایران کل آن کشور قطع نشود. سوم: فهرست صفحهٔ Tunnels به ترتیب حروف الفبای اسم است.
+> In short: `failover.OFF_WAIT` 60 -> 300 and it is a floor now; `detect.place` + a `twin` flag in the ranking of the Iran servers; a dead server's twins are planned as parts with different targets; `tunCmp` compares the names only.
+
+Asked by the owner on 2026-12-06, three messages in a row, after an Iran server was off for about two minutes: 79 seconds into it the Doctor started to move its two tunnels - both to servers of one location - and moved both to one Iran server again; the server answered 48 seconds after the move had started.
+
+- **Five minutes** (`failover.off_wait`): an Iran server that is OFF is replaced after `OFF_WAIT` = 300 seconds at least; `server_minutes` of the Doctor's page counts when it asks for more (its field starts at 5 now, and the page shows the real time). A server that answers again inside the time keeps its tunnels. It was 60 seconds since 1.69.215, with the page's number ignored. A server that is ON but cut off (`CUT_WAIT`) is not changed: one minute, as the owner asked on 2026-11-21.
+- **One location, different Iran servers** (`detect.place`: the name of a foreign server without the number at its end - DE1, DE2 -> DE):
+  - the ranking of the Iran servers (`detect.auto_iran`, so every move and every new tunnel that asks it) marks a server that carries an enabled tunnel of ANOTHER server of the same location (`twin`) and puts it after every server without one whose line is good (quality 50 and more) and before the poor ones (`rank_key`). With no twin in the list the order is what it was.
+  - a dead Iran server that carried twins: its tunnels are planned as parts (`failover.apart_buckets`, `part_plans`), and a part does not take the server its twin has just been given - unless no other server can take it: up on one server is better than down, and then the plan runs as one, as before.
+  - a move the Doctor makes for quality, for a chronic tunnel or for a full server never goes to the server of a twin (`quality_pick`, the resource move).
+  - the return to a server that came back: a tunnel whose twin is on that server already stays where the failover put it (`doctor.apart_clash`) - of two twins that left together, one goes back.
+  - Not in this version: nothing is moved only because two twins sit on one server today.
+- **The tunnel list** is ONE list in the order of the names (a number inside a name counts as a number, the case does not matter). The groups by type (2026-10-22) and by country (2026-10-26) are gone; a problem still moves nothing.
+
 ## 1.69.341 - The Doctor puts Abuse rules and key-only SSH on every new exit by itself
 
 > **In short:** the owner (2026-12-06), right after IPv6 became automatic: "Abuse rules and key-only SSH on every new server - add this too". It is his standing rule of 2026-11-29, done by hand until now (`x7_all.py` for key-only SSH, `ab_all.py` for Abuse-Defender, each one server at a time with checks).

@@ -1,7 +1,7 @@
 """Failover of an Iran server: its tunnels move to another Iran server and the DNS records that pointed at it - in whichever
 account they live (ArvanCloud, another ArvanCloud, Cloudflare) - are pointed at the new one.
 
-The Doctor (services/doctor.py) decides WHEN (its mode "move": a server off for `server_minutes`, an exhausted server, the return
+The Doctor (services/doctor.py) decides WHEN (its mode "move": a server off for five minutes - `OFF_WAIT`, more when `server_minutes` says more -, an exhausted server, the return
 after a server came back); this module knows HOW:
   plan_for(server_id)      the dead-server plan  ·  route_plan(tunnel_id)  the plan for a route problem (only suggested, never run
                            by itself: a poor route or packet loss never moves a server)  ·  both: target, tunnels, DNS, problems
@@ -377,6 +377,39 @@ def split_groups(groups: list[set[int]], rankings: dict[int, list[dict]]) -> tup
         return [union], stay
 
     return can, stay
+
+
+def twins(a, b, where: dict) -> bool:
+    """Pure (1.69.342): does a tunnel of `a` go to ANOTHER foreign server of the same location as a tunnel of `b`? `where`: {tunnel id: (location, foreign server id)}."""
+    return any(where[x][0] == where[y][0] and where[x][1] != where[y][1] for x in a for y in b if x in where and y in where)
+
+
+def apart_buckets(groups: list[set[int]], where: dict) -> list[list[set[int]]]:
+    """Pure (1.69.342, the owner, 2026-12-06: both servers of one location rode one Iran server, it went off and the location was gone - and the Doctor then moved both to one server again: "the locations that have two
+    servers - their Iran server must be different"): the groups of a dead server's tunnels (`move_groups`) in buckets that each go to an Iran server of their own - a group joins the first bucket that holds no twin of it
+    (`twins`). No twins among them: one bucket, the plan as it always was."""
+    out: list[list[set[int]]] = []
+
+    for g in groups:
+        for b in out:
+            if not any(twins(g, h, where) for h in b):
+                b.append(g)
+                break
+        else:
+            out.append([g])
+
+    return out
+
+
+def _places(ids) -> dict[int, tuple[str, int]]:
+    """(1.69.342) {tunnel id: (the location of its foreign server - `detect.place` -, that server's id)}; {} when the rule is off."""
+    from . import detect
+
+    if not detect.APART or not ids:
+        return {}
+
+    with session() as db:
+        return {t.id: (detect.place(t.foreign.name), t.foreign_server_id) for t in db.scalars(select(Tunnel).where(Tunnel.id.in_(list(ids)))) if t.foreign is not None}
 
 
 def _tunnels_of(server_id: int) -> list[dict]:
@@ -913,7 +946,7 @@ def state() -> dict:
     from . import doctor
 
     s = _state()
-    return {"mode": doctor.mode(), "can_move": doctor.can_move(), "confirm_minutes": int(st.get("repair").get("server_minutes", 10)), "pending": s["pending"], "history": list(reversed(s["history"]))[:15],
+    return {"mode": doctor.mode(), "can_move": doctor.can_move(), "confirm_minutes": off_wait(int(st.get("repair").get("server_minutes", 10)) * 60, False) // 60, "pending": s["pending"], "history": list(reversed(s["history"]))[:15],
             "dns_log": list(reversed(s["dns_log"]))[:50]}
 
 
@@ -945,7 +978,7 @@ def _did_something(h: dict) -> bool:
     return bool(h.get("moved") or h.get("gone") or h.get("ok"))
 
 
-RETRY_STEPS = (60, 120, 240, 480, 600)       # (1.69.261) a failover of a dead server that moved NOTHING is tried again after ONE minute - on another target: the one that took nothing is left out (it was six hours of nothing: 2026-11-13) - then after 2, 4, 8 and at most 10 minutes (counted over six hours). The FIRST move of a server that went off still waits OFF_WAIT only.
+RETRY_STEPS = (60, 120, 240, 480, 600)       # (1.69.261) a failover of a dead server that moved NOTHING is tried again after ONE minute - on another target: the one that took nothing is left out (it was six hours of nothing: 2026-11-13) - then after 2, 4, 8 and at most 10 minutes (counted over six hours). The FIRST move of a server that went off waits OFF_WAIT (five minutes since 1.69.342).
 BAD_TARGET_TTL = 7200     # an Iran server that took not one tunnel of a failover, or cannot be pushed a file, is not picked as a target for this long
 PUSH_OK_TTL = 300         # the answer of the push probe is kept this long (a bad one: PUSH_BAD_TTL)
 PUSH_BAD_TTL = 120
@@ -1048,11 +1081,13 @@ def _vet_target(p: dict, sid: int) -> dict:
     return p
 
 
-def part_plans(p: dict, rankings: dict[int, list[dict]], sid: int) -> tuple[list[dict], list[dict]]:
+def part_plans(p: dict, rankings: dict[int, list[dict]], sid: int, where: dict | None = None) -> tuple[list[dict], list[dict]]:
     """(1.69.331) No Iran server can carry ALL the tunnels of this dead server (`p`: its whole plan, without a target; `rankings` as `plan_dead` made them): the plans of the parts that CAN move - each one a plan like a route
     plan (its tunnels, the DNS records that serve only them, a target `assign_target` picked and reserved and that takes a file) - and the tunnels that stay, each with the reason: ([plans], [{"id", "name", "why"}]).
     Nothing is pinged again (the rankings of the whole plan are used); the DNS accounts and the hosts of the panels are read once, because here the records must know which tunnel they serve.
-    ([], []) when nothing can move or the server has one tunnel only."""
+    ([], []) when nothing can move or the server has one tunnel only.
+    (1.69.342) `where` ({tunnel id: (location, foreign server id)}, given when the server carries tunnels of two servers of one location): the tunnels are parted so that those twins go to different Iran servers
+    (`apart_buckets`), and a part does not take the server a twin of it has just been sent to - unless no other server can take it: up on the same server is better than down."""
     names = {t["id"]: t["name"] for t in p.get("tunnels") or []}
     bad = bad_targets()
     live = {tid: [c for c in rankings.get(tid) or [] if c["id"] not in bad] for tid in names}
@@ -1061,32 +1096,54 @@ def part_plans(p: dict, rankings: dict[int, list[dict]], sid: int) -> tuple[list
         return [], []
 
     known = _records(p["ip"], _tunnels_of(sid))
-    sets, stay_ids = split_groups(move_groups(list(names), known[0]), live)
+    groups = move_groups(list(names), known[0])
+
+    if where:
+        sets, stay_ids = [], []
+
+        for bucket in apart_buckets(groups, where):
+            got, left = split_groups(bucket, live)
+            sets += got
+            stay_ids += left
+
+        stay_ids.sort()
+    else:
+        sets, stay_ids = split_groups(groups, live)
+
     why = {tid: "no other Iran server reaches its foreign server" if not live[tid] else "no Iran server can take it together with the tunnels that share its DNS record" for tid in stay_ids}
     parts: list[dict] = []
+    went: list[tuple[set[int], int]] = []          # (1.69.342) the parts that have a target already: (their tunnels, that Iran server)
 
     try:
         for ids in sets:
             q: dict = {}
+            shun = frozenset(tg for other, tg in went if twins(ids, other, where)) if where else frozenset()
 
-            for _ in range(3):
-                q = assign_target(_make_plan(sid, set(ids), "down", defer=True, exclude=bad_targets(), ranked=live, known=known))
-                t = q.get("target")
+            for avoid in ((shun, frozenset()) if shun else (frozenset(),)):
+                for _ in range(3):
+                    q = assign_target(_make_plan(sid, set(ids), "down", defer=True, exclude=bad_targets() | avoid, ranked=live, known=known))
+                    t = q.get("target")
 
-                if not t or not PUSH_CHECK:
+                    if not t or not PUSH_CHECK:
+                        break
+
+                    ok, said = target_pushable(t["id"])
+
+                    if ok:
+                        break
+
+                    mark_bad_target(t["id"], said)          # (as `_vet_target`: a server that cannot be pushed a file only ever fails the build)
+                    release(q)
+                    q["target"] = None
+
+                if q.get("target"):
                     break
 
-                ok, said = target_pushable(t["id"])
-
-                if ok:
-                    break
-
-                mark_bad_target(t["id"], said)          # (as `_vet_target`: a server that cannot be pushed a file only ever fails the build)
                 release(q)
-                q["target"] = None
 
             if q.get("target") and q.get("tunnels"):
                 parts.append(q)
+                went.append((set(ids), q["target"]["id"]))
             else:
                 release(q)
                 why.update({tid: "the Iran server that could take it cannot be used right now" for tid in ids})
@@ -1145,8 +1202,8 @@ CUT_SHARE = 0.5           # ... (the owner, 2026-11-04: "when the routes of the 
 CUT_WHY = "the server is cut from abroad (it is on, only Iran sees it) and its tunnels are down"
 NETCUT_WHY = "the server is on, but its own network is cut off (it reaches neither the internet nor the foreign servers) and its tunnels are down"
 NETCUT_FLEET = 3          # (1.69.292) when this many Iran servers are cut off at the same moment, and BLIND_SHARE of them, it is the country's line, not their fault: nothing moves for it
-OFF_WAIT = 60             # an Iran server that is OFF (the pulse: two misses in a row, and nobody inside Iran sees it) is replaced after this many seconds (the owner, 2026-11-04: "when the Doctor sees a server is off it must replace it at once"); `server_minutes` now only counts when the panel cannot be sure ...
-BLIND_MIN = 4             # ... that is, when this many servers - and BLIND_SHARE of all of them - are off at the same moment: that is the panel's own network, not their fault, and the old waiting time stands
+OFF_WAIT = 300            # (1.69.342, the owner, 2026-12-06, after an Iran server that was off for two minutes had its tunnels moved 79 seconds into it: "when an Iran server goes off the Doctor must wait five minutes at least, then start the move to another Iran server") an Iran server that is OFF (the pulse: two misses in a row, and nobody inside Iran sees it) is replaced after this many seconds AT LEAST. It was 60 since 1.69.215 (the owner, 2026-11-04: "replace it at once"). `server_minutes` of the Doctor's page counts when it asks for MORE.
+BLIND_MIN = 4             # when this many servers - and BLIND_SHARE of all of them - are off at the same moment it is the panel's own network, not their fault (`panel_blind`; since 1.69.342 the waiting time is the same five minutes at least either way)
 BLIND_SHARE = 0.6
 
 
@@ -1171,8 +1228,9 @@ def panel_blind(total: int, off: int) -> bool:
 
 
 def off_wait(configured: int, blind: bool) -> int:
-    """Pure: how long an Iran server that is off waits for its tunnels to be moved: OFF_WAIT at most (a smaller `server_minutes` of the owner still counts), the full `server_minutes` when the panel is blind."""
-    return int(configured) if blind else min(int(configured), OFF_WAIT)
+    """Pure: how long an Iran server that is off waits for its tunnels to be moved: OFF_WAIT (five minutes) at least, and the `server_minutes` of the Doctor's page when that is longer. A server that answers again inside the
+    time keeps its tunnels (the clock starts over). `blind` (most servers off at the same moment: the panel's own network) no longer changes the time - until 1.69.341 it was the only case that waited longer than a minute."""
+    return max(int(configured), OFF_WAIT)
 
 
 # ------------------------------------------------------------------ the job: dead servers (run by the Doctor in mode "move")
@@ -1282,7 +1340,7 @@ def tick() -> None:
 
 
 def check() -> None:
-    """Every Iran server that has been off for OFF_WAIT seconds (`server_minutes` when the panel is blind: most servers off at once) gets its tunnels moved - ALL of them at the same moment (1.69.230, the owner, 2026-11-05: "two or three servers
+    """Every Iran server that has been off for OFF_WAIT seconds (five minutes; `server_minutes` when that is longer) gets its tunnels moved - ALL of them at the same moment (1.69.230, the owner, 2026-11-05: "two or three servers
     off together, or half of them: after a minute start every move at once, not one by one"): the plans are made at the same time, the targets are picked one plan after the other with the tunnels already on their way counted against a server
     (the load is spread, and with two servers left both carry their share), and every plan runs in a story of its own, its tunnels at the same time too."""
     if not enabled() or get_settings().read_only:
@@ -1369,8 +1427,28 @@ def _check() -> None:
             continue
 
         rk = dict(p.get("_rankings") or {})    # (1.69.331: kept for the parts, when no server can carry everything)
-        p = assign_target(p)                   # (instant: one plan after the other, so that the second one sees what the first one took)
-        p = _vet_target(p, sid)                # (1.69.260: the server that cannot be pushed a file is left out, another one is picked)
+        where = _places([t["id"] for t in p["tunnels"]]) if rk and len(p["tunnels"]) > 1 else {}
+        apart = len(apart_buckets([{tid} for tid in sorted(where)], where)) > 1 and f"failover {name}" not in autopilot._BUSY          # (1.69.342) it carried tunnels of two servers of one location: they go to different Iran servers
+        parts, stay = [], []
+
+        if apart:
+            try:
+                parts, stay = part_plans(p, rk, sid, where)
+            except Exception:
+                log.exception("failover: the tunnels of %s could not be parted", name)
+
+            if len({q["target"]["id"] for q in parts}) < 2:          # (one Iran server only can take them, or a DNS record ties the twins: the plan as a whole, as before - up on one server is better than down)
+                for q in parts:
+                    release(q)
+
+                parts, stay, apart = [], [], False
+
+        if apart:
+            p.pop("_rankings", None)
+        else:
+            p = assign_target(p)                   # (instant: one plan after the other, so that the second one sees what the first one took)
+            p = _vet_target(p, sid)                # (1.69.260: the server that cannot be pushed a file is left out, another one is picked)
+
         p["id"] = f"{sid}-{now}"
         p["down_since"] = since
         lead = f"is cut from abroad (on, but only Iran sees it) and its tunnels have been down for {(now - since) // 60} min" if sid in cut else f"has been off for {(now - since) // 60} min"
@@ -1390,24 +1468,33 @@ def _check() -> None:
             if f"failover {name}" in autopilot._BUSY:          # (1.69.331: a story of this server still runs - a part of it is being moved: its end is waited for, and nothing is told twice)
                 continue
 
-            parts, stay = [], []
-
-            try:
-                parts, stay = part_plans(p, rk, sid)          # (1.69.331: the tunnels that CAN move do not wait for the one that cannot)
-            except Exception:
-                log.exception("failover: the parts of %s could not be planned", name)
+            if not apart:
+                try:
+                    parts, stay = part_plans(p, rk, sid)          # (1.69.331: the tunnels that CAN move do not wait for the one that cannot)
+                except Exception:
+                    log.exception("failover: the parts of %s could not be planned", name)
 
             if parts:
                 for n, q in enumerate(parts, 1):
                     q.update(id=f"{sid}-{now}-{n}", down_since=since, why=p.get("why") or q.get("why"), part=True)
 
                 said = "; ".join(f"{x['name']} ({x['why']})" for x in stay)
-                _notice(f"🔶 Iran server {name} {lead}. No Iran server can carry all of its {len(p['tunnels'])} tunnels, so the Doctor moves the ones that can move: " + " ".join(_describe(q) + "." for q in parts)
-                        + (f" Staying for now: {said}." if said else ""))
+                moving = sum(len(q["tunnels"]) for q in parts)
+
+                if apart:          # (1.69.342)
+                    _notice(f"🔶 Iran server {name} {lead}. It carried tunnels of two servers of one location, so the Doctor sends them to different Iran servers: " + " ".join(_describe(q) + "." for q in parts)
+                            + (f" Staying for now: {said}." if said else ""))
+                else:
+                    _notice(f"🔶 Iran server {name} {lead}. No Iran server can carry all of its {len(p['tunnels'])} tunnels, so the Doctor moves the ones that can move: " + " ".join(_describe(q) + "." for q in parts)
+                            + (f" Staying for now: {said}." if said else ""))
 
                 with session() as db:
-                    emit(db, "warn", "actions", f"Doctor: {name}: no Iran server can take all of its tunnels; {sum(len(q['tunnels']) for q in parts)} of {len(p['tunnels'])} move now"
-                         + (f", staying: {said}" if said else "") + f". What stays is looked at again in {RETRY_NO_TARGET // 60} minutes.", name)
+                    if apart:
+                        emit(db, "warn", "actions", f"Doctor: {name}: its tunnels to the servers of one location go to different Iran servers ({', '.join(sorted({q['target']['name'] for q in parts}))}); {moving} of {len(p['tunnels'])} move now"
+                             + (f", staying: {said}. What stays is looked at again in {RETRY_NO_TARGET // 60} minutes." if said else "."), name)
+                    else:
+                        emit(db, "warn", "actions", f"Doctor: {name}: no Iran server can take all of its tunnels; {moving} of {len(p['tunnels'])} move now"
+                             + (f", staying: {said}" if said else "") + f". What stays is looked at again in {RETRY_NO_TARGET // 60} minutes.", name)
 
                 try:
                     run_parts(parts)                   # (one story for this server, its parts one after the other)
@@ -2259,7 +2346,7 @@ def quality_pick(ranking: list[dict], rtt: float | None, skip: frozenset = froze
     """Pure: the Iran server a tunnel may be moved to by itself for quality - the first row of `autopilot.ranking` (best first) that is on, ranks at least QUALITY_MIN_SCORE, has the room for one more tunnel, did not fail its
     GRE check, has no cut tunnel of its own to this foreign server, answers it with at most QUALITY_LOSS % loss and in at most QUALITY_DELAY times the tunnel's own delay (`rtt`, None = not asked). None when there is none."""
     for c in ranking:
-        if c.get("online", True) is False or int(c.get("score") or 0) < QUALITY_MIN_SCORE or c.get("gre_bad") or c.get("prev_cut") or room_for(c, 1) or c.get("id") in skip:          # (`skip`, 1.69.307: the servers already passed over - a port taken there)
+        if c.get("online", True) is False or int(c.get("score") or 0) < QUALITY_MIN_SCORE or c.get("gre_bad") or c.get("prev_cut") or c.get("twin") or room_for(c, 1) or c.get("id") in skip:          # (`twin`, 1.69.342: a move for quality or of a chronic tunnel never puts two servers of one location on one Iran server)          # (`skip`, 1.69.307: the servers already passed over - a port taken there)
             continue
 
         delay, loss = c.get("rtt_ms"), c.get("loss_pct")

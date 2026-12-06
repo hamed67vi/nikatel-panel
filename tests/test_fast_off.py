@@ -1,5 +1,5 @@
-"""An Iran server that is off is replaced in about a minute (1.69.215; the owner, 2026-11-04: "when the Doctor sees a server is off it must replace it at once"), and the Doctor wakes the moment the pulse says so.
-`server_minutes` (5 for the owner) only counts when the panel itself cannot be sure: most servers off at the same moment is the panel's own network."""
+"""An Iran server that is off is replaced after FIVE minutes (1.69.342; the owner, 2026-12-06: "when an Iran server goes off the Doctor must wait five minutes at least, then start the move" - one that was off for two
+minutes had its tunnels moved). It was about a minute since 1.69.215. The Doctor still wakes the moment the pulse says a server is off: the clock starts then."""
 import time
 
 from nikatel.services import failover, pulse
@@ -40,25 +40,43 @@ def test_the_panel_is_blind_when_most_servers_are_off_at_once():
     assert failover.panel_blind(0, 0) is False
 
 
-def test_an_off_server_waits_a_minute_unless_the_panel_is_blind():
-    assert failover.off_wait(300, False) == failover.OFF_WAIT == 60
-    assert failover.off_wait(30, False) == 30                  # the owner may ask for less
-    assert failover.off_wait(300, True) == 300                 # the panel cannot be sure: the old waiting time
+def test_an_off_server_waits_five_minutes_at_least():
+    assert failover.off_wait(300, False) == failover.OFF_WAIT == 300
+    assert failover.off_wait(120, False) == 300 and failover.off_wait(30, True) == 300      # a smaller number of the Doctor's page (the owner's stood at 2) no longer shortens it
+    assert failover.off_wait(600, False) == 600 and failover.off_wait(900, True) == 900     # a longer one counts
 
 
-def test_an_off_iran_server_is_moved_after_a_minute_not_five(monkeypatch):
+def test_an_off_iran_server_is_moved_after_five_minutes_not_one(monkeypatch):
     sid, ran = _world(monkeypatch)
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 20}})
+    st.put("repair", {"mode": "move", "server_minutes": 2})    # (what the owner's page said on the day: two minutes)
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 79}})
     failover.check()
-    assert ran == []                                           # twenty seconds: the pulse may have been wrong, nothing moves
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 70}})
+    assert ran == []                                           # 79 seconds - the moment the tunnels of a server that came back 48 seconds later were moved on 2026-12-06: nothing moves
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 290}})
     failover.check()
-    assert len(ran) == 1 and ran[0]["server_id"] == sid        # a minute and ten: moved, although `server_minutes` says five
+    assert ran == []                                           # nearly five minutes: still nothing
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 310}})
+    failover.check()
+    assert len(ran) == 1 and ran[0]["server_id"] == sid        # five minutes and ten seconds: moved
 
 
-def test_the_full_waiting_time_stands_when_most_servers_are_off_at_once(monkeypatch):
+def test_a_server_that_answers_again_inside_the_five_minutes_keeps_its_tunnels(monkeypatch):
+    from nikatel.db import session
+    from nikatel.models import Server
+
+    sid, ran = _world(monkeypatch)
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 200}})
+
+    with session() as db:
+        db.get(Server, sid).online = True                      # back after three minutes
+
+    failover.check()
+    assert ran == [] and st.get("failover")["seen"] == {}      # nothing moved, and the clock starts over at the next outage
+
+
+def test_the_waiting_time_is_the_same_when_most_servers_are_off_at_once(monkeypatch):
     sid, ran = _world(monkeypatch, extra_off=4)                # five of six servers off: the panel's own network
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 70}})
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 200}})
     failover.check()
     assert ran == []
     st.put("failover", {"seen": {str(sid): int(time.time()) - 400}})

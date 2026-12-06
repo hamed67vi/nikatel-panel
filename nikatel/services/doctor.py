@@ -178,7 +178,7 @@ def state() -> dict:
     refresh_suggestions()
     s = _state()
     conf = st.get("repair")
-    return {"mode": mode(), "can_move": can_move(), "licensed": license.has("failover"), "server_minutes": int(conf.get("server_minutes", 10)), "after_seconds": actions.DOWN_GRACE,
+    return {"mode": mode(), "can_move": can_move(), "licensed": license.has("failover"), "server_minutes": failover.off_wait(int(conf.get("server_minutes", 10)) * 60, False) // 60, "after_seconds": actions.DOWN_GRACE,
             "moves": list(reversed(s["moves"]))[:40], "suggestions": list(reversed(s["suggestions"])), "back": {k: v for k, v in s["back"].items()},
             "users": userq.linked_state(), "warp": warpwatch.flags_view(), "l2tp": l2tpwatch.view(), "rails": {"max_per_day": MAX_PER_DAY, "cooldown_hours": COOLDOWN // 3600, "back_after_hours": BACK_AFTER // 3600, "saturated": SATURATED, "saturated_minutes": SATURATED_FOR // 60}}
 
@@ -273,6 +273,27 @@ def return_clash(tunnel_id: int, origin_id: int) -> str:
         return ""
 
     return "port " + ", ".join(str(p) for _n, ps in held for p in ps) + " is held on that server by " + ", ".join(f"the tunnel {n}" for n, _ps in held) + ": the tunnel is not returned until it is free"
+
+
+def apart_clash(tunnel_id: int, origin_id: int) -> str:
+    """(1.69.342, the owner, 2026-12-06: "the locations that have two servers - their Iran server must be different") '' when the server a tunnel would return to carries no tunnel of ANOTHER foreign server of the same
+    location (`detect.place`), else the sentence: two tunnels that left a dead server together do not both go back to it - the first one returns, the second stays where the failover put it."""
+    if not detect.APART:
+        return ""
+
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+
+        if t is None or t.foreign is None:
+            return ""
+
+        mine = detect.place(t.foreign.name)
+
+        for x in db.scalars(select(Tunnel).where(Tunnel.iran_server_id == origin_id, Tunnel.enabled.is_(True), Tunnel.foreign_server_id != t.foreign_server_id)):
+            if x.foreign is not None and detect.place(x.foreign.name) == mine:
+                return f"{x.name} runs on that server and {x.foreign.name} is a server of the same location as {t.foreign.name}: the servers of one location stay on different Iran servers, so the tunnel is not returned"
+
+    return ""
 
 
 def record_move(p: dict, moved: list[str], leftover: list[dict], ok: bool) -> dict:
@@ -675,7 +696,7 @@ def resources() -> None:
             log.warning("resource move: no ranking for %s: %s", busiest["name"], e)
             continue
 
-        target = next((r for r in ranking if r.get("score", 0) > 0 and r["id"] != srv["id"] and r["id"] not in sat_ids and r.get("resources", 0) >= TARGET_MIN_RESOURCES and r.get("quality", 0) >= TARGET_MIN_QUALITY), None)
+        target = next((r for r in ranking if r.get("score", 0) > 0 and r["id"] != srv["id"] and r["id"] not in sat_ids and r.get("resources", 0) >= TARGET_MIN_RESOURCES and r.get("quality", 0) >= TARGET_MIN_QUALITY and not r.get("twin")), None)          # (`twin`, 1.69.342: never onto the Iran server of another server of the same location)
         why = f"{srv['name']}: {srv['why']}; {busiest['name']} is its busiest tunnel"
 
         if target is None:
@@ -729,7 +750,19 @@ def returns() -> None:
             _save(s)
             continue
 
-        tid, name = rows[0]
+        free = [r for r in rows if not apart_clash(r[0], origin.id)]          # (1.69.342: a tunnel whose twin is on that server already stays where it is)
+
+        if not free:
+            said = apart_clash(rows[0][0], origin.id)
+
+            if e.get("return_note") != said:
+                e["return_note"] = said
+                _save(s)
+                log.info("return of %s is not tried: %s", rows[0][1], said)
+
+            continue
+
+        tid, name = free[0]
         block = may_move(name, s["moves"], now, cooldown=0)          # (the hour of health is the wait: the two hours between two moves of a tunnel would hold the return back for another hour)
 
         if block:
