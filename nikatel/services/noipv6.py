@@ -45,7 +45,7 @@ def wanted(s: dict, has_node: bool, now: int, skip=()) -> bool:
     if s.get("role") != "foreign" or not s.get("enabled") or s.get("online") is not True:
         return False
 
-    if s.get("id") in skip or s.get("name") in skip:
+    if s.get("id") in skip or str(s.get("id")) in skip or s.get("name") in skip:
         return False
 
     v6 = (s.get("facts") or {}).get("ipv6_addrs")

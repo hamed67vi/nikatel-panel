@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.341 - The Doctor puts Abuse rules and key-only SSH on every new exit by itself
+
+> **In short:** the owner (2026-12-06), right after IPv6 became automatic: "Abuse rules and key-only SSH on every new server - add this too". It is his standing rule of 2026-11-29, done by hand until now (`x7_all.py` for key-only SSH, `ab_all.py` for Abuse-Defender, each one server at a time with checks).
+
+- **The job `hardening`** (`services/hardening.py`, every 15 minutes): a foreign server that is enabled and online, runs a node of a PasarGuard panel or was added in the last three days, and is not in the setting `hardening.skip` is looked at. ONE step on ONE server per run, only in the Doctor's modes fix and move, never while the panel is read-only. A step that failed is not tried again for a day, one that was put back for a week.
+- **Abuse rules** (the facts say `abuse_rules` 0): the panel's own install (`nodes.abuse`, the same as the button). Thirty seconds later the tunnels that end on the server and were up are looked at; when one is not up, or the server does not answer, the rules are taken off again (UR, 2026-11-29: an IPsec tunnel went down under the rules).
+- **Key-only SSH** (the new reading `pwauth` of the facts says the server still takes a password for root): the owner's public keys (setting `hardening.owner_keys`) are added first - **nothing is done while no key is set**, the owner would lose his own way in (one event tells him) -; the reviewed action `sshkey_apply` sets a TEN-MINUTE REVERT TIMER on the server, then writes `00-0-nikatel-keyonly.conf` (sorts before a provider's file) and reloads sshd; the panel checks from OUTSIDE its shared connection (`ssh.fresh_login`, ControlPath none) that a NEW login with its key works and that no password is offered (`ssh.auth_methods`), reads the server, waits 25 seconds, looks at the tunnels - and only then `sshkey_confirm` stops the timer. Any failure: `sshkey_revert` at once; if even that cannot reach the server the timer undoes the change. A server the panel reaches through a jump is left alone.
+- **`GET /api/hardening`** shows, for every foreign server, whether IPv6 is off, whether Abuse rules are on and whether the password login is off, with the last result of each step; **`PUT /api/hardening`** sets `skip`, `ipv6_skip` (ids or names; a skip list of ids written as text now works for IPv6 too) and `owner_keys` (ssh-ed25519 / ssh-rsa public keys); only what is sent changes.
+- **Not proved:** the key-only protocol through the panel on a real server (the same script ran by hand on 25 servers on 2026-11-15; here every step is a fake in the tests and the three actions are checked with `bash -n`), the Abuse step on a server that gets a tunnel later. Iran servers and old servers with no node are not touched.
+- Tests: `tests/test_hardening.py`.
+
 ## 1.69.340 - The Doctor turns IPv6 off on every new exit by itself, and a server no longer vanishes from the Servers page with its node
 
 > **In short:** the owner (2026-12-06), after the DNS / IPv6 leak list: IPv6 was switched off by hand on the seven exits that had it, and then "whenever a new server is added, the Doctor must apply all these changes by itself". And: "PTR02 is not shown in the panel - fix it so it shows, I will delete it".

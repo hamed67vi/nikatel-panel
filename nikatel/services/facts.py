@@ -82,6 +82,7 @@ def parse_facts(out: str) -> dict:
     top = kv.get("TOP", "").split()
     abuse = kv.get("ABUSE", "").strip()
     v6 = kv.get("V6", "").strip()
+    pw = kv.get("PWAUTH", "").strip().lower()
     mz = kv.get("MZNODE", "").strip()
 
     try:
@@ -118,6 +119,7 @@ def parse_facts(out: str) -> dict:
         "kernel": host[1] if len(host) > 1 else "",
         "top": busiest,      # busiest process
         "abuse_rules": int(abuse) if abuse.isdigit() else 0,                   # Abuse-Defender DROP rules (0 = not installed)
+        "pwauth": pw if pw in ("yes", "no") else None,                          # (1.69.341) does sshd take a password? (None = this reading did not say): services/hardening.py turns it off on an exit
         "ipv6_addrs": int(v6) if v6.isdigit() else None,                       # (1.69.340) global IPv6 addresses the server holds (None = this reading did not say): services/noipv6.py turns them off on an exit
         "mz_node": int(mz) if mz.isdigit() else (0 if "MZNODE" in kv else None),      # Marzban node containers that are up (0 = none / no docker; None = this reading did not say)
     }

@@ -45,6 +45,7 @@ from .services import (
     facts,
     failover,
     freesignals,
+    hardening,
     housekeeping,
     janitor,
     knowledge,
@@ -305,6 +306,7 @@ def _register_jobs() -> None:
     jobs.register("movefinish", 60, failover.resume_finish)       # the end of a move that a restart of the panel cut short (wait for the users, remove the old tunnel, give the new one its name) is finished (the next version, services/failover.py)
     jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
     jobs.register("onward", onward.EVERY, onward.run)                     # (1.69.337) the onward ports of the chained tunnels: a unit that is gone is put again, a far server that does not answer is told, the tunnels that ride one are labelled
+    jobs.register("hardening", hardening.EVERY, hardening.run)         # (1.69.341) Abuse rules and key-only SSH on every exit server by the Doctor itself, a new server too: one step on one server per run, checked, put back if a check fails (key-only: with a ten-minute revert timer on the server)
     jobs.register("noipv6", noipv6.EVERY, noipv6.run)                   # (1.69.340) IPv6 is turned off on every exit server by the Doctor itself, a new server too: an address left on a foreign server that carries a node (or is new) -> the reviewed action, checked, put back if a check fails
     jobs.register("reserveports", reserveports.EVERY, reserveports.run)   # the ports xray and pg-node listen on are kept out of the kernel's pool for outgoing connections on every foreign server that has a PasarGuard node, so an xray restart cannot fail with "address already in use" (1.69.321, services/reserveports.py)
     jobs.register("chronic", chronic.EVERY, chronic.run)           # the chronic look (1.69.269): a tunnel cut eight times in a week - three of them in the last day - is moved to a steadier Iran server by the Doctor's own move (mode move), and told; a server with two chronic tunnels says so

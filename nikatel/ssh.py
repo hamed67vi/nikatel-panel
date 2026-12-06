@@ -135,6 +135,7 @@ echo "CONN=$(ss -tan state established 2>/dev/null | tail -n +2 | wc -l)"
 echo "HOST=$(hostname) $(uname -r)"
 echo "TOP=$(ps -eo comm=,pcpu= --sort=-pcpu 2>/dev/null | head -1)"
 echo "ABUSE=$(iptables -S abuse-defender 2>/dev/null | grep -c DROP)"
+echo "PWAUTH=$(sshd -T 2>/dev/null | awk '/^passwordauthentication /{print $2}')"
 echo "V6=$(ip -6 addr show scope global 2>/dev/null | grep -c inet6)"
 echo "MZNODE=$(command -v docker >/dev/null 2>&1 && timeout 3 docker ps --format '{{.Names}} {{.Status}}' 2>/dev/null | grep -ci 'marzban-node.* Up')"
 """, {}),
@@ -2560,6 +2561,34 @@ else
 fi
 """, {}),
 
+    # (1.69.341) key-only SSH, three steps (services/hardening.py; the recipe of x7_all.py of 2026-11-15, proven on 25 servers): `sshkey_apply` sets a TEN-MINUTE REVERT TIMER first, then writes a drop-in that sorts
+    # before a provider's own file and reloads sshd; the panel then checks from outside, and `sshkey_confirm` stops the timer - or `sshkey_revert` puts the old setting back at once. Each prints "KEYONLY <word> ...".
+    "sshkey_apply": (r"""CONF=/etc/ssh/sshd_config.d/00-0-nikatel-keyonly.conf
+SVC=ssh
+systemctl is-active --quiet ssh || SVC=sshd
+[ -d /etc/ssh/sshd_config.d ] || { echo "KEYONLY skipped no sshd_config.d here"; exit 0; }
+grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config.d/' /etc/ssh/sshd_config || { echo "KEYONLY skipped sshd_config has no Include line"; exit 0; }
+[ -s /root/.ssh/authorized_keys ] || { echo "KEYONLY skipped root has no authorized key"; exit 0; }
+if [ -f "$CONF" ] && sshd -T 2>/dev/null | grep -q '^passwordauthentication no'; then echo "KEYONLY same"; exit 0; fi
+mkdir -p /root/nikatel-sshd-before && cp -a /etc/ssh/sshd_config /etc/ssh/sshd_config.d /root/nikatel-sshd-before/ 2>/dev/null
+systemctl stop nikatel-ssh-revert.timer >/dev/null 2>&1; systemctl reset-failed nikatel-ssh-revert.service >/dev/null 2>&1
+systemd-run --unit=nikatel-ssh-revert --on-active=600 /bin/sh -c "rm -f $CONF; systemctl reload $SVC" >/dev/null 2>&1 || { echo "KEYONLY skipped the revert timer could not be set"; exit 0; }
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > "$CONF"
+if ! sshd -t; then rm -f "$CONF"; systemctl stop nikatel-ssh-revert.timer >/dev/null 2>&1; echo "KEYONLY failed sshd -t refused the file"; exit 0; fi
+systemctl reload $SVC; sleep 1
+if sshd -T 2>/dev/null | grep -q '^passwordauthentication yes'; then rm -f "$CONF"; systemctl reload $SVC; systemctl stop nikatel-ssh-revert.timer >/dev/null 2>&1; echo "KEYONLY failed the password login is still on"; exit 0; fi
+echo "KEYONLY applied"
+""", {}),
+    "sshkey_confirm": (r"""systemctl stop nikatel-ssh-revert.timer >/dev/null 2>&1
+if sshd -T 2>/dev/null | grep -q '^passwordauthentication no'; then echo "KEYONLY confirmed"; else echo "KEYONLY not confirmed the password login is on"; fi
+""", {}),
+    "sshkey_revert": (r"""CONF=/etc/ssh/sshd_config.d/00-0-nikatel-keyonly.conf
+SVC=ssh
+systemctl is-active --quiet ssh || SVC=sshd
+rm -f "$CONF"; systemctl reload $SVC; systemctl stop nikatel-ssh-revert.timer >/dev/null 2>&1
+echo "KEYONLY reverted $(sshd -T 2>/dev/null | grep -E '^passwordauthentication ' | tr -d '\n')"
+""", {}),
+
     # shop bot: one UPDATE/INSERT with validated values (statement chosen here, values are quoted by the regexes)
     "bot_sql": (r"""set -a; [ -f '@ENV@' ] && . '@ENV@'; set +a
 mysql --batch --raw --default-character-set=utf8mb4 -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -e @SQL@ 2>&1 | head -c 20000; echo DONE
@@ -3241,6 +3270,32 @@ def render_action(name: str, params: Mapping[str, str]) -> str:
         script = script.replace(f"@{key}@", value)
 
     return script.strip()
+
+
+def fresh_login(node: Node, password: bool = False, timeout: int = 30) -> tuple[bool, str]:
+    """(1.69.341) ONE login that does NOT share the connection the panel keeps for the server (ControlPath none): with the panel's key (`password` False), or an attempt that offers a password only - what is printed
+    says which methods the server still takes (`auth_methods`). Returns (the login was accepted, what ssh printed)."""
+    s = get_settings()
+    cmd = ["ssh", "-p", str(node.port), "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={s.known_hosts}",
+           "-o", "ConnectTimeout=15"]
+
+    if password:
+        cmd += ["-v", "-o", "PreferredAuthentications=password,keyboard-interactive", "-o", "PubkeyAuthentication=no"]
+    else:
+        cmd += ["-i", str(s.ssh_key), "-o", "IdentitiesOnly=yes", "-o", "LogLevel=ERROR"]
+
+    try:
+        r = subprocess.run(cmd + ["--", target(node), "true"], capture_output=True, text=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, str(e)[:200]
+
+    return r.returncode == 0, ((r.stderr or "") + (r.stdout or ""))[-4000:]
+
+
+def auth_methods(text) -> list[str]:
+    """Pure (1.69.341): the methods a server still takes, from the `-v` text of a refused login ("Authentications that can continue: publickey,password"); the last such line counts. [] when it says nothing."""
+    found = re.findall(r"Authentications that can continue: ([A-Za-z0-9,-]+)", str(text or ""))
+    return found[-1].split(",") if found else []
 
 
 def run_raw(node: Node, script: str, timeout: int = 60) -> str:
