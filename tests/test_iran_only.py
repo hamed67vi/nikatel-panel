@@ -1,5 +1,5 @@
 """An Iran server that is on but cut from abroad (1.69.211; the owner, 2026-11-04: "if an Iran server became cut (اکسز), put a tag on it", "when the routes of the Iran servers are closed the Doctor must replace one quickly - uptime matters to us"):
-the row says "Iran only", the Doctor moves its tunnels after a minute when they are down, and a tunnel only moves to an Iran server of its own folder."""
+the row says "Iran only", the Doctor moves its tunnels after five minutes when they are down (1.69.343; one minute until then), and a tunnel only moves to an Iran server of its own folder."""
 import time
 
 from sqlalchemy import select
@@ -57,19 +57,41 @@ def _cut_world(monkeypatch, tunnel_state="down", note=CUT, online=True):
     return sid, ran
 
 
-def test_an_iran_server_cut_from_abroad_whose_tunnels_are_down_is_replaced_after_a_minute(monkeypatch):
+def test_an_iran_server_cut_from_abroad_whose_tunnels_are_down_is_replaced_after_five_minutes(monkeypatch):
     sid, ran = _cut_world(monkeypatch)
-    assert failover.CUT_WAIT == 60
+    assert failover.CUT_WAIT == 300 == failover.OFF_WAIT                                                     # (1.69.343, the owner, 2026-12-06: the same five minutes as a server that is off)
     failover.check()
-    assert str(sid) in st.get("failover")["seen"] and ran == []                                              # seen, a minute has not passed
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 40}})
+    assert str(sid) in st.get("failover")["seen"] and ran == []                                              # seen, the time has not passed
+
+    for age in (40, 70, 240, 290):                                                                           # (70 s moved it until 1.69.342)
+        st.put("failover", {"seen": {str(sid): int(time.time()) - age}})
+        failover.check()
+        assert ran == [], age
+
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 310}})
     failover.check()
-    assert ran == []                                                                                          # forty seconds: not yet
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 70}})
-    failover.check()
-    assert len(ran) == 1 and ran[0]["server_id"] == sid and "cut from abroad" in ran[0]["why"]               # a minute: replaced, the plan says why
+    assert len(ran) == 1 and ran[0]["server_id"] == sid and "cut from abroad" in ran[0]["why"]               # five minutes: replaced, the plan says why
     failover.check()
     assert len(ran) == 1                                                                                      # not twice
+
+
+def test_a_cut_server_that_is_fine_again_inside_the_five_minutes_keeps_its_tunnels_and_the_clock_starts_over(monkeypatch):
+    sid, ran = _cut_world(monkeypatch)
+    st.put("failover", {"seen": {str(sid): int(time.time()) - 200}})
+    failover.check()
+    assert ran == []
+
+    with session() as db:
+        db.get(Server, sid).last_error = ""                                                                  # the pulse reaches it again, three minutes into the cut
+
+    failover.check()
+    assert ran == [] and st.get("failover")["seen"] == {}                                                    # nothing moved, the clock is forgotten
+
+    with session() as db:
+        db.get(Server, sid).last_error = CUT                                                                 # cut again: the five minutes start over
+
+    failover.check()
+    assert ran == [] and int(time.time()) - st.get("failover")["seen"][str(sid)] < 5
 
 
 def test_an_iran_server_that_is_only_cut_from_the_panel_while_its_tunnels_are_up_is_not_moved(monkeypatch):

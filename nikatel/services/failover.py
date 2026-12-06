@@ -1197,7 +1197,7 @@ def _run_parts(aid: int, parts: list[dict]) -> bool:
 
 
 RETRY_NO_TARGET = 120     # a dead server whose tunnels found no target is looked at again after this long (it was ten minutes: with half the servers off, the first plans leave a server with room later)
-CUT_WAIT = 60             # an Iran server that is ON but cut off (cut from abroad: the pulse says the panel's host cannot connect to it; or (1.69.292) cut off in itself: see `is_netcut`) whose tunnels are down is replaced after this many seconds (the owner, 2026-11-21: "if it is not on again within a minute, move the tunnels - do not test tunnels against a dead server")
+CUT_WAIT = 300            # (1.69.343, the owner, 2026-12-06, asked whether a server that is on but cut off should wait as long as one that is off: "yes, five minutes"; it was 60) an Iran server that is ON but cut off (cut from abroad: the pulse says the panel's host cannot connect to it; or (1.69.292) cut off in itself: see `is_netcut`) whose tunnels are down is replaced after this many seconds - the cut must hold for all of them: a server that is fine again inside the time keeps its tunnels and the clock starts over (until 1.69.342 - the owner, 2026-11-21: "if it is not on again within a minute, move the tunnels - do not test tunnels against a dead server")
 CUT_SHARE = 0.5           # ... (the owner, 2026-11-04: "when the routes of the Iran servers are closed the Doctor must replace one quickly - uptime matters to us"; a server that is off waits `server_minutes`)
 CUT_WHY = "the server is cut from abroad (it is on, only Iran sees it) and its tunnels are down"
 NETCUT_WHY = "the server is on, but its own network is cut off (it reaches neither the internet nor the foreign servers) and its tunnels are down"
@@ -1312,7 +1312,7 @@ def tidy_names(now: float | None = None) -> list[str]:
 
 
 def tick() -> None:
-    """The job of its own (every 10 seconds, 1.69.230): the dead servers are looked at without waiting for the Doctor's round of a minute - a server that is off is replaced one minute after the pulse says so, not one to two;
+    """The job of its own (every 10 seconds, 1.69.230): the dead servers are looked at without waiting for the Doctor's round of a minute - a server that is off, or on but cut off, is replaced when its waiting time is over (five minutes since 1.69.342 / 1.69.343), not up to a minute after that;
     and the result of a failover that ended is looked at (read-only, whatever the Doctor's mode)."""
     from . import doctor
 

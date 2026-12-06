@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.343 - An Iran server that is on but cut off waits five minutes too
+
+> به زبان ساده: در نسخهٔ قبل server ایران خاموش پنج دقیقه صبر می‌کرد، ولی serverی که روشن است و فقط از خارج قطع شده (یا شبکهٔ خودش قطع است) هنوز بعد از یک دقیقه tunnelهایش جابه‌جا می‌شد. حالا این حالت هم پنج دقیقه صبر می‌کند و اگر در این مدت خوب شود هیچ چیز جابه‌جا نمی‌شود.
+> In short: `failover.CUT_WAIT` 60 -> 300, the same time as `OFF_WAIT`.
+
+Asked by the owner on 2026-12-06 ("yes, five minutes"), as the answer to the question 1.69.342 left open: should a server that is ON but cut off wait as long as one that is off.
+
+- `failover.CUT_WAIT` = 300 seconds (it was 60 since 1.69.211, the owner's word of 2026-11-21): an Iran server that is on but cut from abroad (the pulse: only Iran sees it) or cut off in itself (`netwatch.is_netcut`), whose tunnels are down, gives them to another Iran server after five minutes. The cut has to hold for the whole time: a server that is fine again inside it keeps its tunnels, and the clock starts over at the next cut.
+- `server_minutes` of the Doctor's page does not count here (it never did): the time of a cut server is the five minutes, also when the page asks for more for a server that is off.
+- The event of an Iran server whose own network is cut off says "five minutes" now.
+- The price: the tunnels of a server that is really cut off stay down four minutes longer. Nothing is restarted or rebuilt on them in that time, as before.
+
 ## 1.69.342 - A dead Iran server waits five minutes; the servers of one location ride different Iran servers; the tunnel list is alphabetical
 
 > به زبان ساده: سه خواستهٔ مالک در یک نسخه. اول: وقتی یک server ایران خاموش می‌شود Doctor حداقل پنج دقیقه صبر می‌کند و بعد tunnelها را جابه‌جا می‌کند (قبلاً یک دقیقه بود و serverی که دو دقیقه خاموش بود tunnelهایش جابه‌جا شد). دوم: دو server یک کشور، مثل TR2 و TR3، روی یک server ایران نمی‌نشینند تا با خاموش شدن یک server ایران کل آن کشور قطع نشود. سوم: فهرست صفحهٔ Tunnels به ترتیب حروف الفبای اسم است.

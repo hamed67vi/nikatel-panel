@@ -8,7 +8,7 @@ Two sources, combined in `report()`:
     trouble is that server's network, not the tunnels; a single lossy tunnel is just that pair's route.
 
 The result is shown and reported, and (1.69.292) it is ACTED on: an Iran server that is ON but whose own network is cut off - it reaches neither the internet nor the foreign servers - counts as dead for the tunnels that
-stand on it (`is_netcut`): nothing is restarted or rebuilt for them, and after one minute the failover moves them to another Iran server. The round of five minutes is too slow for that, so the first tunnel of an Iran server that
+stand on it (`is_netcut`): nothing is restarted or rebuilt for them, and after five minutes (`failover.CUT_WAIT`; one minute until 1.69.342) the failover moves them to another Iran server. The round of five minutes is too slow for that, so the first tunnel of an Iran server that
 is down gets a QUICK look at its server (`quick_look`, one per QUICK_GAP seconds per server) before anything is done to it."""
 from __future__ import annotations
 
@@ -227,7 +227,7 @@ def _store_result(r: dict, now: int) -> None:
             nums = f"internet {r['anchor']}%, other Iran servers {r['domestic']}%, foreign servers {r['foreign']}% lost"
 
             if confirmed == "down":          # (1.69.292: the server is ON - the words say so, and say what the Doctor does about it)
-                emit(db, "bad", "servers", f"Iran server {s.name} is on, but its network is cut off ({nums}): its tunnels cannot work through it. The Doctor moves them to another Iran server when it stays like this for a minute.", s.name)
+                emit(db, "bad", "servers", f"Iran server {s.name} is on, but its network is cut off ({nums}): its tunnels cannot work through it. The Doctor moves them to another Iran server when it stays like this for five minutes.", s.name)
             elif confirmed == "bad":
                 emit(db, "warn", "servers", f"Iran server {s.name}: its network is {LABEL[confirmed]} ({nums}).", s.name)
             else:
