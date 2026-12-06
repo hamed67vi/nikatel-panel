@@ -36,6 +36,18 @@ The job `onward` looks at every route every five minutes (`onward_look`, read-on
 answer on two looks in a row is told once (the tunnel itself is fine then: the fault is on the far server) and told again when it answers. A unit that is healthy is never touched, so the watch cuts nobody's
 connection. The tunnels that ride an onward port carry `onward: <far server>` in their record and the Tunnels page writes `→ <far server>` on their row.
 
+## The ways: every road in one ranking (1.69.338)
+
+`GET /api/onward/ways?to_id=<far server>` answers with every road the Doctor knows to a foreign server, the best first: **direct** with the best tested type of each Iran server - and who dials it (the Iran
+server, the foreign server, or a kernel link) - and **in two pieces** through every clean foreign server that answers for it (each is asked live: a TCP handshake to the far server's service ports and its
+delay). A road in two pieces is worth its first piece minus three points for the second server and one point per 20 ms of the second piece (at most 15).
+
+`POST /api/onward/chain` `{to_id, iran_id, via_id, ports}` builds the best road in two pieces (0 = the best Iran server / middle server; no `ports` = the ports of the tunnels that carry the far server now):
+the onward route is put, then the tunnel of the first piece is built as every tunnel, with the type that is best for that pair today.
+
+The job `ways` makes this ranking once a day for every foreign server that is filtered in Iran and carries a tunnel, and writes ONE event (again only when the head of the ranking changes). It builds and
+moves nothing.
+
 ## What it does not do yet
 
-It does not choose the middle server by itself and does not change it when the middle server dies (its tunnel is then down like any tunnel of that server), and it carries TCP only.
+It ranks the middle servers and builds the best road when asked, but does not yet build it by itself in the middle of an outage, and does not change the middle server when it dies (its tunnel is then down like any tunnel of that server), and it carries TCP only.

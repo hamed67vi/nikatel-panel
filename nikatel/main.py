@@ -78,6 +78,7 @@ from .services import (
     underuse,
     userq,
     warpwatch,
+    ways,
     weather,
     webfiles,
     wiremeter,
@@ -301,6 +302,7 @@ def _register_jobs() -> None:
     jobs.register("wiremeter", wiremeter.EVERY, wiremeter.run)    # what every tunnel costs on the wire against what its users move: three light reads of an Iran server every 10 minutes, nothing is changed (1.69.266)
     jobs.register("duel", duel.EVERY, duel.run)                    # the duel (1.69.268): a tunnel and its warm standby tested one after the other, round after round; a standby that is clearly faster in every round becomes the tunnel's type, by the Doctor's own no-cut change and its rails
     jobs.register("movefinish", 60, failover.resume_finish)       # the end of a move that a restart of the panel cut short (wait for the users, remove the old tunnel, give the new one its name) is finished (the next version, services/failover.py)
+    jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
     jobs.register("onward", onward.EVERY, onward.run)                     # (1.69.337) the onward ports of the chained tunnels: a unit that is gone is put again, a far server that does not answer is told, the tunnels that ride one are labelled
     jobs.register("reserveports", reserveports.EVERY, reserveports.run)   # the ports xray and pg-node listen on are kept out of the kernel's pool for outgoing connections on every foreign server that has a PasarGuard node, so an xray restart cannot fail with "address already in use" (1.69.321, services/reserveports.py)
     jobs.register("chronic", chronic.EVERY, chronic.run)           # the chronic look (1.69.269): a tunnel cut eight times in a week - three of them in the last day - is moved to a steadier Iran server by the Doctor's own move (mode move), and told; a server with two chronic tunnels says so

@@ -497,6 +497,17 @@ echo NO_CERT
     "ping_host": (r"""ping -c 4 -W 2 -i 0.4 '@HOST@' 2>&1 | grep -E 'packets transmitted|rtt'; true
 """, {"HOST": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,120}$"}),
 
+    # (1.69.338) asked of a foreign server that may become the MIDDLE of a chained tunnel (services/ways.py), read-only: does HOST take a TCP handshake on each of the ports from here, and in how many ms
+    # (the best of three; a few ms of the shell are in it). "ASK <port> ok=<0|1> ms=<n|-1>".
+    "onward_ask": (r"""h='@HOST@'
+for p in @PORTS@; do b=-1
+  for i in 1 2 3; do s=$(date +%s%N)
+    if timeout 4 bash -c "exec 3<>/dev/tcp/$h/$p" 2>/dev/null; then e=$(( ($(date +%s%N) - s) / 1000000 )); if [ "$b" -lt 0 ] || [ "$e" -lt "$b" ]; then b=$e; fi; else break; fi
+  done
+  if [ "$b" -ge 0 ]; then echo "ASK $p ok=1 ms=$b"; else echo "ASK $p ok=0 ms=-1"; fi
+done
+""", {"HOST": _IPV4, "PORTS": _PORTS}),
+
     # (1.69.337) the onward ports of a middle server (services/onward.py), read-only: per port "ONWARD <port> active=<0|1> target=<address:port|-> reach=<0|1> conns=<n>" - is its socket unit
     # there, where does its service point, does that address answer on the port (one TCP handshake from here), how many connections ride it now.
     "onward_look": (r"""for p in @PORTS@; do u="nikatel-onward-$p"; a=0; systemctl is-active --quiet "$u.socket" && a=1

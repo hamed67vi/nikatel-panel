@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.338 - Ways: every road to a foreign server in one ranking, and the best road in two pieces built with one call
+
+> به زبان ساده: حالا Doctor همهٔ راه‌های رسیدن به یک server خارجی را کنار هم می‌گذارد و رتبه می‌دهد: راه مستقیم که server ایران شروع می‌کند، راه مستقیم که server خارجی شروع می‌کند، و راه دوتکه از هر server خارجی سالم. برای serverهای فیلترشده روزی یک بار این فهرست را در Events می‌نویسد، و بهترین راه دوتکه با یک دستور ساخته می‌شود.
+> In short: `services/ways.py`: `look` ranks the direct ways (the best tested type of each Iran server, with who dials it) and the ways in two pieces (every clean foreign server is asked live whether the far server answers it, `onward_ask`); `plan` + `POST /api/onward/chain` put the route and build the tunnel of the first piece with "Best of the day".
+
+Asked by the owner on 2026-12-06, after the first chained tunnel (1.69.337) carried his far server at 85 Mb/s where the direct tunnel gave 70: «a very good method if the Doctor knows it - but I want every method, on every route, both the way there and the way back».
+
+- **The ranking** (`ways.look`, `GET /api/onward/ways?to_id=`): one row per way. Direct: the best tested type of every Iran server of the folder (`knowledge.ranked`) and who dials it - the Iran server, the foreign server, or a kernel link. In two pieces: every foreign server that is on and not filtered in Iran, that an Iran server has a tested type to, is asked (read-only script `onward_ask`, at most eight servers, four at a time) whether the far server takes a TCP handshake on its service ports and in how many ms. Its value is the value of the first piece minus 3 points (one more server that can fail) minus one point per 20 ms of the second piece (at most 15) - the second piece wraps nothing, so it costs delay only.
+- **The build** (`ways.plan`, `POST /api/onward/chain`): the best way in two pieces - or the one through a named middle server / from a named Iran server - gets its onward route, and the tunnel of its first piece is built as every tunnel is, with the type that is best for that pair today. A road that is built already is not built twice.
+- **The daily event** (job `ways`, one foreign server a turn): for every foreign server that is filtered in Iran and carries a tunnel, the ranking is written once («Ways: every road the Doctor knows to … today, the best first: …») and again only when its head changes; when a road in two pieces is worth ten points more than what carries the server now, it says so. The job builds and moves nothing.
+- Not yet: the Doctor does not build a road in two pieces by itself in the middle of an outage, and does not change the middle server of one when it dies.
+
 ## 1.69.337 - Onward ports: a chained tunnel reaches a foreign server that nothing passes to directly
 
 > به زبان ساده: بعضی serverهای خارجی از یک server ایرانی اصلاً در دسترس نیستند و هیچ نوع tunnel بینشان بالا نمی‌آید. حالا panel می‌تواند راه را دوتکه کند: یک tunnel معمولی از server ایرانی به یک server خارجی وسط، و از آنجا اتصال ساده و بدون tunnel دوم به server مقصد. چون تکهٔ دوم بسته‌بندی دوباره ندارد، سربار اضافه‌ای روی حجم نمی‌آید.
