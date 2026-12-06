@@ -190,6 +190,8 @@ nikatel/
                      marks a run that never ended (a restart cut it, or it hangs) as "Not finished"
     logcapture.py    one handler on the root logger: every WARNING / ERROR of the code becomes a row of the log (with the traceback), written by a thread in batches; also takes the
                      request middleware's rows (every change asked through /api, and every failed request, with who asked)
+    webfiles.py      the files of the web page and when they changed (1.69.335): main.py's `_STAMPED` (the files index.html links with `?v=`) is handed to it, `newest()` is the latest change time of them; `/api/health` tells it
+                     to a signed-in page, and web/verwatch.js (a page that stays open across an update compares it with its own and loads itself again when it differs) reads it
   api/             FastAPI routers, one file per resource; thin: validate, call a service, answer
                    (auth, tokens, servers, tunnels, nodes, gateway, engines, actions, autopilot, ai, configs, panels, accounts, outbound, radar, shopbot, bale,
                     alerts, events, jobs, failover, doctor, dns, license, balance, analyst, reviewer, commander, checkall, best, setup, system = health, logs, update of the panel itself)

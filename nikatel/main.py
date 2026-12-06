@@ -78,6 +78,7 @@ from .services import (
     userq,
     warpwatch,
     weather,
+    webfiles,
     wiremeter,
     witness,
 )
@@ -155,17 +156,24 @@ class _BodyLimit:
         await self.app(scope, counted, send)
 
 
+# the files index.html links with `?v=<change time>` (a deploy never shows an old copy to a page that is loaded); /api/health tells a signed-in page the newest of those times, so a page
+# that stays OPEN across an update can tell that it is old (services/webfiles.py, web/verwatch.js)
+_STAMPED = (
+    "app.js", "analyst.js", "knowledge.js", "review.js", "outbound.js", "bale.js", "pg_common.js", "pg_access.js", "pg_nodes.js", "pg_srvnode.js", "pg_cores.js",
+    "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "lab.js", "logbox.js",
+    "logbox.css", "verwatch.js", "i18n.fa.log.js", "costs.js", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css",
+    "pg_usage.css", "pg_configs.css", "pg_kinds.css", "lab.css", "costs.css", "doctor.css", "fluid.css", "uikit.css", "login.css", "light.css", "app.css", "mobile.css",
+    "mobile2.css", "early.js", "fluid.js", "i18n.js", "i18n.fa.ui.js", "i18n.fa.msg.js", "i18n.fa.doctor.js", "i18n.fa.ui2.js"
+)
+webfiles.register(_STAMPED)
+
+
 def _index_html() -> str:
     """index.html; the script and stylesheet links carry their change time, so a deploy never shows an old copy."""
     html = (WEB / "index.html").read_text(encoding="utf-8")
 
-    for name in ("app.js", "analyst.js", "knowledge.js", "review.js", "outbound.js", "bale.js", "pg_common.js", "pg_access.js", "pg_nodes.js", "pg_srvnode.js", "pg_cores.js", "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "lab.js", "logbox.js", "logbox.css", "i18n.fa.log.js", "costs.js", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css", "pg_usage.css", "pg_configs.css", "pg_kinds.css", "lab.css", "costs.css", "doctor.css", "fluid.css", "uikit.css", "login.css", "light.css", "app.css", "mobile.css", "mobile2.css", "early.js", "fluid.js", "i18n.js", "i18n.fa.ui.js", "i18n.fa.msg.js", "i18n.fa.doctor.js", "i18n.fa.ui2.js"):
-        try:
-            stamp = int((WEB / name).stat().st_mtime)
-        except OSError:
-            stamp = 0
-
-        html = html.replace(f"/static/{name}", f"/static/{name}?v={stamp}")
+    for name in _STAMPED:
+        html = html.replace(f"/static/{name}", f"/static/{name}?v={webfiles.stamp(name)}")
 
     from .services import license
 

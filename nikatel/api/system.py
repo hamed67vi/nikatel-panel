@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..db import session
 from ..log import get_logger, mask
 from ..models import Job, Panel, Server, Tunnel, is_standby
-from ..services import updater
+from ..services import updater, webfiles
 
 router = APIRouter(tags=["system"])
 _STARTED = int(time.time())
@@ -24,12 +24,13 @@ _CLIENT_HITS: deque = deque()          # when the browser last told about a scri
 
 @router.get("/health")
 def health(request: Request):
-    """Liveness check for deploy scripts and uptime monitors: `{"ok": true}` for everyone; the version and the uptime only to a signed-in session or token (they tell a stranger what to try)."""
+    """Liveness check for deploy scripts and uptime monitors: `{"ok": true}` for everyone; the version and the uptime only to a signed-in session or token (they tell a stranger what to try).
+    `assets` is the change time of the newest file of the page: a page that stays open across an update compares it with its own (web/verwatch.js) and loads itself again."""
     with session() as db:
         db.execute(select(func.count(Server.id)))
 
     if session_user(request):
-        return {"ok": True, "version": __version__, "uptime": int(time.time()) - _STARTED}
+        return {"ok": True, "version": __version__, "uptime": int(time.time()) - _STARTED, "assets": webfiles.newest()}
 
     return {"ok": True}
 

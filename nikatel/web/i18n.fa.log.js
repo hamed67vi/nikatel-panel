@@ -50,4 +50,9 @@ I18N.add({
 "The panel did not stop cleanly last time (a crash, a power cut or a forced kill): what it was doing then did not finish": "دفعهٔ قبل پنل درست بسته نشد (کرش، قطع برق یا kill اجباری): کاری که آن لحظه می‌کرد تمام نشد",
 "Job {} was cut off by a restart in the middle of its run": "job {} وسط اجرا با ری‌استارت قطع شد", "job {} failed": "job {} خطا داد",
 "{} warnings and errors could not be written to the log (the queue was full); they are in the text file": "{} هشدار و خطا در لاگ ثبت نشد (صف پر بود)؛ در فایل متنی هستند",
+/* ---- an open page learns that the panel was updated (web/verwatch.js) */
+"The panel was updated - loading the new version": "پنل به‌روز شد - نسخهٔ جدید در حال بارگذاری است",
+"The panel was updated. Reload this page to use the new version.": "پنل به‌روز شد. برای استفاده از نسخهٔ جدید این صفحه را دوباره بارگذاری کنید.",
+"The panel was updated, but this page still looks old. Reload it again.": "پنل به‌روز شد ولی این صفحه هنوز قدیمی است. یک بار دیگر بارگذاری کنید.",
+"Reload now": "همین حالا بارگذاری کن",
 });
