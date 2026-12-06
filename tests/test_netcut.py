@@ -69,7 +69,7 @@ def test_a_quick_look_keeps_the_result_tells_the_events_that_the_server_is_on_an
         extra = db.get(Server, sid).extra
         assert extra["net"]["level"] == "down" and extra["net"]["foreign"] == 100.0
         text = [e.text for e in db.scalars(select(Event).where(Event.ref == "ir1"))]
-        assert any("is on, but its network is cut off" in x and "moves them to another Iran server" in x for x in text)
+        assert any("is on, but its network is cut off" in x and "builds temporary tunnels on another Iran server" in x for x in text)
 
     assert netwatch.quick_look(sid, now=1010.0) is False and len(seen) == 1                                                    # (one look per QUICK_GAP seconds)
     assert netwatch.quick_look(sid, now=1000.0 + netwatch.QUICK_GAP) is True and len(seen) == 2
@@ -144,8 +144,8 @@ def test_the_guard_sees_it_for_a_tunnel_row_too():
         assert tunnels.servers_off(t) and "own network is cut off" in tunnels.servers_off(t)[0]
 
 
-# ------------------------------------------------------------------ the move after five minutes (1.69.343; one minute until then)
-def test_an_iran_server_cut_off_in_itself_whose_tunnel_is_down_is_replaced_after_five_minutes(monkeypatch):
+# ------------------------------------------------------------------ after one minute (1.69.345; five minutes in 1.69.343 and 1.69.344)
+def test_an_iran_server_cut_off_in_itself_whose_tunnel_is_down_is_acted_for_after_a_minute(monkeypatch):
     sid, ran = _cut_world(monkeypatch, note="")
     _put_net(sid, net())
     failover.check()
@@ -155,13 +155,7 @@ def test_an_iran_server_cut_off_in_itself_whose_tunnel_is_down_is_replaced_after
     assert ran == []                                                                                                          # forty seconds: not yet
     st.put("failover", {"seen": {str(sid): int(time.time()) - 65}})
     failover.check()
-    assert ran == []                                                                                                          # (a minute moved it until 1.69.342)
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 290}})
-    failover.check()
-    assert ran == []
-    st.put("failover", {"seen": {str(sid): int(time.time()) - 305}})
-    failover.check()
-    assert len(ran) == 1 and ran[0]["server_id"] == sid and ran[0]["why"] == failover.NETCUT_WHY
+    assert len(ran) == 1 and ran[0]["server_id"] == sid and ran[0]["why"] == failover.NETCUT_WHY and ran[0]["temp_until"] > time.time()
     failover.check()
     assert len(ran) == 1                                                                                                      # not twice
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.345 - A dead Iran server gets temporary tunnels after one minute; its own tunnels are kept for ten
+
+> به زبان ساده: وقتی یک server ایران خاموش یا قطع می‌شود، Doctor دیگر پنج دقیقه صبر نمی‌کند. بعد از یک دقیقه روی یک server ایران دیگر tunnel موقت می‌سازد و DNS را به آن می‌برد، ولی tunnel قبلی را حذف نمی‌کند. اگر تا ده دقیقه بعد از قطعی server قبلی برگشت، DNS برمی‌گردد، tunnel موقت حذف می‌شود و همان tunnel قبلی کارش را ادامه می‌دهد. اگر برنگشت، tunnel قبلی حذف می‌شود و tunnel موقت می‌ماند.
+> In short: `OFF_WAIT` and `CUT_WAIT` 300 -> 60; what is built then is a temporary tunnel BESIDE the old one, and the choice between the two is made when the server is back or ten minutes after the cut.
+
+Asked by the owner on 2026-12-07: "when an Iran server is cut do not wait five minutes: wait one minute, then build a temporary tunnel. If the old tunnel is not back within ten minutes, remove the old one; if it is back within ten minutes, remove the new one and the old one carries on."
+
+- **One minute.** `failover.OFF_WAIT` and `failover.CUT_WAIT` are 60 seconds again (300 in 1.69.342 - 1.69.344). The Doctor's page field "Iran server down for" is `wait_minutes` now (1 - 60, default 1) and counts for a server that is off, cut from abroad or cut off in itself; the older `server_minutes` is no longer read.
+- **Temporary tunnels.** For every tunnel of the server a new tunnel is built beside it on the target (`-mv` / `-mw`, the same way a move with the server on is made), its ports are tried, and the DNS records that serve it follow. The old tunnel is not touched: its half on the foreign server keeps running, so it works again the moment its Iran server is back. A protected tunnel gets no temporary tunnel.
+- **Back within ten minutes of the cut** (`temp_minutes` of `PUT /api/settings/repair`, default 10): the server answers again and EVERY one of its old tunnels has been up for a minute -> the DNS records go back, the temporary tunnels stay for the records' TTL + 5 minutes and until their users have left (half an hour at the most), then they are removed. Nothing is written into the Doctor's ledger, and the server is acted for again when it goes off another time. All or nothing: a record must point at a server that carries every tunnel it serves.
+- **Not back:** the old tunnels are removed (to the trash; their files on the dead server are purged when it is back), the temporary ones take their names, and the move is in the ledger like every failover - the tunnels return after the server's healthy hour. An old tunnel is never removed while its temporary tunnel is not up. A server that is on again exactly when the time is over gets two more minutes for its tunnels.
+- The watch is written down (`temp` of the failover document) before the last DNS record changes: a restart of the panel does not lose it (`resume_temp`, with `resume_finish`, every minute). While it runs the server is not planned again.
+- When the DNS cannot be put back nothing is removed and an event says so. A server that goes off again while the DNS settles gets its records pointed at the temporary tunnels again, and those stay.
+- `temp_minutes` 0 = the old way: the tunnels are moved for good after the waiting time.
+- Not covered: a FOREIGN server that is off. Nothing can be built to a server that does not answer; its tunnels wait for it as before.
+- The price: a short outage (two to ten minutes) changes the DNS twice, and for some minutes two tunnels per location run on the foreign server.
+
 ## 1.69.344 - The Field test section is removed: the Network tab, its page, its API routes, the three services behind it and the token scope of its kit
 
 > به زبان ساده: بخش «Field test» که زیر Network بود کلاً حذف شد: خود tab، صفحه‌اش، routeهای API، سه service پشتش (دریافت نتیجهٔ kit، فهرست زندهٔ kit و سازندهٔ kit برای آدم‌ها)، model مربوط و خط «آنچه kit از یک شبکهٔ واقعی دیده» در گزارش Doctor. دادهٔ ذخیره‌شده دست نخورد: جدول `field_runs`، کلید `field` در تنظیمات و tokenهای با scope `field` هنوز در database هستند ولی دیگر هیچ کاری نمی‌توانند بکنند. kitهایی که قبلاً برای آدم‌ها فرستاده شده بودند دیگر نتیجه‌ای به panel نمی‌فرستند (پاسخشان 404 است). اگر پشیمان شدید، برگرداندن همین commit (`git revert`) همه‌چیز را برمی‌گرداند.

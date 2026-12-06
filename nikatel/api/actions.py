@@ -12,6 +12,8 @@ router = APIRouter(tags=["actions"], dependencies=[Depends(current_user)])
 class RepairIn(BaseModel):
     mode: str | None = Field(None, pattern=r"^(off|fix|move)$")      # the Doctor: off | fix (the ladder) | move (the ladder + another Iran server when one is off or exhausted)
     server_minutes: int = Field(10, ge=2, le=60)                     # an Iran server off this long is replaced (mode move)
+    wait_minutes: int | None = Field(None, ge=1, le=60)              # (1.69.345) an Iran server off or cut off this long gets temporary tunnels on another Iran server (mode move); `server_minutes` is no longer used
+    temp_minutes: int | None = Field(None, ge=0, le=60)              # ... and its old tunnels are kept this long after the cut: back by then, they carry on (0: moved for good at once)
     auto: bool | None = None                                         # old clients: True = fix, False = off (ignored when `mode` is given)
     after_seconds: int = Field(0, ge=0, le=3600)                     # no longer used (the Doctor starts at the first moment a tunnel is down); accepted so that an old client keeps working
     level: str = Field("switch", pattern=r"^(restart|rebuild|switch)$")
@@ -66,4 +68,5 @@ def repair_put(body: RepairIn):
     if mode == "move" and not doctor.license.has("failover"):
         raise HTTPException(400, "the mode that moves servers needs the failover license (Settings → About → License)")
 
-    return {"ok": True, **st.put("repair", {"mode": mode, "auto": mode != "off", "level": "switch", "after_seconds": actions.DOWN_GRACE, "server_minutes": body.server_minutes}), "can_move": doctor.can_move()}
+    return {"ok": True, **st.put("repair", {"mode": mode, "auto": mode != "off", "level": "switch", "after_seconds": actions.DOWN_GRACE, "server_minutes": body.server_minutes, **({"wait_minutes": body.wait_minutes} if body.wait_minutes is not None else {}),
+                                     **({"temp_minutes": body.temp_minutes} if body.temp_minutes is not None else {})}), "can_move": doctor.can_move()}

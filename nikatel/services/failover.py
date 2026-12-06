@@ -1,7 +1,7 @@
 """Failover of an Iran server: its tunnels move to another Iran server and the DNS records that pointed at it - in whichever
 account they live (ArvanCloud, another ArvanCloud, Cloudflare) - are pointed at the new one.
 
-The Doctor (services/doctor.py) decides WHEN (its mode "move": a server off for five minutes - `OFF_WAIT`, more when `server_minutes` says more -, an exhausted server, the return
+The Doctor (services/doctor.py) decides WHEN (its mode "move": a server off for a minute - `OFF_WAIT`, more when `wait_minutes` says more: TEMPORARY tunnels first, since 1.69.345 -, an exhausted server, the return
 after a server came back); this module knows HOW:
   plan_for(server_id)      the dead-server plan  ·  route_plan(tunnel_id)  the plan for a route problem (only suggested, never run
                            by itself: a poor route or packet loss never moves a server)  ·  both: target, tunnels, DNS, problems
@@ -935,6 +935,7 @@ def _state() -> dict:
     s.setdefault("tried", {})
     s.setdefault("bad", {})
     s.setdefault("finish", [])
+    s.setdefault("temp", [])
     return s
 
 
@@ -946,7 +947,7 @@ def state() -> dict:
     from . import doctor
 
     s = _state()
-    return {"mode": doctor.mode(), "can_move": doctor.can_move(), "confirm_minutes": off_wait(int(st.get("repair").get("server_minutes", 10)) * 60, False) // 60, "pending": s["pending"], "history": list(reversed(s["history"]))[:15],
+    return {"mode": doctor.mode(), "can_move": doctor.can_move(), "confirm_minutes": off_wait(wait_conf(), False) // 60, "temp_minutes": temp_for() // 60, "pending": s["pending"], "history": list(reversed(s["history"]))[:15],
             "dns_log": list(reversed(s["dns_log"]))[:50]}
 
 
@@ -992,7 +993,7 @@ def _busy(s: dict, sid: int, now: int) -> bool:
     if any(p["server_id"] == sid and p.get("reason") != "replace" for p in s["pending"]):
         return True
 
-    mine = [h for h in s["history"] if h["server_id"] == sid and h.get("reason") == "down" and now - h["at"] < 6 * 3600 and not h.get("part")]          # (1.69.331: a PART that moved leaves tunnels behind: they are looked at again every RETRY_NO_TARGET)
+    mine = [h for h in s["history"] if h["server_id"] == sid and h.get("reason") == "down" and now - h["at"] < 6 * 3600 and not h.get("part") and h.get("temp") != "returned"]          # (1.69.331: a PART that moved leaves tunnels behind: they are looked at again every RETRY_NO_TARGET)
     last = max((h["at"] for h in mine if _did_something(h)), default=0)
     back = max((h["at"] for h in s["history"] if h.get("reason") == "return" and (h.get("target") or {}).get("id") == sid), default=0)
     fails = [h["at"] for h in mine if not _did_something(h)]
@@ -1176,6 +1177,7 @@ def run_parts(parts: list[dict]) -> int:
 
 def _run_parts(aid: int, parts: list[dict]) -> bool:
     oks: list[bool] = []
+    _HOLD.items = held = []                            # (1.69.345) the temporary tunnels of every part are built first; the ten minutes of all of them are watched together afterwards
 
     try:
         for q in parts:
@@ -1187,9 +1189,16 @@ def _run_parts(aid: int, parts: list[dict]) -> bool:
             finally:
                 release(q)
 
+        _HOLD.items = None
+
+        if held:
+            oks += _temp_ends(aid, held)
+
         autopilot._say(aid, "Done." if all(oks) else "Done with problems: look at the lines above.", done=True, ok=all(oks))
         return all(oks)
     finally:
+        _HOLD.items = None
+
         for q in parts:
             release(q)                                 # (whatever happened, the tunnels on their way are not counted any more)
 
@@ -1197,14 +1206,21 @@ def _run_parts(aid: int, parts: list[dict]) -> bool:
 
 
 RETRY_NO_TARGET = 120     # a dead server whose tunnels found no target is looked at again after this long (it was ten minutes: with half the servers off, the first plans leave a server with room later)
-CUT_WAIT = 300            # (1.69.343, the owner, 2026-12-06, asked whether a server that is on but cut off should wait as long as one that is off: "yes, five minutes"; it was 60) an Iran server that is ON but cut off (cut from abroad: the pulse says the panel's host cannot connect to it; or (1.69.292) cut off in itself: see `is_netcut`) whose tunnels are down is replaced after this many seconds - the cut must hold for all of them: a server that is fine again inside the time keeps its tunnels and the clock starts over (until 1.69.342 - the owner, 2026-11-21: "if it is not on again within a minute, move the tunnels - do not test tunnels against a dead server")
+CUT_WAIT = 60             # (1.69.345, the owner, 2026-12-07: "do not wait five minutes: wait one minute, then build a temporary tunnel" - the time before the TEMPORARY tunnels, see TEMP_FOR; it was 300 for two versions) (1.69.343, the owner, 2026-12-06, asked whether a server that is on but cut off should wait as long as one that is off: "yes, five minutes"; it was 60) an Iran server that is ON but cut off (cut from abroad: the pulse says the panel's host cannot connect to it; or (1.69.292) cut off in itself: see `is_netcut`) whose tunnels are down is replaced after this many seconds - the cut must hold for all of them: a server that is fine again inside the time keeps its tunnels and the clock starts over (until 1.69.342 - the owner, 2026-11-21: "if it is not on again within a minute, move the tunnels - do not test tunnels against a dead server")
 CUT_SHARE = 0.5           # ... (the owner, 2026-11-04: "when the routes of the Iran servers are closed the Doctor must replace one quickly - uptime matters to us"; a server that is off waits `server_minutes`)
 CUT_WHY = "the server is cut from abroad (it is on, only Iran sees it) and its tunnels are down"
 NETCUT_WHY = "the server is on, but its own network is cut off (it reaches neither the internet nor the foreign servers) and its tunnels are down"
 NETCUT_FLEET = 3          # (1.69.292) when this many Iran servers are cut off at the same moment, and BLIND_SHARE of them, it is the country's line, not their fault: nothing moves for it
-OFF_WAIT = 300            # (1.69.342, the owner, 2026-12-06, after an Iran server that was off for two minutes had its tunnels moved 79 seconds into it: "when an Iran server goes off the Doctor must wait five minutes at least, then start the move to another Iran server") an Iran server that is OFF (the pulse: two misses in a row, and nobody inside Iran sees it) is replaced after this many seconds AT LEAST. It was 60 since 1.69.215 (the owner, 2026-11-04: "replace it at once"). `server_minutes` of the Doctor's page counts when it asks for MORE.
+OFF_WAIT = 60             # (1.69.345, the owner, 2026-12-07: one minute again, and the tunnels built then are TEMPORARY - see TEMP_FOR; it was 300 for three versions) (1.69.342, the owner, 2026-12-06, after an Iran server that was off for two minutes had its tunnels moved 79 seconds into it: "when an Iran server goes off the Doctor must wait five minutes at least, then start the move to another Iran server") an Iran server that is OFF (the pulse: two misses in a row, and nobody inside Iran sees it) is replaced after this many seconds AT LEAST. It was 60 since 1.69.215 (the owner, 2026-11-04: "replace it at once"). `server_minutes` of the Doctor's page counts when it asks for MORE.
 BLIND_MIN = 4             # when this many servers - and BLIND_SHARE of all of them - are off at the same moment it is the panel's own network, not their fault (`panel_blind`; since 1.69.342 the waiting time is the same five minutes at least either way)
 BLIND_SHARE = 0.6
+TEMP_FOR = 600            # (1.69.345, the owner, 2026-12-07: "wait one minute, then build a temporary tunnel; if the old tunnel is not back within ten minutes remove the old one, if it is back within ten minutes remove the new one and the old one carries on") the old tunnels of an Iran server that went off are KEPT this long after the cut (`temp_minutes` of the Doctor's settings; 0: moved for good at once, as it was until 1.69.344)
+TEMP_HOLD = 60            # ... "back" means: the server is on (not cut off) and every one of those old tunnels has been up again for this long
+TEMP_SLACK = 120          # ... a server that is on again when the time is over, its tunnels not yet up for TEMP_HOLD, gets this much longer
+TEMP_POLL = 10            # the watch looks this often
+_TEMPING: set[str] = set()            # the plans whose temporary tunnels are watched by THIS process: a record nobody watches was cut short by a restart of the panel (`resume_temp`)
+_TEMP_UNDO = threading.Lock()
+_HOLD = threading.local()             # (`_run_parts`) the parts of one server are built one after the other and their temporary tunnels are watched together afterwards
 
 
 def is_cut(server) -> bool:
@@ -1228,9 +1244,26 @@ def panel_blind(total: int, off: int) -> bool:
 
 
 def off_wait(configured: int, blind: bool) -> int:
-    """Pure: how long an Iran server that is off waits for its tunnels to be moved: OFF_WAIT (five minutes) at least, and the `server_minutes` of the Doctor's page when that is longer. A server that answers again inside the
-    time keeps its tunnels (the clock starts over). `blind` (most servers off at the same moment: the panel's own network) no longer changes the time - until 1.69.341 it was the only case that waited longer than a minute."""
+    """Pure: how long an Iran server that is off waits before the Doctor acts for its tunnels: OFF_WAIT (one minute) at least, and the `wait_minutes` of the Doctor's page when that is longer. A server that answers again inside the
+    time keeps its tunnels (the clock starts over). `blind` (most servers off at the same moment: the panel's own network) does not change the time."""
     return max(int(configured), OFF_WAIT)
+
+
+def wait_conf() -> int:
+    """(1.69.345) The seconds the Doctor's page asks for before it acts for a dead or cut-off Iran server (`wait_minutes`, one minute when nothing is saved). `server_minutes`, the older field, is no longer read: the
+    owner's saved value was from the time it was ignored."""
+    try:
+        return max(1, int(st.get("repair").get("wait_minutes") or 1)) * 60
+    except (TypeError, ValueError):
+        return 60
+
+
+def temp_for() -> int:
+    """(1.69.345) The seconds the old tunnels of a dead Iran server are kept, counted from the cut, while temporary tunnels carry the users (`temp_minutes`; 0 = the tunnels are moved for good at once)."""
+    try:
+        return max(0, int(st.get("repair").get("temp_minutes", TEMP_FOR // 60))) * 60
+    except (TypeError, ValueError):
+        return TEMP_FOR
 
 
 # ------------------------------------------------------------------ the job: dead servers (run by the Doctor in mode "move")
@@ -1340,7 +1373,7 @@ def tick() -> None:
 
 
 def check() -> None:
-    """Every Iran server that has been off for OFF_WAIT seconds (five minutes; `server_minutes` when that is longer) gets its tunnels moved - ALL of them at the same moment (1.69.230, the owner, 2026-11-05: "two or three servers
+    """Every Iran server that has been off for OFF_WAIT seconds (one minute; `wait_minutes` when that is longer) gets its tunnels moved (1.69.345: as TEMPORARY tunnels first, see `_temp_tail`) - ALL of them at the same moment (1.69.230, the owner, 2026-11-05: "two or three servers
     off together, or half of them: after a minute start every move at once, not one by one"): the plans are made at the same time, the targets are picked one plan after the other with the tunnels already on their way counted against a server
     (the load is spread, and with two servers left both carry their share), and every plan runs in a story of its own, its tunnels at the same time too."""
     if not enabled() or get_settings().read_only:
@@ -1357,7 +1390,8 @@ def check() -> None:
 
 def _check() -> None:
     now = int(time.time())
-    configured = int(st.get("repair").get("server_minutes", 10)) * 60
+    configured = wait_conf()
+    hold = temp_for()                          # (1.69.345) the old tunnels are kept this long after the cut; 0: moved for good at once
 
     with session() as db:
         down = {x.id: x.name for x in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True), Server.online.is_(False)))}
@@ -1382,10 +1416,12 @@ def _check() -> None:
         down.update(cut)
 
     wait = off_wait(configured, blind)
+    cut_wait = max(configured, CUT_WAIT)
     due: list[tuple[int, str, int]] = []       # the servers whose waiting time is over, the one with the most tunnels first
 
     with _STATE_LOCK:
         s = _state()
+        temping = {int(x.get("server_id") or 0) for x in s.get("temp") or []}          # (1.69.345) the servers whose temporary tunnels are being watched: their old tunnels are still on them, on purpose
         stale = [sid for sid in s["seen"] if int(sid) not in down]
 
         for sid in stale:
@@ -1398,10 +1434,10 @@ def _check() -> None:
             since = s["seen"].setdefault(str(sid), now)
             changed = changed or since == now
 
-            if load.get(sid) and now - since < (CUT_WAIT if sid in cut else wait) + 120 and not _busy(s, sid, now):
+            if load.get(sid) and now - since < (cut_wait if sid in cut else wait) + 120 and not _busy(s, sid, now):
                 autopilot.mass_note(180)       # (a server that carries tunnels is off: from the first look the Doctor's own affairs wait - surveys, speed tests, sweeps, updates - and the configs come first)
 
-            if now - since < (CUT_WAIT if sid in cut else wait) or _busy(s, sid, now) or not load.get(sid) or now - int(s.setdefault("tried", {}).get(str(sid), 0)) < RETRY_NO_TARGET:
+            if now - since < (cut_wait if sid in cut else wait) or _busy(s, sid, now) or not load.get(sid) or now - int(s.setdefault("tried", {}).get(str(sid), 0)) < RETRY_NO_TARGET or sid in temping:
                 continue
 
             due.append((sid, name, since))
@@ -1451,6 +1487,11 @@ def _check() -> None:
 
         p["id"] = f"{sid}-{now}"
         p["down_since"] = since
+
+        if hold:
+            p["temp_until"] = since + hold     # (1.69.345) the tunnels built now are temporary until then
+
+        tnote = (f" The new tunnels are TEMPORARY: the old ones are kept until {_hm(since + hold)} - when the server is back by then they carry on and the temporary ones are removed; when it is not, the old ones are removed." if hold else "")
         lead = f"is cut from abroad (on, but only Iran sees it) and its tunnels have been down for {(now - since) // 60} min" if sid in cut else f"has been off for {(now - since) // 60} min"
 
         if sid in netcut:
@@ -1476,17 +1517,17 @@ def _check() -> None:
 
             if parts:
                 for n, q in enumerate(parts, 1):
-                    q.update(id=f"{sid}-{now}-{n}", down_since=since, why=p.get("why") or q.get("why"), part=True)
+                    q.update(id=f"{sid}-{now}-{n}", down_since=since, why=p.get("why") or q.get("why"), part=True, **({"temp_until": since + hold} if hold else {}))
 
                 said = "; ".join(f"{x['name']} ({x['why']})" for x in stay)
                 moving = sum(len(q["tunnels"]) for q in parts)
 
                 if apart:          # (1.69.342)
                     _notice(f"🔶 Iran server {name} {lead}. It carried tunnels of two servers of one location, so the Doctor sends them to different Iran servers: " + " ".join(_describe(q) + "." for q in parts)
-                            + (f" Staying for now: {said}." if said else ""))
+                            + (f" Staying for now: {said}." if said else "") + tnote)
                 else:
                     _notice(f"🔶 Iran server {name} {lead}. No Iran server can carry all of its {len(p['tunnels'])} tunnels, so the Doctor moves the ones that can move: " + " ".join(_describe(q) + "." for q in parts)
-                            + (f" Staying for now: {said}." if said else ""))
+                            + (f" Staying for now: {said}." if said else "") + tnote)
 
                 with session() as db:
                     if apart:
@@ -1514,7 +1555,7 @@ def _check() -> None:
 
             continue
 
-        _notice(f"🔶 Iran server {name} {lead}: " + _describe(p) + "." + (f" Also moved to keep the DNS consistent: {', '.join(p['pulled'])}." if p.get("pulled") else ""))
+        _notice(f"🔶 Iran server {name} {lead}: " + _describe(p) + "." + (f" Also moved to keep the DNS consistent: {', '.join(p['pulled'])}." if p.get("pulled") else "") + tnote)
 
         try:
             run_plan(p)                        # (every server in its own story, started now; the story writes the state itself when it is done)
@@ -1793,6 +1834,8 @@ def resume_finish() -> None:
             _FINISHING.discard(key)
             log.info("the end of the move %s is not taken up now: %s", x.get("server"), str(e)[:100])
 
+    resume_temp()                          # (1.69.345) ... and the watch of temporary tunnels that a restart cut short
+
 
 def _leftover(snap: dict, server_id: int) -> dict:
     """What a tunnel left on an Iran server that was off when the tunnel was moved away: enough to purge it when the server is back."""
@@ -2050,6 +2093,411 @@ def _follows(dns: list[dict], carried: set[int]) -> tuple[list[dict], list[dict]
     return follow, stay
 
 
+# ------------------------------------------------------------------ temporary tunnels for a server that went off (1.69.345)
+# The owner, 2026-12-07 (the day after a server that was off for two minutes had its tunnels moved, and five minutes of waiting had been his first answer): "do not wait five minutes. Wait one minute, then build a
+# temporary tunnel. If the old tunnel is not back within ten minutes, remove the old one; if it is back within ten minutes, remove the new one and the old one carries on."
+# So a dead (or cut-off) Iran server's tunnels are no longer REPLACED after the waiting time: a new tunnel is built beside each on another Iran server and the DNS follows it, the old tunnel stays as it is (its
+# half on the foreign server keeps running), and the choice is made when the server is back or the ten minutes are over. The watch is written down (`temp` of the failover document), so a restart of the panel does
+# not lose it (`resume_temp`).
+def _hm(ts: float) -> str:
+    return time.strftime("%H:%M", time.gmtime(float(ts))) + " UTC"
+
+
+def _temp_build(snap: dict, temp: str, iran_id: int, kind: str, old_kind: str) -> tuple[bool, list[str]]:
+    """Build the temporary tunnel `temp` between the target and the tunnel's foreign server and wait for it; a build the code refuses to start is a build that failed."""
+    from ..ssh import SSHError
+
+    try:
+        return autopilot._wait(autopilot._build_kind({**snap, "name": temp}, iran_id, snap["foreign_id"], kind, snap["record"].get("opts") if kind == old_kind else None))
+    except (ValueError, RuntimeError, SSHError) as e:
+        return False, [f"Stopped: {str(e)[:160]}"]
+
+
+def _temp_remove(aid: int, temp: str, target: str) -> bool:
+    from . import builder
+
+    with session() as db:
+        row = db.scalar(select(Tunnel).where(Tunnel.name == temp))
+        rid = row.id if row is not None else None
+
+    if rid is None:
+        return True
+
+    try:
+        res = builder.delete_tunnel(rid)
+        autopilot._say(aid, f"{temp}: the temporary tunnel on {target} removed: " + "; ".join(res))
+        return True
+    except (ValueError, RuntimeError) as e:
+        autopilot._say(aid, f"{temp}: the temporary tunnel could not be removed ({str(e)[:120]}); it is still in the list.")
+        return False
+
+
+def _put_temp(items: list[dict]) -> None:
+    st.put("failover", {"temp": items})          # (a key of its own, like `finish`: `_save` never writes it)
+
+
+def _temp_keep(p: dict, built: list, lefts: dict, recs: list[dict]) -> dict:
+    """Write the watch down: the old tunnels that are kept, the temporary ones beside them, the records that followed, and until when."""
+    ttl = max([(int(d.get("ttl") or 0) if int(d.get("ttl") or 0) > 1 else 300) for d in recs] or [0])
+    now = int(time.time())
+    entry = _jsonable({"id": p["id"], "at": now, "since": int(p.get("down_since") or now), "until": int(p["temp_until"]), "server_id": p["server_id"], "server": p["server"], "ip": p.get("ip"),
+                       "target": {k: p["target"].get(k) for k in ("id", "name", "ip")}, "why": p.get("why", ""), "tunnels": [{"id": t["id"], "name": t["name"]} for t in p["tunnels"]],
+                       "items": [{"old": int(old_id), "temp": temp, "name": snap["name"], "hand": bool((snap.get("record") or {}).get("custom_name")), "left": lefts.get(old_id)} for old_id, temp, snap in built],
+                       "dns": list(recs), "grace": min(TTL_WAIT_MAX, ttl + TTL_GRACE) if recs else 0})
+
+    with _STATE_LOCK:
+        _TEMPING.add(str(p["id"]))          # (before the record can be read: `resume_temp` must never take a watch of this process for one that a restart cut short)
+        _put_temp([x for x in _state()["temp"] if str(x["id"]) != str(p["id"])] + [entry])
+
+    return entry
+
+
+def _temp_drop(plan_id) -> None:
+    with _STATE_LOCK:
+        _put_temp([x for x in _state()["temp"] if str(x["id"]) != str(plan_id)])
+
+
+def _temp_mark(plan_id, value: str) -> None:
+    """What became of the temporary tunnels of a plan, in its line of the history: "kept" (they are the tunnels now) or "returned" (the old ones carry on; such a line does not count as a failover of the server)."""
+    with _STATE_LOCK:
+        s = _state()
+
+        for h in s["history"]:
+            if str(h.get("id")) == str(plan_id) and h.get("temp"):
+                h["temp"] = value
+
+        _save(s)
+
+
+def _temp_look(e: dict) -> dict:
+    """What the watch reads: is the Iran server on (and not cut off), and the state of each old tunnel that is still on it."""
+    with session() as db:
+        srv = db.get(Server, int(e["server_id"]))
+        on = srv is not None and srv.online is True and not is_cut(srv) and not is_netcut(srv)
+        olds = []
+
+        for it in e.get("items") or []:
+            row = db.get(Tunnel, int(it["old"]))
+
+            if row is not None and row.iran_server_id == int(e["server_id"]):
+                olds.append((str(row.state), int(row.state_since or 0)))
+
+    return {"on": on, "olds": olds}
+
+
+def temp_verdict(look: dict, now: float, until: float, hold: int = TEMP_HOLD, slack: int = TEMP_SLACK) -> str:
+    """Pure: "back" - the server is on and EVERY old tunnel has been up for `hold` seconds: they carry on; "over" - the time is over (or no old tunnel is left): the temporary tunnels stay; "wait" - neither yet.
+    All or nothing: a DNS record must point at a server that carries every tunnel it serves. A server that is on when the time is over gets `slack` seconds more for its tunnels to come up."""
+    olds = look.get("olds") or []
+
+    if not olds:
+        return "over"
+
+    if look.get("on") and look.get("on_for", hold) >= hold and all(state == "up" and now - since >= hold for state, since in olds):
+        return "back"
+
+    if now < until:
+        return "wait"
+
+    return "wait" if look.get("on") and now < until + slack else "over"
+
+
+def _clock() -> float:      # tests replace it
+    return time.time()
+
+
+def _temp_wait(aid: int, e: dict) -> bool:
+    """Watch until the server is back (True) or the time is over (False). The server must have answered for TEMP_HOLD seconds in a row as THIS watch saw it (`on_for`): the state of a tunnel on a server that could not
+    be asked may still say "up" from before the cut."""
+    on_since = None
+
+    while True:
+        now = _clock()
+        look = _temp_look(e)
+        on_since = (on_since or now) if look["on"] else None
+        look["on_for"] = now - on_since if on_since else 0
+        verdict = temp_verdict(look, now, float(e["until"]))
+
+        if verdict != "wait":
+            return verdict == "back"
+
+        _sleep(TEMP_POLL)
+
+
+def _temp_back(aid: int, e: dict) -> bool:
+    """The server is back inside the time: the DNS goes back, the temporary tunnels are removed once it has settled, the old tunnels carry on as they were."""
+    mins = max(1, int(_clock() - int(e.get("since") or e["at"])) // 60)
+    autopilot._say(aid, f"{e['server']} is back and its {len(e['items'])} tunnel(s) are up again, {mins} minute(s) after it went off: they carry on. The DNS goes back; the temporary tunnel(s) on {e['target']['name']} are removed once it has settled.")
+
+    with _STATE_LOCK:
+        todo = [x for x in _state()["dns_log"] if str(x.get("plan_id")) == str(e["id"]) and not x.get("restored")]
+
+    try:
+        with _TEMP_UNDO:                            # (the parts of one server come back at the same moment: one puts its records back at a time)
+            back = undo(e["id"]) if todo else []    # (no record had followed: nothing to put back)
+    except (RuntimeError, ValueError) as ex:
+        autopilot._say(aid, f"The DNS could not be put back ({str(ex)[:160]}): nothing is removed. Both the old and the temporary tunnels run; look at the records of {e['server']} under Tunnels → CDN.")
+
+        with session() as db:
+            emit(db, "bad", "actions", f"Doctor: {e['server']} is back, but the DNS could not be put back ({str(ex)[:120]}): the temporary tunnels on {e['target']['name']} are kept, look at the records by hand.", e["server"])
+
+        return False
+
+    for x in back:
+        autopilot._say(aid, f"DNS {x.get('fqdn')}: {x.get('new')} → {x.get('old')} again")
+
+    if back and e.get("grace"):
+        autopilot._say(aid, f"The temporary tunnels stay for {int(e['grace']) // 60} more minutes (the records' TTL + 5), so that nobody who still holds their address is cut…")
+        _sleep(int(e["grace"]))
+
+    if temp_verdict(_temp_look(e), _clock(), 0, hold=0, slack=0) != "back":          # (it went off again while the DNS settled: the temporary tunnels are what works)
+        autopilot._say(aid, f"{e['server']} went off again while the DNS settled: the records go to {e['target']['name']} again and the temporary tunnels stay.")
+
+        if e.get("dns"):
+            _d, _e, logged = _apply_dns(aid, {"id": f"{e['id']}-again", "server": e["server"], "ip": e["ip"], "target": e["target"], "dns": e["dns"]})
+
+            with _STATE_LOCK:
+                s = _state()
+                s["dns_log"].extend(logged)
+                _save(s)
+
+        return _temp_stay(aid, e)
+
+    ok = True
+
+    for it in e["items"]:
+        with session() as db:
+            row = db.scalar(select(Tunnel).where(Tunnel.name == it["temp"]))
+            rid = row.id if row is not None else None
+
+        if rid is not None:
+            autopilot._wait_quiet(aid, rid, QUIET_LIMIT, loss_counts=False, conns=lambda rid=rid: _open_conns(rid))          # (the users that still hold the temporary address leave first; half an hour at the most)
+            ok = _temp_remove(aid, it["temp"], e["target"]["name"]) and ok
+
+    _temp_mark(e["id"], "returned")
+
+    with session() as db:
+        emit(db, "ok" if ok else "warn", "actions", f"Doctor: {e['server']} came back {mins} minute(s) after it went off: its {len(e['items'])} tunnel(s) carry on as they were, the temporary tunnel(s) on {e['target']['name']} "
+             + ("were removed" if ok else "could not all be removed") + f", {len(back)} DNS record(s) point at it again.", e["server"])
+
+    _notice(f"{'✅' if ok else '⚠'} Doctor: {e['server']} came back {mins} minute(s) after it went off. Its tunnels carry on as they were; the temporary tunnel(s) on {e['target']['name']} "
+            + ("were removed" if ok else "could not all be removed") + f" and {len(back)} DNS record(s) point at {e['server']} again.")
+    return ok
+
+
+def _temp_stay(aid: int, e: dict) -> bool:
+    """The server did not come back in time: the temporary tunnels are the tunnels now - the old ones are removed (their files on a server that is still off are purged when it is back) and the new ones take their names."""
+    from . import builder, doctor
+
+    with session() as db:
+        srv = db.get(Server, int(e["server_id"]))
+        src_on = srv is not None and srv.online is True and not is_cut(srv) and not is_netcut(srv)
+
+    mins = max(1, int(_clock() - int(e.get("since") or e["at"])) // 60)
+    autopilot._say(aid, f"{e['server']} is not back {mins} minute(s) after it went off: the temporary tunnel(s) on {e['target']['name']} are the tunnels now, the old one(s) are removed.")
+    names, leftover, errors = [], [], []
+
+    for it in e["items"]:
+        with session() as db:
+            old = db.get(Tunnel, int(it["old"]))
+            there = old is not None and old.iran_server_id == int(e["server_id"])
+            new = db.scalar(select(Tunnel).where(Tunnel.name == it["temp"]))
+            new_id = new.id if new is not None else None
+
+        if new_id is None:
+            autopilot._say(aid, f"{it['name']}: its temporary tunnel {it['temp']} is not in the list any more: the old one is left as it is.")
+            errors.append(f"{it['name']}: the temporary tunnel is gone")
+            continue
+
+        if there and not _new_is_up(it["temp"]):          # (never: the old one removed while the new one does not work)
+            autopilot._say(aid, f"{it['name']}: the temporary tunnel {it['temp']} is not up, so the old one is NOT removed. Both stay in the list: remove one by hand when it is clear which works.")
+            errors.append(f"{it['name']}: the temporary tunnel is not up, the old one is kept")
+            continue
+
+        if there:
+            try:
+                res = builder.delete_tunnel(int(it["old"]), trash=True, skip_offline=not src_on)
+                autopilot._say(aid, f"{it['name']}: the old tunnel on {e['server']} removed: " + "; ".join(res))
+
+                if not src_on and it.get("left"):
+                    leftover.append(it["left"])
+            except (ValueError, RuntimeError) as ex:
+                autopilot._say(aid, f"{it['name']}: the old tunnel could not be removed ({str(ex)[:120]}); it is still in the list beside {it['temp']}.")
+                errors.append(f"{it['name']}: the old tunnel could not be removed")
+                continue
+
+        final = it["temp"]
+
+        try:
+            builder.rename_tunnel(new_id, it["name"], custom=bool(it.get("hand")))
+            final = builder.follow_move(it["name"], bool(it.get("hand")))
+
+            if final != it["name"]:
+                autopilot._say(aid, f"{it['name']}: renamed {final} (it runs on {e['target']['name']} now).")
+        except ValueError as ex:
+            autopilot._say(aid, f"{it['temp']}: keeps its name ({str(ex)[:100]})")
+
+        names.append(final)
+
+    ok = not errors
+    plan = {"id": e["id"], "reason": "down", "why": e.get("why", ""), "tunnels": e.get("tunnels") or [], "server_id": e["server_id"], "server": e["server"], "ip": e.get("ip"), "target": e["target"], "dns": e.get("dns") or []}
+
+    if names:
+        doctor.record_move(plan, names, leftover, ok)          # (the ledger: they return to their server after its healthy hour, as every failover's tunnels do)
+
+    _temp_mark(e["id"], "kept")
+
+    with session() as db:
+        emit(db, "ok" if ok else "warn", "actions", f"Doctor: {e['server']} did not come back in {mins} minutes: {len(names)}/{len(e['items'])} temporary tunnel(s) on {e['target']['name']} are the tunnels now, the old ones were removed"
+             + (f"; {len(errors)} problem(s): {'; '.join(errors)}" if errors else "") + ".", e["server"])
+
+    _notice(f"{'✅' if ok else '⚠'} Doctor: {e['server']} did not come back in {mins} minutes: its {len(names)} tunnel(s) stay on {e['target']['name']} now and the old ones were removed."
+            + (f" Problems: {'; '.join(errors)}" if errors else "") + " Undo: Tunnels → Tunnel Doctor → Moves.")
+    return ok
+
+
+def _temp_end(aid: int, e: dict) -> bool:
+    """Watch the temporary tunnels of one plan to their end. When it ends - well or with an error - the record is dropped: nothing is tried again for ever, and when it stopped in the middle both tunnels are still
+    there. A process that dies in the middle drops nothing: `resume_temp` takes the watch up."""
+    key = str(e["id"])
+    _TEMPING.add(key)
+
+    try:
+        res = _temp_back(aid, e) if _temp_wait(aid, e) else _temp_stay(aid, e)
+    except Exception as ex:
+        log.exception("the temporary tunnels of %s could not be brought to their end", e.get("server"))
+        autopilot._say(aid, f"The watch of the temporary tunnels of {e.get('server')} stopped: {str(ex)[:160]}. Nothing more is removed: look at its tunnels by hand (the old ones and the temporary ones may both be in the list).")
+
+        with session() as db:
+            emit(db, "bad", "actions", f"Doctor: the watch of the temporary tunnels of {e.get('server')} stopped ({str(ex)[:120]}): look at its tunnels by hand.", str(e.get("server") or ""))
+
+        res = False
+
+    _temp_drop(key)
+    _TEMPING.discard(key)
+    return res
+
+
+def _temp_ends(aid: int, entries: list[dict]) -> list[bool]:
+    """The ends of several plans of one server (its parts) at the same time: they share the ten minutes."""
+    if len(entries) == 1:
+        return [_temp_end(aid, entries[0])]
+
+    with ThreadPoolExecutor(len(entries)) as ex:
+        return list(ex.map(lambda e: _temp_end(aid, e), entries))
+
+
+def _temp_tail(aid: int, p: dict, built: list, lefts: dict, gone: list, dns_left: list, early: tuple, finish: bool) -> bool:
+    """After the temporary tunnels of a dead server were built (`temp_one`): the records that are left follow, the plan goes into the history, the watch is written down - and run here, unless the plan is a part of
+    a server's plans (`_run_parts` runs the watches of all parts together)."""
+    release(p)
+    total, moved = len(p["tunnels"]), len(built)
+    all_done = moved + len(gone) == total
+    done_dns, errors, logged = list(early[0]), list(early[1]), list(early[2])
+
+    if built:
+        _temp_keep(p, built, lefts, list(p["dns"]))          # (written down BEFORE the records that are left change: a restart of the panel in the middle finds the watch; it is written again below with the records that really followed)
+
+    if all_done:
+        follow, stay = list(dns_left), []
+    else:
+        follow, stay = _follows(dns_left, {int(b[0]) for b in built} | {int(x) for x in gone})
+        autopilot._say(aid, f"{moved} of {total} tunnels have a temporary tunnel" + (f" ({len(gone)} more were taken by another move)" if gone else "") + ": only the DNS record(s) that serve nothing but those follow (records must not point at a server that does not carry all of their tunnels).")
+
+    d_, e_, l_ = _apply_dns(aid, {**p, "dns": follow})
+    done_dns += d_
+    errors += e_
+    logged += l_
+    _say_left(aid, p if all_done else {**p, "left_alone": [{"fqdn": d["fqdn"], "tunnels": d.get("serves") or []} for d in stay]})
+    _follow_later(p, d_)
+    ok = all_done and not errors
+    other = f" (+{len(gone)} taken by another move)" if gone else ""
+
+    if p["tunnels"] and p.get("target"):
+        if moved == 0 and len(gone) < total:
+            mark_bad_target(p["target"]["id"], "a failover moved not one tunnel to it")
+        elif moved:
+            clear_bad_target(p["target"]["id"])
+
+    with _STATE_LOCK:
+        s = _state()
+        s["dns_log"].extend(logged)
+        s["pending"] = [x for x in s["pending"] if x["id"] != p["id"]]
+        s["history"].append({"id": p["id"], "at": int(time.time()), "server_id": p["server_id"], "server": p["server"], "ip": p["ip"], "reason": p.get("reason", "down"), "target": p["target"],
+                             "moved": moved, "gone": len(gone), "tunnels": total, "dns": done_dns, "errors": errors, "ok": ok, "undone": False, **({"part": True} if p.get("part") else {}),
+                             **({"temp": "wait", "until": int(p["temp_until"])} if built else {})})
+        _save(s)
+
+    if not built:
+        with session() as db:
+            emit(db, "ok" if ok else "warn", "actions", f"Doctor: {p['server']} → {p['target']['name']} ({p['why']}): {moved}/{total} temporary tunnels built{other}, {len(done_dns)} DNS record(s) changed" + (f", {len(errors)} failed" if errors else "") + ".", p["server"])
+
+        _notice(f"{'✅' if ok else '⚠'} Doctor: {p['server']} → {p['target']['name']} ({p['why']}): {moved}/{total} temporary tunnels built{other}." + (f" Errors: {'; '.join(errors)}" if errors else ""))
+
+        if finish:
+            autopilot._say(aid, "Done." if ok else "Done with problems: look at the lines above.", done=True, ok=ok)
+
+        return ok
+
+    names = {str(d.get("fqdn")) for d in done_dns}
+    entry = _temp_keep(p, built, lefts, [d for d in p["dns"] if str(d.get("fqdn")) in names])
+    told = (f"{moved}/{total} temporary tunnel(s) built on {p['target']['name']}{other}, {len(done_dns)} DNS record(s) now point at {p['target']['ip']}" + (f", {len(errors)} failed" if errors else "")
+            + f". The old tunnels on {p['server']} are kept until {_hm(entry['until'])}: when it is back by then they carry on and the temporary ones are removed; when it is not, the old ones are removed.")
+    autopilot._say(aid, told)
+
+    with session() as db:
+        emit(db, "warn", "actions", f"Doctor: {p['server']} ({p['why']}): {told}", p["server"])
+
+    _notice(f"🔶 Doctor: {p['server']} ({p['why']}): {told}" + (f" Errors: {'; '.join(errors)}" if errors else ""))
+    held = getattr(_HOLD, "items", None)
+
+    if held is not None:                               # (a part of a server's plans: `_run_parts` watches them all together)
+        held.append(entry)
+        return ok
+
+    res = _temp_end(aid, entry)
+
+    if finish:
+        autopilot._say(aid, "Done." if ok and res else "Done with problems: look at the lines above.", done=True, ok=ok and res)
+
+    return ok and res
+
+
+def _temp_resume(aid: int, entries: list[dict]) -> bool:
+    """The story of a watch that a restart of the panel cut short: the same watch, with what was written down."""
+    autopilot.mass_begin()
+
+    try:
+        e = entries[0]
+        autopilot._say(aid, f"The temporary tunnels of {e['server']} on {', '.join(sorted({x['target']['name'] for x in entries}))} were being watched when the panel restarted: the watch goes on (the old tunnels are kept until {_hm(e['until'])}).")
+        oks = _temp_ends(aid, entries)
+        autopilot._say(aid, "Done." if all(oks) else "Done with problems: look at the lines above.", done=True, ok=all(oks))
+        return all(oks)
+    finally:
+        autopilot.mass_end()
+
+
+def resume_temp() -> None:
+    """Job (with `resume_finish`, every minute): take up the watch of temporary tunnels that no thread of this process runs - a restart of the panel cut it short. One story per Iran server."""
+    with _STATE_LOCK:
+        todo = [x for x in _state()["temp"] if str(x["id"]) not in _TEMPING]
+
+    groups: dict[str, list[dict]] = {}
+
+    for x in todo:
+        groups.setdefault(str(x.get("server")), []).append(x)
+
+    for server, entries in groups.items():
+        keys = [str(x["id"]) for x in entries]
+        _TEMPING.update(keys)
+
+        try:
+            autopilot._start(f"failover {server}", _temp_resume, entries, action="move", source="auto")
+        except ValueError as e:          # (a story of this server runs already, or the panel is read-only)
+            _TEMPING.difference_update(keys)
+            log.info("the watch of the temporary tunnels of %s is not taken up now: %s", server, str(e)[:100])
+
+
 def _work(aid: int, p: dict, finish: bool = True) -> bool:
     """The move (see `_work_inner`). Whatever ends it - a crash, an exception - the record of its end is no longer run by this process: `resume_finish` may take it up."""
     try:
@@ -2069,8 +2517,11 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
         src = db.get(Server, p["server_id"])
         src_on = src is not None and src.online is True and not is_cut(src) and not is_netcut(src)          # (a server that is cut from abroad cannot be reached to wait for its old tunnels: the failover way, like a dead one)
 
+    temp_mode = not src_on and bool(p.get("temp_until")) and p.get("reason", "down") == "down"          # (1.69.345) a server that went off: TEMPORARY tunnels beside the old ones, which are kept until `temp_until`
+
     autopilot._say(aid, f"{'Move' if src_on else 'Failover'} of {p['server']} ({p['why']}): {len(p['tunnels'])} tunnel(s) → {p['target']['name']}, {len(p['dns'])} DNS record(s) → {p['target']['ip']}"
-                   + (" - the server is on: the new tunnels are built first, the old ones stay until the DNS has settled." if src_on and p["tunnels"] else ""))
+                   + (" - the server is on: the new tunnels are built first, the old ones stay until the DNS has settled." if src_on and p["tunnels"] else "")
+                   + (f" - the new tunnels are TEMPORARY: the old ones are kept until {_hm(p['temp_until'])}; when the server is back by then they carry on." if temp_mode and p["tunnels"] else ""))
 
     if p.get("ports_note"):
         autopilot._say(aid, p["ports_note"])
@@ -2157,9 +2608,83 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
 
         return "", left
 
+    lefts: dict[int, dict] = {}                       # (1.69.345) what each old tunnel leaves on its dead server, for the moment it is removed
+    reserved: set[str] = set()                        # ... the names taken by the temporary tunnels that are being built right now
+    name_lock = threading.Lock()
+
+    def temp_one(t: dict) -> tuple[str, dict | None]:
+        """(1.69.345) One tunnel of a server that is off, the temporary way: a new tunnel is built BESIDE it on the target (the old one is not touched - its half on the foreign server keeps running, so it works again the
+        moment its Iran server is back), and the records that serve only tunnels that have a temporary one follow at once. Returns the temporary tunnel's name ('' when none was built)."""
+        if _vanished(t["id"], p["server_id"]):
+            autopilot._say(aid, f"{t['name']}: it is not on {p['server']} any more (another move took it): nothing to do for it here.")
+            gone.append(t["id"])
+            return "", None
+
+        try:
+            snap = plan_snap(p, t["id"], autopilot._snapshot(t["id"]))
+
+            if autopilot.is_protected(snap["record"]):
+                autopilot._say(aid, f"{snap['label']} is protected: the Doctor builds no temporary tunnel for it and does not move it.")
+                return "", None
+
+            with session() as db:
+                row = db.get(Tunnel, t["id"])
+                port = int(row.port or 0) if row is not None else 0
+
+            old_kind = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
+
+            with name_lock:
+                temp = _temp_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""), _taken_names() | reserved)
+                reserved.add(temp)
+
+            fast = _fast_kind(aid, snap, p["target"])
+            kind = fast or _best_kind(aid, snap, p["target"], pairs, first_ok=True)
+            autopilot._say(aid, f"{snap['name']}: building a temporary {kind} tunnel on {p['target']['name']} as {temp} (the old one on {p['server']} is kept)…")
+            ok, story = _temp_build(snap, temp, p["target"]["id"], kind, old_kind)
+
+            if not ok and fast:
+                autopilot._say(aid, f"{snap['name']}: {fast} did not build on {p['target']['name']}: the types are tested now.")
+                kind = _best_kind(aid, snap, p["target"], pairs, first_ok=True)
+                ok, story = _temp_build(snap, temp, p["target"]["id"], kind, old_kind)
+
+            if not ok:
+                autopilot._say(aid, f"{snap['name']}: the temporary tunnel did not come up ({story[-1][:120] if story else '?'}); nothing changes for it.")
+                return "", None
+
+            if _not_carrying(aid, [(t["id"], temp, snap)]):
+                _temp_remove(aid, temp, p["target"]["name"])
+                return "", None
+
+            with dns_lock:
+                built.append((t["id"], temp, snap))
+                lefts[t["id"]] = _leftover({**snap, "port": port}, p["server_id"])
+                carried.add(t["id"])
+                follow, stay = _follows(dns_left, carried | set(gone))
+                dns_left[:] = stay
+
+                if follow:
+                    d_, e_, l_ = _apply_dns(aid, {**p, "dns": follow})
+                    early[0].extend(d_)
+                    early[1].extend(e_)
+                    early[2].extend(l_)
+                    _follow_later(p, d_)
+
+            return temp, None
+        except (ValueError, RuntimeError) as e:
+            if str(e) == "tunnel not found":
+                gone.append(t["id"])
+                autopilot._say(aid, f"{t['name']}: it is not here any more (another move took it): nothing to do for it.")
+            else:
+                autopilot._say(aid, f"{t['name']}: no temporary tunnel: {str(e)[:160]}")
+        except Exception as e:      # (one tunnel must not stop the others that are built at the same time)
+            log.exception("failover (temporary): %s", t["name"])
+            autopilot._say(aid, f"{t['name']}: no temporary tunnel: {str(e)[:160]}")
+
+        return "", None
+
     if not src_on:
         with ThreadPoolExecutor(max(1, min(PARALLEL_TUNNELS, len(p["tunnels"])))) as ex:
-            for t, (name, left) in zip(p["tunnels"], ex.map(dead_one, p["tunnels"])):
+            for t, (name, left) in zip(p["tunnels"], ex.map(temp_one if temp_mode else dead_one, p["tunnels"])):
                 if left:
                     leftover.append(left)
 
@@ -2167,6 +2692,9 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
                     moved += 1
                     moved_names.append(name)
                     moved_ids.append(t["id"])
+
+    if temp_mode:
+        return _temp_tail(aid, p, built, lefts, gone, dns_left, early, finish)
 
     for t in p["tunnels"] if src_on else []:
         if _vanished(t["id"], p["server_id"]):

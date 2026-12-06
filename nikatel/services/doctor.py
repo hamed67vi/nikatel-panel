@@ -178,7 +178,7 @@ def state() -> dict:
     refresh_suggestions()
     s = _state()
     conf = st.get("repair")
-    return {"mode": mode(), "can_move": can_move(), "licensed": license.has("failover"), "server_minutes": failover.off_wait(int(conf.get("server_minutes", 10)) * 60, False) // 60, "after_seconds": actions.DOWN_GRACE,
+    return {"mode": mode(), "can_move": can_move(), "licensed": license.has("failover"), "server_minutes": int(conf.get("server_minutes", 10)), "wait_minutes": failover.off_wait(failover.wait_conf(), False) // 60, "temp_minutes": failover.temp_for() // 60, "after_seconds": actions.DOWN_GRACE,
             "moves": list(reversed(s["moves"]))[:40], "suggestions": list(reversed(s["suggestions"])), "back": {k: v for k, v in s["back"].items()},
             "users": userq.linked_state(), "warp": warpwatch.flags_view(), "l2tp": l2tpwatch.view(), "rails": {"max_per_day": MAX_PER_DAY, "cooldown_hours": COOLDOWN // 3600, "back_after_hours": BACK_AFTER // 3600, "saturated": SATURATED, "saturated_minutes": SATURATED_FOR // 60}}
 
