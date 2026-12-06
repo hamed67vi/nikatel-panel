@@ -497,6 +497,15 @@ echo NO_CERT
     "ping_host": (r"""ping -c 4 -W 2 -i 0.4 '@HOST@' 2>&1 | grep -E 'packets transmitted|rtt'; true
 """, {"HOST": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,120}$"}),
 
+    # (1.69.337) the onward ports of a middle server (services/onward.py), read-only: per port "ONWARD <port> active=<0|1> target=<address:port|-> reach=<0|1> conns=<n>" - is its socket unit
+    # there, where does its service point, does that address answer on the port (one TCP handshake from here), how many connections ride it now.
+    "onward_look": (r"""for p in @PORTS@; do u="nikatel-onward-$p"; a=0; systemctl is-active --quiet "$u.socket" && a=1
+tg=$(sed -n 's/^ExecStart=.* \([0-9.]*:[0-9]*\)$/\1/p' "/etc/systemd/system/$u.service" 2>/dev/null | head -n 1)
+r=0; if [ -n "$tg" ] && timeout 4 bash -c "exec 3<>/dev/tcp/${tg%:*}/${tg##*:}" 2>/dev/null; then r=1; fi
+c=$(ss -Htn state established "( sport = :$p )" 2>/dev/null | wc -l)
+echo "ONWARD $p active=$a target=${tg:--} reach=$r conns=$c"; done
+""", {"PORTS": _PORTS}),
+
     # packet loss from this server to several hosts at once (20 pings each, in parallel): "LOSS host sent received avg_ms". Read-only.
     "loss_many": (r"""for h in @HOSTS@; do ( o=$(ping -c 20 -i 0.2 -W 1 -q "$h" 2>&1); t=$(echo "$o" | sed -n 's/^\([0-9]*\) packets transmitted, \([0-9]*\) received.*/\1 \2/p'); a=$(echo "$o" | awk -F/ '/^rtt/{print $5}'); echo "LOSS $h ${t:-20 0} ${a:--}" ) & done; wait
 """, {"HOSTS": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,120}( [A-Za-z0-9][A-Za-z0-9.\-]{0,120}){0,11}$"}),
@@ -1641,6 +1650,53 @@ echo "RELAY_ON $n $(ss -ltn 2>/dev/null | grep -c '127.0.0.1:') $n_ok/$n_all"
 systemctl disable --now "$u" >/dev/null 2>&1; rm -f /etc/systemd/system/$u.service; systemctl daemon-reload
 echo "RELAY_OFF $n"
 """, {"NAME": _TNAME}),
+
+    # (1.69.337) one ONWARD port of a middle foreign server (services/onward.py): 127.0.0.1:PORT is carried on to HOST:TPORT by systemd's own socket proxy, started by a socket unit - nothing is
+    # installed, the bytes are moved inside the kernel, the port is never open to the world. Put again with the same values = nothing is touched (no connection is cut); with other values, or when the
+    # socket is not active, the units are written and the socket restarted. "ONWARD_ON <port> <address:port> changed=<0|1> reach=<0|1>" (reach: one TCP handshake to the far port from here) / "ONWARD_FAIL <why>".
+    "onward_on": (r"""p='@PORT@'; h='@HOST@'; t='@TPORT@'; u="nikatel-onward-$p"; d=/etc/systemd/system
+bin=/lib/systemd/systemd-socket-proxyd; [ -x "$bin" ] || bin=/usr/lib/systemd/systemd-socket-proxyd
+[ -x "$bin" ] || { echo "ONWARD_FAIL this server has no systemd-socket-proxyd"; exit 0; }
+cat > "$d/$u.socket.new" <<EOF
+[Unit]
+Description=Nikatel onward port $p (a chained tunnel: carried on to $h:$t)
+[Socket]
+ListenStream=127.0.0.1:$p
+Backlog=1024
+NoDelay=true
+[Install]
+WantedBy=sockets.target
+EOF
+cat > "$d/$u.service.new" <<EOF
+[Unit]
+Description=Nikatel onward port $p -> $h:$t (a chained tunnel carries its users on to another foreign server)
+Requires=$u.socket
+After=network-online.target $u.socket
+[Service]
+LimitNOFILE=65536
+Restart=on-failure
+RestartSec=2
+ExecStart=$bin --connections-max=10000 $h:$t
+EOF
+ch=0
+for x in socket service; do
+  if cmp -s "$d/$u.$x.new" "$d/$u.$x" 2>/dev/null; then rm -f "$d/$u.$x.new"; else mv -f "$d/$u.$x.new" "$d/$u.$x"; ch=1; fi
+done
+if [ "$ch" = 1 ] || ! systemctl is-active --quiet "$u.socket"; then
+  ch=1; systemctl daemon-reload; systemctl stop "$u.service" >/dev/null 2>&1; systemctl enable "$u.socket" >/dev/null 2>&1
+  systemctl restart "$u.socket" >/dev/null 2>&1 || { echo "ONWARD_FAIL the socket did not start: $(systemctl status "$u.socket" 2>&1 | tail -n 2 | tr '\n' ' ' | cut -c1-160)"; exit 0; }
+fi
+systemctl is-active --quiet "$u.socket" || { echo "ONWARD_FAIL the socket is not active"; exit 0; }
+r=0; if timeout 4 bash -c "exec 3<>/dev/tcp/$h/$t" 2>/dev/null; then r=1; fi
+echo "ONWARD_ON $p $h:$t changed=$ch reach=$r"
+""", {"PORT": r"^\d{4,5}$", "HOST": _IPV4, "TPORT": r"^\d{1,5}$"}),
+
+    # the onward port goes: both units are stopped and removed. "ONWARD_OFF <port>".
+    "onward_off": (r"""p='@PORT@'; u="nikatel-onward-$p"
+systemctl disable --now "$u.socket" >/dev/null 2>&1; systemctl stop "$u.service" >/dev/null 2>&1
+rm -f "/etc/systemd/system/$u.socket" "/etc/systemd/system/$u.service"; systemctl daemon-reload
+echo "ONWARD_OFF $p"
+""", {"PORT": r"^\d{4,5}$"}),
 
     "trident_set": (r"""n='@NAME@'; plan='@PLAN@'; tag="nikatel-trident-$n"; ch="NKTR_$(printf '%s' "$n" | sha1sum | cut -c1-10)"
 command -v iptables >/dev/null 2>&1 && command -v iptables-restore >/dev/null 2>&1 || { echo "TRIDENT_FAIL this server has no iptables-restore"; exit 0; }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.337 - Onward ports: a chained tunnel reaches a foreign server that nothing passes to directly
+
+> به زبان ساده: بعضی serverهای خارجی از یک server ایرانی اصلاً در دسترس نیستند و هیچ نوع tunnel بینشان بالا نمی‌آید. حالا panel می‌تواند راه را دوتکه کند: یک tunnel معمولی از server ایرانی به یک server خارجی وسط، و از آنجا اتصال ساده و بدون tunnel دوم به server مقصد. چون تکهٔ دوم بسته‌بندی دوباره ندارد، سربار اضافه‌ای روی حجم نمی‌آید.
+> In short: `services/onward.py` + `/api/onward`: a middle foreign server carries 127.0.0.1:<onward port> on to <far server>:<port> with systemd's own socket proxy (inside the kernel, nothing installed), and an ordinary tunnel Iran server ⇄ middle server forwards the users' ports to those onward ports.
+
+Asked by the owner on 2026-12-06 after every direct way between one Iran server and one foreign server had been tried and had failed (eight kernel links, two raw protocols, seven tunnel types, both directions), while the same Iran server reached three clean servers in Europe at about 800 Mb/s and the far server answered from Europe in 99 ms without loss: «combine several tunnels if it takes that - and mind that we carry no extra overhead».
+
+- **The onward port** (three reviewed scripts in `ssh.py`): `onward_on` writes `nikatel-onward-<port>.socket` + `.service` on the middle server - `systemd-socket-proxyd` behind a socket unit that listens on 127.0.0.1 only; put again with the same values it touches nothing, so nobody's connection is cut. `onward_look` (read-only) says per port whether the socket stands, where it points, whether the far server answers and how many connections ride. `onward_off` removes the units.
+- **The routes** (`services/onward.py`, settings key `onward`): `put` allots one port of 36000-36999 per port of the far server, puts the units, keeps the ports out of the kernel's pool of outgoing ports and answers with the `ports` text for the tunnel Iran server ⇄ middle server; a route only grows by itself. `remove` is refused while a tunnel rides the route.
+- **The watch** (job `onward`, every five minutes): a unit that is gone is put again, a far server whose address changed is followed, a far server that does not answer on two looks in a row is told once (the tunnel is fine then: the fault is not the tunnel's) and told again when it answers.
+- **The Tunnels page**: a tunnel that rides an onward port shows `→ <far server>` on its row (`record.onward`).
+- Not yet: the middle server is chosen by hand and is not changed by the Doctor when it dies; TCP only. See docs/onward.md.
+
 ## 1.69.336 - A move to an Iran server only the foreign server reaches builds the type that tested best there
 
 > به زبان ساده: وقتی tunnel یک server خارجی فیلترشده باید به server ایرانی دیگری برود که فقط از سمت خارج دیده می‌شود، Doctor همان نوع فعلی tunnel را فوری می‌ساخت. شبی که نسخهٔ قبل فعال شد test خود Doctor نشان داد آن نوع روی جفت تازه خوب جواب نمی‌دهد و چند نوع دیگر بهترند. حالا Doctor قبل از ساختن، نتیجهٔ آخرین test همان جفت را می‌خواند و اگر نوع فعلی آنجا قبول نشده و نوع دیگری به‌روشنی بهتر بوده، همان نوع بهتر را می‌سازد.
