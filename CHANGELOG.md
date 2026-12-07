@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.69.349 - The L2TP alarm no longer fires for one lost packet
+
+> **In short:** "the exit's inner address does not answer" came from a single ping, so one lost packet on a slightly lossy line raised a red event that was over two minutes later. The watch now sends five and speaks only when none comes back.
+
+- The read `l2tp_watch` runs `ping -c 5 -i 0.3 -W 1` (it took one ping before). A really silent exit is found at the same look as before, about two seconds later.
+- Nothing else of the watch changes: the 10-minute message to the owner, the repairs and the other findings are as they were.
+- Looked at before the change: the line lost about 1 % of its packets and each of these alarms was over at the next look.
+
 ## 1.69.348 - Installing the encrypted DNS never restarts another service
 
 > **In short:** on Ubuntu an `apt-get install` can restart other services by itself (needrestart). The `dnsenc` action now tells it not to, so "nothing is restarted" holds on every kind of server.

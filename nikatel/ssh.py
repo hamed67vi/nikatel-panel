@@ -738,6 +738,7 @@ echo DONE
 
     # the L2TP product, the WATCH read of an entry (services/l2tpwatch.py; the direct server is an entry too): what a connection needs - the services, the three UDP ports, where the entry sends its customers (exit.conf and the
     # route table 250), whether that far end answers through the tunnel, the accounts mirror's last word and its timer, the manager's facts without the key, and how many devices are connected. A read: nothing is changed.
+    # (1.69.349) the far end is asked five times: `ping` fails only when NOT ONE answer comes back, so a single lost packet no longer raises the alarm.
     "l2tp_watch": (r"""NK=/usr/local/sbin/nk-l2tp
 [ -x "$NK" ] || { echo "L2TP none"; exit 0; }
 echo "L2TP ok"
@@ -748,7 +749,7 @@ echo "UDP $(ss -lun 2>/dev/null | grep -oE ':(500|4500|1701)\b' | tr -d ':' | so
 e=$(sed -n 's/^EXIT_IP=//p' /etc/nk-l2tp/exit.conf 2>/dev/null | head -1)
 echo "EXITIP $e"
 echo "ROUTE $(ip route show table 250 2>/dev/null | grep -m1 '^default via' | awk '{print $3}')"
-[ -n "$e" ] && echo "PING $(ping -c 1 -W 1 "$e" >/dev/null 2>&1 && echo ok || echo no)"
+[ -n "$e" ] && echo "PING $(ping -c 5 -i 0.3 -W 1 "$e" >/dev/null 2>&1 && echo ok || echo no)"
 echo "MIRRORTIMER $(systemctl is-active nk-l2tp-mirror.timer 2>/dev/null || echo none)"
 echo "MIRROR $(head -c 300 /run/nk-l2tp/mirror.last 2>/dev/null | tr -d '\n')"
 echo "INFO $($NK info 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); d.pop("psk",None); print(json.dumps(d))' 2>/dev/null)"

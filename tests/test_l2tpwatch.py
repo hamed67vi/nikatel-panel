@@ -472,3 +472,10 @@ def test_a_failing_message_never_stops_the_watch(client, watch, monkeypatch):
     st.put("l2tpwatch", {"down": {"since": now - 700, "last": now - 120, "told": 0, "n": 0, "why": ""}})
     l2tpwatch.run()
     assert l2tpwatch.view()["ok"] is False and st.get("l2tpwatch")["down"]["n"] == 1          # (the look was finished and saved all the same)
+
+
+def test_the_far_end_is_asked_several_times_before_it_is_called_silent():
+    from nikatel import ssh
+
+    script = ssh.SCRIPTS["l2tp_watch"][0]
+    assert 'ping -c 5 -i 0.3 -W 1 "$e"' in script and "ping -c 1 " not in script
