@@ -43,8 +43,8 @@ log = get_logger("chronic")
 EVERY = 1800                   # seconds between two looks (the job is registered in main.py)
 CUTS_WEEK = 8                  # cuts in 7 days ...
 CUTS_DAY = 3                   # ... and this many of them in the last 24 hours: it is not over
-MOVE_GAP = 24 * 3600           # one chronic move a day for the whole panel
-PER_TUNNEL = 7 * 24 * 3600     # and one per tunnel in a week
+MOVE_GAP = 600                 # (1.69.347, the owner: a tunnel in trouble is not held by a limit) one chronic move in ten minutes for the whole panel, like the moves for quality (it was one a DAY: de3 waited behind az) ...
+PER_TUNNEL = 24 * 3600         # ... and one per tunnel in a day (it was a week): the cuts that make it chronic again must all be cuts of its new place
 TELL_EVERY = 24 * 3600         # one event per chronic tunnel a day
 SERVER_TELL_EVERY = 48 * 3600
 SERVER_CHRONIC = 2             # chronic tunnels on one Iran server that make the server worth a word
@@ -174,12 +174,13 @@ def _try_move(r: dict, bad_servers: set[int], doc: dict, now: int) -> str:
         return "A repair or a change of it is running now."
 
     if now - int(doc.get("last_move") or 0) < MOVE_GAP:
-        return "Another tunnel was moved for this less than 24 hours ago (one a day for the whole panel)."
+        return f"Another tunnel was moved for this {(now - int(doc['last_move'])) // 60} minutes ago (one every {MOVE_GAP // 60} minutes for the whole panel): it is looked at again at the next look."
 
     if now - int(doc["moved"].get(r["name"]) or 0) < PER_TUNNEL:
-        return "It was moved for this less than a week ago."
+        return "It was moved for this less than 24 hours ago."
 
-    why = doctor.may_move(r["name"], doctor._state()["moves"], now)
+    ledger = doctor._state()["moves"]
+    why = doctor.may_move(r["name"], ledger, now, trouble="it is chronic")          # (1.69.347: a chronic tunnel IS a tunnel in trouble - no limit of a day, the growing wait instead)
 
     if why:
         return f"No move now: {why}."
@@ -192,7 +193,7 @@ def _try_move(r: dict, bad_servers: set[int], doc: dict, now: int) -> str:
     except (ValueError, RuntimeError) as e:
         return f"The Iran servers could not be ranked ({str(e)[:100]})."
 
-    cand, losses, skip, refused = None, [], set(), []
+    cand, losses, skip, refused = None, [], set(doctor.left_lately(r["name"], ledger, now)), []          # (1.69.347: not back to a server it left in the last six hours)
 
     for _ in range(CONFIRM_LOOKS):
         cand = pick(ranking, r["rtt"], set(bad_servers) | skip)

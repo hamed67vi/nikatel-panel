@@ -38,7 +38,7 @@ def test_another_type_is_wanted_only_for_a_tunnel_that_was_restarted_and_is_stil
     assert "has not restarted" in pathprobe.escalate_wanted(0, tun, "tunnel", NOW)
     assert "next look" in pathprobe.escalate_wanted(NOW - 1800, tun, "tunnel", NOW)                                   # (one look after the restart is not enough: it may be curing)
     assert pathprobe.escalate_wanted(NOW - pathprobe.ESCALATE_AFTER, tun, "tunnel", NOW) == ""
-    assert "another type was tried" in pathprobe.escalate_wanted(NOW - 3600, tun, "tunnel", NOW, tried_at=NOW - 3 * 3600)
+    assert "another type was tried" in pathprobe.escalate_wanted(NOW - 3600, tun, "tunnel", NOW, tried_at=NOW - 2 * 3600)
     assert pathprobe.escalate_wanted(NOW - 3600, tun, "tunnel", NOW, tried_at=NOW - pathprobe.ESCALATE_GAP - 1) == ""
 
 
@@ -53,7 +53,7 @@ def test_the_first_look_after_the_restart_is_enough_when_a_steadier_standby_is_r
     assert "next look" in pathprobe.escalate_wanted(NOW - pathprobe.ESCALATE_FAST + 1, tun, "tunnel", NOW, fast=True)
     assert "next look" in pathprobe.escalate_wanted(NOW - pathprobe.ESCALATE_FAST, tun, "tunnel", NOW)                   # (no ready standby: the old wait stands)
     assert "does not reset" in pathprobe.escalate_wanted(NOW - 1800, tun, "ok", NOW, fast=True)                           # (a restart that cured it is still the end of it)
-    assert "another type was tried" in pathprobe.escalate_wanted(NOW - 1800, tun, "tunnel", NOW, tried_at=NOW - 3 * 3600, fast=True)
+    assert "another type was tried" in pathprobe.escalate_wanted(NOW - 1800, tun, "tunnel", NOW, tried_at=NOW - 2 * 3600, fast=True)
 
 
 # ------------------------------------------------------------------ the type that is taken

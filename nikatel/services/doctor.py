@@ -69,34 +69,118 @@ def _state() -> dict:
     s.setdefault("tried", {})
     s.setdefault("res_at", {})
     s.setdefault("retype_done", {})
+    s.setdefault("retype_log", {})
     s.setdefault("dns_heal", {})
     return s
 
 
 def _save(s: dict) -> None:
-    st.put("doctor", {"moves": s["moves"][-60:], "suggestions": s["suggestions"][-20:], "back": s["back"], "tried": s["tried"], "res_at": s["res_at"], "retype_done": s["retype_done"], "dns_heal": s["dns_heal"]})
+    st.put("doctor", {"moves": s["moves"][-60:], "suggestions": s["suggestions"][-20:], "back": s["back"], "tried": s["tried"], "res_at": s["res_at"], "retype_done": s["retype_done"], "retype_log": s["retype_log"], "dns_heal": s["dns_heal"]})
 
 
-RETYPE_GAP = 24 * 3600     # the Doctor changes the TYPE of a very slow tunnel by itself at most once in this time (1.69.17)
+RETYPE_GAP = 24 * 3600     # the Doctor changes the TYPE of a HEALTHY tunnel by itself at most once in this time (1.69.17) ...
+TROUBLE_GAP = 20 * 60      # ... (1.69.347, the owner, 2026-12-07: «وقتی تانلی مشکل داره کلن نباید محدودیتی داشته باشه») a tunnel IN TROUBLE is not held by the limits of a day: after a change it waits only this long ...
+TROUBLE_MAX = 3 * 3600     # ... twice as long after every further change of the last 24 hours, and never longer than this. The growing wait is the brake («یه کاری نیوفته تو لوپ بینهایت»): a tunnel that nothing cures
+TROUBLE_DAY = 24 * 3600    #     is changed at 0, 20, 60, 140, 300 minutes and then once in three hours - never in a loop
+TROUBLE_LOSS = 5.0         # % loss from which a tunnel counts as in trouble (where the Doctor's own looking starts: `autopilot.OBSERVE_FROM`)
+TROUBLE_UX_FRESH = 3 * 3600   # the users' grade counts when it was looked at at most this long ago
+LEFT_FOR = 6 * 3600        # a tunnel is not moved by itself back to an Iran server it left less than this long ago (no ping-pong between two servers)
 
 
-def may_retype(name: str, retyped: dict, now: int, gap: int = RETYPE_GAP) -> str:
-    """Pure: '' when the Doctor may change the type of this very slow tunnel by itself now, else the sentence that says why not. Only in the modes fix and move."""
+def span(seconds: int) -> str:
+    """Pure: 1200 -> '20 minutes', 10800 -> '3 hours'."""
+    seconds = int(seconds)
+
+    if seconds and seconds % 3600 == 0:
+        return f"{seconds // 3600} hour" + ("" if seconds == 3600 else "s")
+
+    return f"{max(1, seconds // 60)} minutes"
+
+
+def trouble_wait(n: int, gap: int = TROUBLE_GAP, most: int = TROUBLE_MAX) -> int:
+    """Pure (1.69.347): the seconds a tunnel in trouble waits after its `n`-th change of the last 24 hours (a change of type, or a move) before the next one - 0 for none, then 20, 40, 80, 160 minutes and three
+    hours from the fifth on."""
+    if n <= 0:
+        return 0
+
+    return int(min(most, gap * 2 ** min(n - 1, 16)))
+
+
+def trouble_of(state: str | None, record: dict | None, detail: dict | None, now: int) -> str:
+    """Pure (1.69.347): what is wrong with a tunnel as its own row says it - '' when nothing is. Cut or degraded, a line that loses TROUBLE_LOSS % or more, users whose grade is poor or bad, a speed that dropped or is slow."""
+    if state in ("down", "degraded"):
+        return f"it is {state}"
+
+    loss = (detail or {}).get("loss_pct")
+
+    try:
+        if loss is not None and float(loss) >= TROUBLE_LOSS:
+            return f"it loses {float(loss):g} % of its packets"
+    except (TypeError, ValueError):
+        pass
+
+    ux = (record or {}).get("ux") or {}
+
+    if ux.get("grade") in ("poor", "bad") and now - int(ux.get("at") or now) <= TROUBLE_UX_FRESH:
+        return f"the connection of its users is {ux['grade']}"
+
+    bw = (record or {}).get("bw") or {}
+
+    if bw.get("state") in ("drop", "slow"):
+        return "its speed dropped" if bw["state"] == "drop" else "it is slow"
+
+    return ""
+
+
+def in_trouble(name: str, now: int | None = None) -> str:
+    """(1.69.347) `trouble_of` for the tunnel of this name, read from the list; '' when there is no such tunnel or it cannot be read (then the limits of a healthy tunnel hold)."""
+    try:
+        with session() as db:
+            t = db.scalars(select(Tunnel).where(Tunnel.name == name)).first()
+
+            if t is None:
+                return ""
+
+            return trouble_of(t.state, dict(t.record or {}), dict(t.detail or {}), int(now or time.time()))
+    except Exception:          # noqa: BLE001 (a question about the limits never breaks the job that asks it)
+        return ""
+
+
+def may_retype(name: str, retyped: dict, now: int, gap: int = RETYPE_GAP, trouble: str | None = None, log: dict | None = None) -> str:
+    """'' when the Doctor may change the type of this tunnel by itself now, else the sentence that says why not. Only in the modes fix and move. A healthy tunnel: once in `gap`. (1.69.347) A tunnel in trouble
+    (`trouble`: the words of `trouble_of`; None = read from the list) is not held by that: it waits `trouble_wait` of its changes of the last 24 hours (`log`: the ledger `retype_log`; None = read)."""
     if mode() == "off":
         return "the Doctor is off"
 
     last = int((retyped or {}).get(name) or 0)
 
-    if last and now - last < gap:
-        return f"{name} was changed by the Doctor {(now - last) // 3600} hours ago (once in {gap // 3600} hours)"
+    if not last or now - last >= gap:
+        return ""
 
-    return ""
+    why = in_trouble(name, now) if trouble is None else trouble
+
+    if why:
+        times = [int(x) for x in ((_state().get("retype_log") or {}) if log is None else log).get(name) or [] if now - int(x) < TROUBLE_DAY]
+        n = max(1, len(times))
+        wait = trouble_wait(n)
+
+        if now - last >= wait:
+            return ""
+
+        return (f"{name} was changed by the Doctor {(now - last) // 60} minutes ago; {why}, so it is not held for a day, but the next change waits {span(wait)} "
+                f"({n} in the last 24 hours: the wait doubles with every change, up to {span(TROUBLE_MAX)})")
+
+    return f"{name} was changed by the Doctor {(now - last) // 3600} hours ago (once in {gap // 3600} hours)"
 
 
 def mark_retyped(name: str, now: int) -> None:
     s = _state()
     s["retype_done"] = {k: v for k, v in s["retype_done"].items() if now - int(v) < RETYPE_GAP * 7}
     s["retype_done"][name] = now
+    kept = {k: [int(x) for x in v if now - int(x) < TROUBLE_DAY] for k, v in (s.get("retype_log") or {}).items()}          # (1.69.347: every change of the last 24 hours, for the growing wait of a tunnel in trouble)
+    kept = {k: v for k, v in kept.items() if v}
+    kept[name] = (kept.get(name) or [])[-20:] + [int(now)]
+    s["retype_log"] = kept
     _save(s)
 
 
@@ -180,7 +264,7 @@ def state() -> dict:
     conf = st.get("repair")
     return {"mode": mode(), "can_move": can_move(), "licensed": license.has("failover"), "server_minutes": int(conf.get("server_minutes", 10)), "wait_minutes": failover.off_wait(failover.wait_conf(), False) // 60, "temp_minutes": failover.temp_for() // 60, "after_seconds": actions.DOWN_GRACE,
             "moves": list(reversed(s["moves"]))[:40], "suggestions": list(reversed(s["suggestions"])), "back": {k: v for k, v in s["back"].items()},
-            "users": userq.linked_state(), "warp": warpwatch.flags_view(), "l2tp": l2tpwatch.view(), "rails": {"max_per_day": MAX_PER_DAY, "cooldown_hours": COOLDOWN // 3600, "back_after_hours": BACK_AFTER // 3600, "saturated": SATURATED, "saturated_minutes": SATURATED_FOR // 60}}
+            "users": userq.linked_state(), "warp": warpwatch.flags_view(), "l2tp": l2tpwatch.view(), "rails": {"max_per_day": MAX_PER_DAY, "cooldown_hours": COOLDOWN // 3600, "trouble_minutes": TROUBLE_GAP // 60, "trouble_max_hours": TROUBLE_MAX // 3600, "left_hours": LEFT_FOR // 3600, "back_after_hours": BACK_AFTER // 3600, "saturated": SATURATED, "saturated_minutes": SATURATED_FOR // 60}}
 
 
 # ------------------------------------------------------------------ pure decisions
@@ -198,10 +282,31 @@ def is_saturated(samples: list[tuple[float, float]], min_n: int = SATURATED_MIN_
     return ""
 
 
-def may_move(name: str, moves: list[dict], now: int, max_per_day: int = MAX_PER_DAY, cooldown: int = COOLDOWN) -> str:
-    """Pure: '' when the tunnel may move now, else the sentence that says why not (too many moves today, the cooldown)."""
+def left_lately(name: str, moves: list[dict], now: int, lately: int = LEFT_FOR) -> set[int]:
+    """Pure (1.69.347): the Iran servers this tunnel left in the last `lately` seconds (the moves that ran) - a move the Doctor makes by itself for quality does not take it back to one of them."""
+    return {int(m["from_id"]) for m in moves if name in (m.get("tunnels") or []) and m.get("ok") is not False and m.get("from_id") is not None and now - int(m.get("at", 0)) < lately}
+
+
+def may_move(name: str, moves: list[dict], now: int, max_per_day: int = MAX_PER_DAY, cooldown: int = COOLDOWN, trouble: str | None = None) -> str:
+    """'' when the tunnel may move now, else the sentence that says why not (too many moves today, the cooldown). (1.69.347) A tunnel in trouble (`trouble`: the words of `trouble_of`; None = read from the
+    list) has no limit of a day and no fixed cooldown: it waits `trouble_wait` of its moves of the last 24 hours."""
     mine = [m for m in moves if name in (m.get("tunnels") or []) and m.get("ok") is not False]
     today = [m for m in mine if now - int(m.get("at", 0)) < 86400]
+    newest = max((int(m.get("at", 0)) for m in mine), default=0)
+
+    if len(today) < max_per_day and not (newest and now - newest < cooldown):
+        return ""
+
+    why = in_trouble(name, now) if trouble is None else trouble
+
+    if why:
+        wait = trouble_wait(len(today)) if cooldown else 0
+
+        if newest and now - newest < wait:
+            return (f"{name} moved {(now - newest) // 60} minutes ago; {why}, so the limit of a day does not hold it, but the next move waits {span(wait)} "
+                    f"({len(today)} in the last 24 hours: the wait doubles with every move, up to {span(TROUBLE_MAX)})")
+
+        return ""
 
     if len(today) >= max_per_day:
         return f"{name} already moved {len(today)} times in the last 24 hours (the limit is {max_per_day})"

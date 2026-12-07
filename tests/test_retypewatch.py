@@ -118,7 +118,7 @@ def test_a_tunnel_that_carried_little_before_cannot_show_a_fall_and_nothing_runs
 def test_the_change_back_skips_the_gain_a_change_forward_asks_and_the_gap_of_three_hours():
     assert "revert" in inspect.signature(swap.beside).parameters and "revert" in inspect.signature(swap._work).parameters and "revert" in inspect.signature(doctor._run_retype).parameters
     src = inspect.getsource(swap)
-    assert "if not revert and now - _TRIED.get(name, 0) < RETRY_GAP:" in src and 'bad = "" if revert else confirm_ok(down, before)' in src
+    assert "if not revert and name in _TRIED:" in src and 'bad = "" if revert else confirm_ok(down, before)' in src
     assert "retypewatch.begin(name, cur, kind, pre)" in src and "retypewatch.begin(snap[\"name\"], cur, kind, pre)" in inspect.getsource(doctor)
 
 

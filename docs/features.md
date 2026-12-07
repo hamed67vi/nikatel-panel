@@ -246,3 +246,21 @@ loopback. The preset is balance (1 session), turbo (2, the default) or aggressiv
 ## The users' last 24 hours of a tunnel with no counter (1.69.327)
 
 The capacity in the row of a tunnel is the Doctor's last light test, unless the users carried more in the last 24 hours: then it is that peak ("more than the little test shows"). The peak came from the counter of the tunnel's card that the checks read every minute, and a BackPack / Chisel tunnel has no card - its row kept the little test's number (129) while its users used 240. Now the live reader's own readings (the users' connections, one every 5 to 30 seconds, the panel's own tests left out) are kept per tunnel in an hourly ring - the highest rate and the average of the last 24 hours - written to the settings document `livedayuse` every five minutes (a restart does not empty it) and given to the page as `use24` for every tunnel the checks have no counter for. A tunnel with a card keeps the checks' numbers. Only the number the page shows changes: no decision of the Doctor reads it.
+
+## The limits of the Doctor do not hold a tunnel in trouble (1.69.347)
+
+Asked by the owner on 2026-12-07, after a config that did not connect while the Doctor's story said "once in 24 hours" and "one a day for the whole panel": a tunnel that has a problem must have no limit at all,
+and nothing may fall into an endless loop.
+
+A tunnel is IN TROUBLE (`doctor.trouble_of`) when it is cut or degraded, when its line loses 5 % or more, when the grade of its users is poor or bad, or when its speed dropped or is slow. For such a tunnel:
+
+- the change of type is not "once in 24 hours" (`doctor.may_retype`): the next change waits 20 minutes, twice as long after every further change of the last 24 hours, three hours at most (`doctor.trouble_wait`);
+- a move is not "three a day, two hours apart" (`doctor.may_move`): the same growing wait, counted over its moves of the last 24 hours;
+- a swap that did not finish is not held for three hours flat (`swap.retry_gap`): the same growing wait over its tries;
+- the users' own gaps are 20 minutes (a cause in the tunnel) and an hour (a healthy-looking tunnel) instead of two and six hours; the look that builds another type for a tunnel that resets new connections may do so
+  once in three hours instead of once a day;
+- a chronic tunnel is moved without waiting for "one a day for the whole panel": one chronic move in ten minutes for the whole panel, one per tunnel in a day.
+
+What keeps it from running in a loop: the wait doubles with every change (0, 20, 60, 140, 300 minutes, then once in three hours), every change still has to PROVE itself before the users are sent to it (the speed test
+through the new tunnel, the longer look at the new server), a move for quality never takes a tunnel back to an Iran server it left in the last six hours (`doctor.left_lately`), and a tunnel that was moved as chronic
+must become chronic again on its new server before it is moved again. A healthy tunnel keeps every old limit (an upgrade once in 24 hours, the duel's two a day, the capacity story once a day).

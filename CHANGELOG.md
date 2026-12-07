@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.69.347 - A tunnel in trouble is not held by the limits of a day; a growing wait keeps it out of a loop
+
+> به زبان ساده: تا حالا Doctor برای هر tunnel فقط روزی یک بار type را عوض می‌کرد، هر tunnel را حداکثر سه بار در روز و با دو ساعت فاصله جابه‌جا می‌کرد، و برای tunnel پرقطعی فقط روزی یک جابه‌جایی در کل panel داشت. از این نسخه، tunnel که مشکل دارد (قطع، loss، کند، یا مشتری‌هایش ناراضی) دیگر پشت این محدودیت‌ها نمی‌ماند. برای این‌که کار در loop نیفتد، بعد از هر تغییر یک صبر کوتاه هست که هر بار دو برابر می‌شود: ۲۰ دقیقه، ۴۰، ۸۰، ۱۶۰ و بعد حداکثر ۳ ساعت. tunnel سالم همان محدودیت‌های قبلی را دارد.
+> In short: `doctor.may_retype`, `doctor.may_move`, `swap.retry_gap`, the users' gaps, the path look's gap and the chronic gaps no longer hold a tunnel that `doctor.trouble_of` calls in trouble; `doctor.trouble_wait` (20 min, doubling, 3 h at most) and `doctor.left_lately` (no way back within 6 h) are the brakes.
+
+Asked by the owner on 2026-12-07: "fix those two rules. A tunnel that has a problem must have no limit at all. Fix the limits yourself. And it must not be possible for a job to fall into an endless loop." Two tunnels of
+that day: one changed its type at 07:18, lost 5 - 25 % from 08:08 and gave its users 6 - 14 Mb/s, and the Doctor's story said "changed 3 hours ago (once in 24 hours)" while the chronic look said "another tunnel was
+moved less than 24 hours ago (one a day for the whole panel)"; the other was moved to an Iran server whose own line then lost 30 %, and it waited for "the next move waits 2 hours" while its config was down.
+
+- **What is "in trouble"** (`doctor.trouble_of`, pure; `doctor.in_trouble` reads the tunnel): cut or degraded, a line that loses 5 % or more, users whose grade is poor or bad (looked at in the last three hours),
+  a speed that dropped or is slow. A chronic tunnel is in trouble by what it is.
+- **The change of type** (`doctor.may_retype`): a healthy tunnel - once in 24 hours, as before (upgrades, duels). A tunnel in trouble - the next change waits `doctor.trouble_wait` of its changes of the last
+  24 hours (the new ledger `retype_log`): 20 minutes, 40, 80, 160, then three hours.
+- **The move** (`doctor.may_move`): a healthy tunnel - three a day, two hours apart, as before. A tunnel in trouble - no limit of a day; the same growing wait over its moves of the last 24 hours.
+- **A swap that did not finish** (`swap.retry_gap`): three hours flat for a healthy tunnel; the growing wait over its tries for a tunnel in trouble.
+- **The users' gaps**: `userq.UX_TUNNEL_GAP` 2 h -> 20 min, `userq.UX_SWAP_GAP` 6 h -> 1 h; `pathprobe.ESCALATE_GAP` 24 h -> 3 h.
+- **The chronic move**: `chronic.MOVE_GAP` 24 h -> 10 min for the whole panel (like the moves for quality), `chronic.PER_TUNNEL` 7 days -> 24 h.
+- **What keeps it out of a loop**: the wait doubles with every change (a tunnel nothing cures is changed at 0, 20, 60, 140, 300 minutes and then once in three hours - 11 times in the first day at the very most,
+  8 a day after that); every change still has to prove itself before a user is sent to it (the speed test through the new tunnel, the longer look at the new server); a move the Doctor makes for quality or for a
+  chronic tunnel never goes back to an Iran server the tunnel left in the last six hours (`doctor.left_lately`); a tunnel moved as chronic must become chronic again on its new server.
+- **Left as it was**: the limits of a HEALTHY tunnel (an upgrade once in 24 hours, the duel's two changes a day, the capacity story once a day), one move at a time, ten minutes between two moves for quality in
+  the whole panel, the day's volume of tests, the protection of a tunnel, the twins rule.
+- The Moves tab says the limits as they are now (limits ⓘ). `GET /api/doctor` -> `rails` has `trouble_minutes`, `trouble_max_hours`, `left_hours`.
+
+Proved by tests (`tests/test_trouble_limits.py`: 11), among them a two-day run of a tunnel that is in trouble at every look. Not proved on a live tunnel yet.
+
 ## 1.69.346 - DNS is encrypted on every exit server, by the Doctor, and the Doctor knows what to do when it fails
 
 > **In short:** the owner (2026-12-07), after the DNS leak look: "encrypt DNS - but the Doctor must know what to do when it hits a problem, it must be able to do everything itself". The exit's Xray asks the plain resolvers 1.1.1.1 and 8.8.8.8 FIRST (its DoH servers come after them), so the names a customer opens left the exit in the clear. Now unbound answers those questions and asks Cloudflare and Google over TLS.

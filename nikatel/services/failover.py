@@ -2923,7 +2923,7 @@ def quality_move(aid: int, tunnel_id: int, reason: str, now_mbps: float, rtt: fl
         say(f"No move for quality: the Iran servers could not be ranked ({str(e)[:100]}).")
         return False
 
-    skip: set[int] = set()
+    skip: set[int] = set(doctor.left_lately(snap["name"], moves, now))          # (1.69.347: not back to an Iran server it left in the last six hours - no ping-pong between two servers)
     passed: list[str] = []
 
     for _ in range(QUALITY_PORT_LOOKS):

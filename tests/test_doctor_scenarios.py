@@ -113,7 +113,7 @@ def repair(monkeypatch, *, cause: str, kind: str = "tcpmux", level: str = "switc
     monkeypatch.setattr(swap, "beside", beside_call)
 
     if retyped:
-        doctor.mark_retyped(f"sc{n}", int(time.time()) - 3600)
+        doctor.mark_retyped(f"sc{n}", int(time.time()) - 600)          # (1.69.347: ten minutes ago - a tunnel in trouble waits twenty minutes, it was a day)
 
     run.healed = autopilot.smart_fix(7, tid, level, source)
     _ = (iran_id, foreign_id)

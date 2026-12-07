@@ -48,6 +48,18 @@ LOSSY_DRAIN_LIMIT = 3600        # a LOSSY tunnel (1.69.283) is waited for this l
 LOSSY_SPEED_KEEP = 0.5          # a clean line must still give this share of what the lossy tunnel gave in its last speed test (a clean line that crawls is no cure)
 MAX_AT_ONCE = 2                 # swaps beside a tunnel going on at the same time (1.69.283): each one builds a second tunnel and holds one of the Doctor's repair places for up to an hour or two
 _TRIED: dict[str, int] = {}     # tunnel name -> when a swap of it was last started
+_TRIES: dict[str, list[int]] = {}   # (1.69.347) tunnel name -> when swaps of it were started in the last 24 hours
+
+
+def retry_gap(name: str, now: int) -> int:
+    """(1.69.347) How long the next swap of a tunnel waits after one that was started: RETRY_GAP for a healthy tunnel; a tunnel in trouble (`doctor.in_trouble`) is tried again after 20 minutes, then 40, 80, 160 and
+    three hours from the fifth try of the last 24 hours on (`doctor.trouble_wait`) - sooner than before, and never in a loop."""
+    from . import doctor
+
+    if not doctor.in_trouble(name, now):
+        return RETRY_GAP
+
+    return doctor.trouble_wait(max(1, len([x for x in _TRIES.get(name, []) if now - x < doctor.TROUBLE_DAY])))
 _RUNNING: set[str] = set()      # the tunnels a swap beside is going on for now
 
 # what became of a swap (`beside` returns one of these; the callers of the drop swap ignore it, the repair of a LOSSY tunnel reads it)
@@ -273,9 +285,14 @@ def beside(aid: int, snap: dict, kind: str, why: str, before: float, revert: boo
         say(f"{name} is protected: its type is not changed. Nothing is built or removed.", done=True, ok=False)
         return HOLD
 
-    if not revert and now - _TRIED.get(name, 0) < RETRY_GAP:
-        say(f"A swap of {name} was tried {(now - _TRIED[name]) // 60} minutes ago and did not finish: it is not tried again before {RETRY_GAP // 3600} hours have passed.", done=True, ok=False)
-        return HOLD
+    if not revert and name in _TRIED:
+        from . import doctor
+
+        gap = retry_gap(name, now)
+
+        if now - _TRIED[name] < gap:
+            say(f"A swap of {name} was tried {(now - _TRIED[name]) // 60} minutes ago and did not finish: it is not tried again before {doctor.span(gap)} have passed.", done=True, ok=False)
+            return HOLD
 
     v = standby._view(name)
     p, s = v["p"], v["s"]
@@ -305,6 +322,7 @@ def beside(aid: int, snap: dict, kind: str, why: str, before: float, revert: boo
         return HOLD
 
     _TRIED[name] = now
+    _TRIES[name] = [x for x in _TRIES.get(name, []) if now - x < 86400][-20:] + [now]
     say(f"{name}: changing the type {cur} → {kind} WITHOUT a cut - {kind} is built beside {cur}, the users go over to it, and {cur} is removed last. {why}")
     from . import retypewatch
 

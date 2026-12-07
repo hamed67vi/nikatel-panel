@@ -104,7 +104,7 @@ def test_nothing_is_started_when_a_rail_says_no(calm, monkeypatch):
     monkeypatch.setattr(testbudget, "allow", lambda level="routine", now=None: False)
     assert userq.retype_for_users(NOW) == []
     monkeypatch.setattr(testbudget, "allow", lambda level="routine", now=None: True)
-    monkeypatch.setattr(doctor, "_state", lambda: {"retype_done": {"t1": NOW - H}})                          # (changed by the Doctor an hour ago: once in 24 hours)
+    monkeypatch.setattr(doctor, "_state", lambda: {"retype_done": {"t1": NOW - 600}})                        # (changed by the Doctor ten minutes ago: a tunnel whose users suffer waits twenty minutes - it was once in 24 hours)
     assert userq.retype_for_users(NOW) == [] and calm == []
 
 

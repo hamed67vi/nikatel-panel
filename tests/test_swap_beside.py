@@ -412,7 +412,7 @@ def test_a_protected_tunnel_a_read_only_panel_and_a_swap_tried_lately_are_held_n
     s = Stage(monkeypatch, tid, p_state="degraded")
     assert s.run_lossy() == swap.DONE
     s = Stage(monkeypatch, tid, p_state="degraded")
-    assert s.run_lossy() == swap.HOLD and s.names() == [] and "is not tried again before 3 hours" in s.said[-1][0]               # (a rejected or rolled back swap is not tried again at once - and the repair does not fall back to the cut for it)
+    assert s.run_lossy() == swap.HOLD and s.names() == [] and "is not tried again before 20 minutes" in s.said[-1][0]               # (a rejected or rolled back swap is not tried again at once - and the repair does not fall back to the cut for it)
 
     monkeypatch.setattr(get_settings(), "read_only", True)
     assert s.run_lossy() == swap.HOLD

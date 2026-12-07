@@ -716,7 +716,7 @@ def test_the_look_at_a_slow_tunnel_suggests_the_type_the_doctors_memory_knows_to
     assert calls == [(7, tid, "tcp", "tcpmux", True)]                                                          # the Doctor does it by itself (mode fix), inside the same story
     assert any(s[0] == "The Doctor does it by itself (fix mode): tcpmux → tcp." for s in said)
     bandwidth.investigate(8, tid)
-    assert len(calls) == 1 and any("Not done by itself now: sl-a was changed by the Doctor 0 hours ago (once in 24 hours)" in s[0] for s in said)      # once in 24 hours per tunnel
+    assert len(calls) == 1 and any("Not done by itself now: sl-a was changed by the Doctor 0 minutes ago" in s[0] and "the next change waits 20 minutes" in s[0] for s in said)      # (1.69.347: a slow tunnel is in trouble - twenty minutes, it was once in 24 hours)
     said.clear()
     bandwidth.investigate(9, tid)
     lines = [s[0] for s in said]

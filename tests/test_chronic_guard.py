@@ -45,7 +45,7 @@ def rails(monkeypatch):
     asked = []
     monkeypatch.setattr(doctor, "can_move", lambda: True)
     monkeypatch.setattr(failover, "move_blocked", lambda: "")
-    monkeypatch.setattr(doctor, "may_move", lambda name, moves, now: "")
+    monkeypatch.setattr(doctor, "may_move", lambda name, moves, now, **kw: "")
     monkeypatch.setattr(failover, "room_for", lambda c, n: False)
     monkeypatch.setattr(failover, "_make_plan", lambda iran, ids, reason, target_id=None: {"pulled": [], "problems": [], "target": {"id": target_id}})
     monkeypatch.setattr(doctor, "move_now", lambda tid, to, reason, why, **kw: started.append((tid, to, reason, why)) or 1)
