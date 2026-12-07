@@ -2603,6 +2603,7 @@ echo "KEYONLY reverted $(sshd -T 2>/dev/null | grep -E '^passwordauthentication 
     "dnsenc": (r"""main() {
 MODE='@MODE@'
 export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
 CONF=/etc/unbound/unbound.conf.d/nikatel-dnsenc.conf
 GUARD=/usr/local/sbin/nikatel-dnsenc-guard
 UNIT=/etc/systemd/system/nikatel-dnsenc-guard.service

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.69.348 - Installing the encrypted DNS never restarts another service
+
+> **In short:** on Ubuntu an `apt-get install` can restart other services by itself (needrestart). The `dnsenc` action now tells it not to, so "nothing is restarted" holds on every kind of server.
+
+- The action sets `NEEDRESTART_MODE=l` and `NEEDRESTART_SUSPEND=1` before it installs unbound.
+- Looked at on the live servers (2026-12-07): the exits that got the encrypted DNS and those still waiting are Debian without needrestart, and the Ubuntu one (DE2, installed by hand) had nothing else restarted. So this protects servers added later.
+- A server that already has the encrypted DNS gets the action once more and answers `same`: nothing changes there.
+
 ## 1.69.347 - A tunnel in trouble is not held by the limits of a day; a growing wait keeps it out of a loop
 
 > به زبان ساده: تا حالا Doctor برای هر tunnel فقط روزی یک بار type را عوض می‌کرد، هر tunnel را حداکثر سه بار در روز و با دو ساعت فاصله جابه‌جا می‌کرد، و برای tunnel پرقطعی فقط روزی یک جابه‌جایی در کل panel داشت. از این نسخه، tunnel که مشکل دارد (قطع، loss، کند، یا مشتری‌هایش ناراضی) دیگر پشت این محدودیت‌ها نمی‌ماند. برای این‌که کار در loop نیفتد، بعد از هر تغییر یک صبر کوتاه هست که هر بار دو برابر می‌شود: ۲۰ دقیقه، ۴۰، ۸۰، ۱۶۰ و بعد حداکثر ۳ ساعت. tunnel سالم همان محدودیت‌های قبلی را دارد.

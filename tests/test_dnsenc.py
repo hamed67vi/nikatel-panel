@@ -325,7 +325,7 @@ def test_the_action_does_the_whole_recipe_checks_it_and_takes_it_out_again_when_
     for needle in ('say applied "', 'say same "', "giveup reverted", 'say blocked "', 'say skipped "', "giveup failed", 'say healed "', 'say removed "', 'echo "DNSENC $*"',
                    "--no-install-recommends", "forward-tls-upstream: yes", "interface: 127.0.0.1", "unbound-checkconf", "NK_DNSENC", "--uid-owner",
                    "systemctl disable --now nikatel-dnsenc-guard", "apt-get purge", "pgrep -cx xray", "MemAvailable", "NTPSynchronized", "/dev/tcp/$ip/853", "flock -n 9",
-                   "root-auto-trust-anchor-file.conf", "serve-expired: yes", "module-config: \"iterator\"", "main </dev/null"):
+                   "root-auto-trust-anchor-file.conf", "serve-expired: yes", "module-config: \"iterator\"", "main </dev/null", "NEEDRESTART_SUSPEND=1"):
         assert needle in text, needle
 
     assert "giveup reverted" in text and "giveup failed" in text and 'do_remove purge' in text                    # (every failure path takes everything out again)
