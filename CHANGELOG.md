@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.351 - The phone assistant carries out more of what it is told
+
+> **In short:** many orders given on the phone page `/m` ended without anything being done. It could not see the configs, answered a direct order with advice, gave up when the AI service was busy for a moment, and often could not read the AI's answer. All four are changed, and it has more tools.
+
+- It sees configs, servers, node logs and the panel's log; a list of every server, tunnel and config goes with each question, and an address or a share link in the order is looked up first.
+- New actions: a test of which tunnel types work between two servers (alone: temporary tunnels that carry nobody), and - each only after a tap - the move of every tunnel of an Iran server, a node restart and a server reboot.
+- A direct order is carried out with its tool; a doubt is said on the Confirm card instead of replacing it.
+- Claude models get room for 8000 tokens and effort "medium" (700 tokens left a model that thinks first with half an answer); a busy AI service is asked again three times.
+- An order that only waits for the Doctor's work no longer keeps a new one out; a new order closes a card nobody tapped; "yes" / "no" typed as an order answers the card.
+- Changes the owner taps no longer count against the hourly limits (those hold what runs on its own).
+- The secret part of a pasted share link is masked before it is stored or sent to the AI.
+- A step that a panel restart cut short is shown as unfinished instead of running for ever.
+- Unchanged: what it can never do (delete, ports, DNS by hand, users, money, passwords, keys, settings, a shell, updates), the sign-in, and that a healthy tunnel is only touched after a tap.
+
 ## 1.69.350 - The tunnels go home ten minutes after their server is stable again; three faults of a mass outage fixed
 
 > به زبان ساده: وقتی یک server ایران قطع می‌شود Doctor tunnel‌هایش را روی server دیگری می‌برد. تا حالا برای برگشتن باید آن server یک ساعت سالم می‌ماند و فقط یک tunnel در هر پنج دقیقه برمی‌گشت. از این نسخه بعد از ۱۰ دقیقه سالم بودن برمی‌گردند، برای هر server برگشته یک tunnel در هر نگاه، و بدون قطعی برای مشتری. سه اشکالی هم که در قطعی گروهی دیده شد درست شد.

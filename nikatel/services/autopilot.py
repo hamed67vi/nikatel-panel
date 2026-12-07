@@ -427,8 +427,8 @@ def _sni_check(info: dict) -> dict | None:
     return {"ok": False, "filtered": False, "text": f"TLS handshake with {info['address']} gets no answer from Iran, nor does a neutral name: the address does not answer TLS"}
 
 
-def diagnose_config(config_id: int) -> dict:
-    """Why does one config fail the probe: read-only, from what the panel already knows (status, the other configs behind the same address, its tunnel)."""
+def diagnose_config(config_id: int, ask_ai: bool = True) -> dict:
+    """Why does one config fail the probe: read-only, from what the panel already knows (status, the other configs behind the same address, its tunnel). `ask_ai` off: without a second AI call (the phone assistant is the AI already)."""
     from ..models import Config
 
     with session() as db:
@@ -478,7 +478,7 @@ def diagnose_config(config_id: int) -> dict:
 
     out = {**info, "findings": findings, "summary": why, "tunnel_info": tinfo, "ai": ""}
 
-    if ai.ready():
+    if ask_ai and ai.ready():
         try:
             out["ai"] = ai.ask(CONFIG_SYSTEM, "<facts>\n" + json.dumps({"config": info, "same_address": same[:12], "sick_tunnels": sick[:8], "panel_summary": why}, ensure_ascii=False)[:5000] + "\n</facts>", max_tokens=300)
         except (RuntimeError, httpx.HTTPError) as e:

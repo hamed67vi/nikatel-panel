@@ -1,5 +1,6 @@
 """The phone assistant (services/commander.py, api/commander.py, the phone key in auth.py, the page /m): who may open it, what the AI may do alone and what waits for a tap, the limits, the Stop button, the audit, the masking.
 The AI is a script of answers and the Doctor's functions are stand-ins: nothing here asks a server or a real AI."""
+import base64
 import json
 import threading
 import time
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 from nikatel import auth
 from nikatel.config import get_settings
 from nikatel.db import session
-from nikatel.models import ActionLog, CommanderRun, Event, Server, Tunnel
+from nikatel.models import ActionLog, CommanderRun, Config, Event, Server, Tunnel
 from nikatel.services import ai, autopilot, commander, doctor, tunnel_test
 from nikatel.services import settings as st
 
@@ -47,6 +48,8 @@ def world(monkeypatch):
     st.put("commander", {"enabled": True, "careful": False})
     commander._AI_CALLS.clear()
     commander._ACTS.clear()
+    commander._TESTS.clear()
+    commander._FREE.clear()
 
     with session() as db:
         i = Server(name="iran-a", host="192.0.2.10", role="iran", online=True)
@@ -146,6 +149,8 @@ def test_the_ais_answer_is_one_of_three_shapes_or_nothing():
     ("restart", "down", False, False, "auto"), ("repair", "degraded", False, False, "auto"),
     ("repair", "up", False, False, "tap"), ("restart", "unknown", False, False, "tap"), ("repair", "down", True, False, "tap"), ("repair", "down", False, True, "tap"), ("restart", None, False, False, "tap"),
     ("move", "down", False, False, "tap"), ("replace", "down", False, False, "tap"), ("repair_all", None, False, False, "tap"),
+    ("config", None, False, False, "read"), ("node_log", None, True, True, "read"), ("test_ways", None, False, False, "auto"), ("test_ways", None, True, False, "auto"), ("test_ways", None, False, True, "tap"),
+    ("move_server", None, False, False, "tap"), ("node_restart", None, False, False, "tap"), ("server_reboot", "down", False, False, "tap"),
     ("delete_tunnel", "down", False, False, "never"), ("set_ports", None, False, False, "never"), ("dns", None, False, False, "never"),
 ])
 def test_what_runs_alone_and_what_waits_for_a_tap(tool, state, storm, careful, want):
@@ -263,7 +268,7 @@ def test_the_page_and_the_manifest_and_the_secret_door(client):
 def test_it_is_off_until_the_owner_switches_it_on_and_needs_the_ai(client, monkeypatch):
     st.put("commander", {"enabled": False})
     s = client.get("/api/commander/state").json()
-    assert s["enabled"] is False and s["tiers"]["tap"] == ["move", "replace", "repair_all"]
+    assert s["enabled"] is False and s["tiers"]["tap"] == ["move", "replace", "repair_all", "move_server", "node_restart", "server_reboot"] and s["tiers"]["test"] == ["test_ways"]
     r = client.post("/api/commander/runs", json={"text": "وضعیت"})
     assert r.status_code == 403 and r.json()["code"] == "off"
     assert client.put("/api/commander/settings", json={"enabled": True}).json()["enabled"] is True
@@ -311,7 +316,6 @@ def test_a_healthy_tunnel_a_move_another_type_and_repair_all_wait_for_a_tap_and_
     rid, run = run_order(client, script, monkeypatch, want=("waiting",))
     card = the_card(run)
     assert run["status"] == "waiting" and card["state"] == "pending" and card["names"]["tunnel"] == "iran-a-foreign-b" and card["names"]["state"] == "up" and world.calls["smart_fix"] == []
-    assert client.post("/api/commander/runs", json={"text": "یکی دیگر"}).status_code == 409                                      # one order at a time
     assert client.post(f"/api/commander/runs/{rid}/confirm/not-a-card").status_code == 404
     assert client.post(f"/api/commander/runs/{rid}/confirm/{card['pid']}").status_code == 202
     assert client.post(f"/api/commander/runs/{rid}/confirm/{card['pid']}").status_code == 409                                    # the card works once
@@ -545,3 +549,216 @@ def test_an_order_that_waited_for_a_tap_is_not_closed_while_its_worker_works_but
     commander._WORKERS.clear()
     assert runs["a long repair after a tap"]["status"] == "running"                                   # its last step is a minute old: it works
     assert runs["stuck"]["status"] == "stopped" and runs["stuck"]["end"]["code"] == "too_long"       # nothing for 36 minutes: closed
+    assert client.get(f"/api/commander/runs/{ids[1]}").json()["steps"][0]["status"] == "cut"         # its step does not spin for ever
+
+
+# ------------------------------------------------------------------ 1.69.351: configs, nodes, servers, tests of types, a busy AI, cards that do not shut the door
+def _story(ref, lines, ok=True, finished=True):
+    with session() as db:
+        e = ActionLog(ref=ref, action="autopilot", source="manual", story=lines, ok=ok if finished else None, finished_at=int(time.time()) if finished else 0)
+        db.add(e)
+        db.flush()
+        return e.id
+
+
+def _node_on(monkeypatch, server_id):
+    rows = {server_id: [{"panel_id": 1, "panel": "pg", "node_id": 7, "name": "node-b", "type": "pasarguard", "status": "connected", "xray": "26.1", "message": ""}]}
+    monkeypatch.setattr(commander.pg_nodes, "by_server", lambda resolver=None: rows)
+    monkeypatch.setattr(commander.panels, "cred_for", lambda pid: {"id": pid, "type": "pasarguard"})
+
+
+def test_a_config_is_seen_and_the_tunnel_behind_it_is_found_and_repaired(client, world, monkeypatch):
+    tid = world.ids["tunnel"]
+    monkeypatch.setattr(commander.pg_nodes, "by_server", lambda resolver=None: {})
+
+    with session() as db:
+        c = Config(name="cfg-one", meta={"address": "192.0.2.10", "port": 443, "network": "tcp", "security": "none"}, status="down", last_error="no answer")
+        db.add(c)
+        db.flush()
+        cid = c.id
+
+    script = Script(turn("configs", {"query": "cfg"}), turn("config", {"id": cid}), turn("restart", {"id": tid}), final("درست شد"))
+    _, run = run_order(client, script, monkeypatch, text="config cfg-one وصل نیست")
+    assert "cfg-one" in script.prompts[0][1].split("<map>")[1] and "192.0.2.10" not in script.prompts[0][1].split("<map>")[1]
+    looked = tools(run)[1]
+    assert looked["names"]["config"] == "cfg-one" and "iran-a-foreign-b" in looked["result"] and "192.0.2.10" not in looked["result"]
+    assert world.calls["fix"] == [tid] and run["status"] == "done"          # (the tunnel the config rides counts as looked at)
+
+
+def test_the_order_comes_with_what_its_addresses_and_links_are_and_a_link_loses_its_secret(client, world, monkeypatch):
+    with session() as db:
+        db.add(Config(name="cfg-two", meta={"address": "vpn.example.com", "port": 8443}, status="up"))
+
+    text = "این را بررسی کن vless://11111111-2222-3333-4444-555555555555@vpn.example.com:8443?type=tcp#Two و 192.0.2.20"
+    script = Script(final("نگاه کردم"))
+    rid, _ = run_order(client, script, monkeypatch, text=text)
+    sent = script.prompts[0][1]
+    assert "11111111-2222" not in sent and "vless://<hidden>@vpn.example.com:8443" in sent
+    assert "192.0.2.20 is the server foreign-b" in sent and "goes to vpn.example.com:8443: cfg-two (config id" in sent
+    assert "11111111-2222" not in json.dumps(client.get(f"/api/commander/runs/{rid}").json())
+    blob = base64.b64encode(json.dumps({"add": "h.example.com", "port": "443", "ps": "N"}).encode()).decode()
+    assert commander.link_target("vmess", blob) == ("h.example.com", 443, "N") and commander.link_target("vmess", "###") == ("", 0, "")
+
+
+def test_a_busy_ai_is_asked_again_and_its_answer_may_stand_among_other_words(client, world, monkeypatch):
+    monkeypatch.setattr(commander, "AI_WAITS", (0.01, 0.01, 0.01))
+    said = []
+
+    def sometimes(system, user, **kw):
+        said.append(kw)
+
+        if len(said) < 3:
+            raise RuntimeError("Anthropic API answered 503: upstream connect error")
+
+        return json.dumps(final("تمام"))
+
+    _, run = run_order(client, sometimes, monkeypatch)
+    assert run["status"] == "done" and run["ai_calls"] == 3 and [s.get("code") for s in run["steps"] if s["k"] == "note"] == ["ai_retry", "ai_retry"]
+    assert said[0]["effort"] == commander.AI_EFFORT and said[0]["max_tokens"] >= 4000          # (a model that thinks first needs room before its answer)
+    assert commander.parse_turn('{x} sure {"say": "a", "tool": "servers", "args": {}} then {"final": "b"}')["tool"] == "servers"
+    assert commander.parse_turn('{"final": "خط یک\nخط دو"}')["final"] == "خط یک\nخط دو"
+    _, run = run_order(client, Script("این کار از دست من خارج است", "این کار از دست من خارج است"), monkeypatch)
+    assert run["status"] == "done" and run["end"]["ok"] is None and run["end"]["text"] == "این کار از دست من خارج است"
+
+
+def test_a_new_order_closes_a_card_and_yes_or_no_answers_it(client, world, monkeypatch):
+    tid, to = world.ids["tunnel"], world.ids["iran2"]
+    card_script = lambda: Script(turn("tunnel", {"id": tid}), turn("move", {"id": tid, "iran_id": to}), final("جابجا شد"))
+    first, _ = run_order(client, card_script(), monkeypatch, want=("waiting",))
+    nxt = Script(final("باشه"))
+    second, _ = run_order(client, nxt, monkeypatch, text="وضعیت را بگو")
+    old = client.get(f"/api/commander/runs/{first}").json()
+    assert second != first and old["status"] == "done" and old["end"]["code"] == "superseded" and the_card(old)["state"] == "superseded" and world.calls["move"] == []
+    assert "a card he did not tap: move" in nxt.prompts[0][1] and "(about: tunnel iran-a-foreign-b)" in nxt.prompts[0][1]          # (an order that names nothing goes on about this)
+    rid, _ = run_order(client, card_script(), monkeypatch, want=("waiting",))
+    r = client.post("/api/commander/runs", json={"text": "نه"})
+    assert r.status_code == 202 and r.json()["id"] == rid and client.get(f"/api/commander/runs/{rid}").json()["end"]["code"] == "cancelled" and world.calls["move"] == []
+    rid, _ = run_order(client, card_script(), monkeypatch, want=("waiting",))
+    r = client.post("/api/commander/runs", json={"text": "بله."})
+    assert r.status_code == 202 and r.json()["id"] == rid
+    wait(client, rid, ("done",))
+    assert world.calls["move"] == [(tid, to)]
+
+
+def test_an_order_that_waits_for_the_doctor_does_not_keep_a_new_one_out(client, world, monkeypatch):
+    tid = world.ids["tunnel"]
+    running = _story("iran-a-foreign-b", ["Starting…"], finished=False)
+    monkeypatch.setattr(autopilot, "smart_fix_start", lambda tid, level="switch", source="manual": running)
+    monkeypatch.setattr(commander, "POLL", 0.05)
+    monkeypatch.setattr(ai, "ask", Script(turn("tunnel", {"id": tid}), turn("repair", {"id": tid, "level": "restart"}), final("وضعیت خوب است"), final("x")))
+    first = client.post("/api/commander/runs", json={"text": "درستش کن"}).json()["id"]
+
+    for _ in range(200):
+        if client.get(f"/api/commander/runs/{first}").json()["free"]:
+            break
+
+        time.sleep(0.02)
+
+    assert client.get(f"/api/commander/runs/{first}").json()["free"] is True
+    r = client.post("/api/commander/runs", json={"text": "وضعیت را بگو"})
+    assert r.status_code == 202 and r.json()["id"] != first
+
+    for _ in range(200):
+        if client.get(f"/api/commander/runs/{r.json()['id']}").json()["status"] == "done":
+            break
+
+        time.sleep(0.02)
+
+    assert client.get("/api/commander/state").json()["active"]["id"] == first
+    client.post(f"/api/commander/runs/{first}/stop")
+    wait(client, first, ("stopped",))
+
+
+def test_what_he_taps_has_no_hourly_limit(client, world, monkeypatch):
+    tid = world.ids["tunnel"]
+    monkeypatch.setattr(commander, "MAX_ACTS_HOUR", 0)
+    _, run = run_order(client, Script(turn("tunnel", {"id": tid}), turn("restart", {"id": tid}), final("x", ok=False)), monkeypatch)
+    assert tools(run)[-1]["code"] == "limit_hour" and world.calls["fix"] == []
+    world.set_state("up")
+    rid, run = run_order(client, Script(turn("tunnel", {"id": tid}), turn("restart", {"id": tid}), final("x")), monkeypatch, want=("waiting",))
+    client.post(f"/api/commander/runs/{rid}/confirm/{the_card(run)['pid']}")
+    wait(client, rid, ("done",))
+    assert world.calls["fix"] == [tid] and commander._ACTS == []
+
+
+def test_the_types_are_tested_alone_and_the_best_comes_first(client, world, monkeypatch):
+    tid = world.ids["tunnel"]
+    asked = []
+    monkeypatch.setattr(autopilot, "recommend_start", lambda i, f, kinds=None: asked.append((i, f, kinds)) or "job1")
+    monkeypatch.setattr(tunnel_test, "compare_status", lambda jid: {"current": "", "done": True, "story": [], "results": [
+        {"kind": "bp:tcp", "ok": False, "error": "no answer from 192.0.2.20"}, {"kind": "bp:wss", "ok": True, "score": 61, "latency_ms": 90}, {"kind": "bp:tcpmux", "ok": True, "score": 88}]})
+    _, run = run_order(client, Script(turn("test_ways", {"id": tid, "kinds": ["bp:tcp", "bp:wss", "bp:tcpmux"]}), final("دو تا کار می‌کنند")), monkeypatch)
+    step = tools(run)[0]
+    out = json.loads(step["result"])
+    assert step["tier"] == "auto" and [x["kind"] for x in out["tested"]] == ["bp:tcpmux", "bp:wss", "bp:tcp"] and "192.0.2.20" not in step["result"]
+    assert asked == [(world.ids["iran"], world.ids["foreign"], ["bp:tcp", "bp:wss", "bp:tcpmux"])] and any("bp:tcpmux: works" in x for x in step["lines"])
+    _, run = run_order(client, Script(turn("test_ways", {"id": tid, "kinds": ["nonsense"]}), final("x", ok=False)), monkeypatch)
+    assert tools(run)[0]["code"] == "bad_args"
+    monkeypatch.setattr(commander, "MAX_TESTS_HOUR", 0)
+    _, run = run_order(client, Script(turn("test_ways", {"id": tid}), final("x", ok=False)), monkeypatch)
+    assert tools(run)[0]["code"] == "limit_tests" and len(asked) == 1
+
+
+def test_a_whole_server_moves_a_node_restarts_and_a_server_reboots_only_after_a_tap(client, world, monkeypatch):
+    tid, iran, iran2, foreign = world.ids["tunnel"], world.ids["iran"], world.ids["iran2"], world.ids["foreign"]
+    moved, restarted, rebooted = [], [], []
+    monkeypatch.setattr(commander.failover, "move_blocked", lambda: "")
+    monkeypatch.setattr(commander.failover, "move_plan", lambda sid, to=None, tunnels=None: {"server": "iran-a", "tunnels": [{"id": tid, "name": "iran-a-foreign-b"}], "move": [tid], "target": {"id": iran2, "name": "iran-b"}, "problems": [], "dns_error": ""})
+    monkeypatch.setattr(commander.failover, "move_server", lambda sid, to, expect=None, tunnels=None: moved.append((sid, to, expect)) or _story("failover iran-a", ["Moved."]))
+    rid, run = run_order(client, Script(turn("move_server", {"from": iran}), final("رفت")), monkeypatch, want=("waiting",))
+    card = the_card(run)
+    assert card["names"] == {"from": "iran-a", "to": "iran-b", "tunnels": ["iran-a-foreign-b"]} and card["args"] == {"from": iran, "to": iran2, "expect": [tid]} and moved == []
+    client.post(f"/api/commander/runs/{rid}/confirm/{card['pid']}")
+    wait(client, rid, ("done",))
+    assert moved == [(iran, iran2, [tid])]
+
+    _node_on(monkeypatch, foreign)
+    monkeypatch.setattr(commander.pg_nodes, "node_reconnect", lambda c, nid: restarted.append(nid) or {"name": "node-b"})
+    monkeypatch.setattr(commander.panels, "check", lambda c: {"nodes": [{"id": 7, "status": "connected"}]})
+    rid, run = run_order(client, Script(turn("node_restart", {"server_id": foreign}), final("شد")), monkeypatch, want=("waiting",))
+    card = the_card(run)
+    assert card["names"]["nodes"] == ["node-b"] and restarted == []
+    client.post(f"/api/commander/runs/{rid}/confirm/{card['pid']}")
+    run = wait(client, rid, ("done",))
+    assert restarted == [7] and "connected" in tools(run)[-1]["result"]
+
+    _, run = run_order(client, Script(turn("node_restart", {"server_id": iran}), final("x", ok=False)), monkeypatch)
+    assert tools(run)[-1]["code"] == "no_node"                                                    # (no card is shown for what can never run)
+
+    monkeypatch.setattr(commander.nodes, "reboot", lambda sid: rebooted.append(sid))
+    monkeypatch.setattr(commander.facts, "sample_server", lambda sid: None)
+    rid, run = run_order(client, Script(turn("server_reboot", {"server_id": foreign}), final("برگشت")), monkeypatch, want=("waiting",))
+    card = the_card(run)
+    assert card["names"]["server"] == "foreign-b" and rebooted == []
+    client.post(f"/api/commander/runs/{rid}/confirm/{card['pid']}")
+    run = wait(client, rid, ("done",))
+    assert rebooted == [foreign] and json.loads(tools(run)[-1]["result"])["came_back"] is True
+
+
+def test_the_node_log_gives_only_problem_lines_without_users_or_what_they_open(client, world, monkeypatch):
+    _node_on(monkeypatch, world.ids["foreign"])
+    log = ("from 192.0.2.50:5000 accepted tcp:site-one.example:443 email: 12.someone\nall is well\n"
+           "[Warning] failed to open connection to tcp:site-two.example:443 email: 12.someone\n[Error] listen tcp 192.0.2.20:443: address already in use")
+    monkeypatch.setattr(commander.panels, "node_logs", lambda c, nid: log)
+    _, run = run_order(client, Script(turn("node_log", {"server_id": world.ids["foreign"]}), final("x")), monkeypatch)
+    text = tools(run)[0]["result"]
+    assert "address already in use" in text and "failed to open connection" in text
+    assert "site-one" not in text and "site-two" not in text and "someone" not in text and "192.0.2.20" not in text and "all is well" not in text
+
+
+def test_the_effort_goes_to_claude_only_when_asked_and_a_model_without_it_is_asked_again(monkeypatch):
+    sent = []
+
+    class Answer:
+        def __init__(self, code, text="", body=None):
+            self.status_code, self.text, self._body = code, text, body or {}
+
+        def json(self):
+            return self._body
+
+    good = {"content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": "hi"}], "model": "m"}
+    answers = [Answer(200, body=good), Answer(400, "output_config.effort: not supported", {"error": {"message": "no effort"}}), Answer(200, body=good)]
+    monkeypatch.setattr(ai.httpx, "post", lambda url, **kw: sent.append(dict(kw["json"])) or answers.pop(0))
+    p = {"base": "https://api.anthropic.com", "api_key": "k", "model": "m"}
+    assert ai._ask_anthropic(p, "s", "u", 100, 5) == "hi" and "output_config" not in sent[0]
+    assert ai._ask_anthropic(p, "s", "u", 100, 5, "medium") == "hi" and sent[1]["output_config"] == {"effort": "medium"} and "output_config" not in sent[2]

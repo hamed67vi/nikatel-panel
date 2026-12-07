@@ -160,10 +160,18 @@ def _problem(name: str, r: httpx.Response) -> RuntimeError:
     return RuntimeError(f"{name} answered {r.status_code}: {' '.join(str(msg or r.text or '').split())[:150]}")
 
 
-def _ask_anthropic(p: dict, system: str, user: str, max_tokens: int, timeout: float) -> str:
-    r = httpx.post(p["base"] + "/v1/messages", timeout=timeout,
-                   headers={"x-api-key": p["api_key"], "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                   json={"model": p["model"], "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": user}]})
+def _ask_anthropic(p: dict, system: str, user: str, max_tokens: int, timeout: float, effort: str | None = None) -> str:
+    url, heads = p["base"] + "/v1/messages", {"x-api-key": p["api_key"], "anthropic-version": "2023-06-01", "content-type": "application/json"}
+    ask_for = {"model": p["model"], "max_tokens": max_tokens, "system": system, "messages": [{"role": "user", "content": user}]}
+
+    if effort:
+        ask_for["output_config"] = {"effort": effort}
+
+    r = httpx.post(url, timeout=timeout, headers=heads, json=ask_for)
+
+    if r.status_code == 400 and effort and re.search(r"output_config|effort", r.text):      # a model that does not take the setting is asked without it
+        del ask_for["output_config"]
+        r = httpx.post(url, timeout=timeout, headers=heads, json=ask_for)
 
     if r.status_code >= 400:
         raise _problem("Anthropic API", r)
@@ -203,7 +211,8 @@ def _ask_openai(p: dict, system: str, user: str, max_tokens: int, timeout: float
     return str(text or "").strip()
 
 
-def ask(system: str, user: str, max_tokens: int = 700, timeout: float = 45, provider: str | None = None) -> str:
+def ask(system: str, user: str, max_tokens: int = 700, timeout: float = 45, provider: str | None = None, effort: str | None = None) -> str:
+    """One question, one answer. `effort` ("low" ... "high") is how hard a Claude model thinks before it answers; the other AIs have no such setting here."""
     from . import license
 
     if not license.has("ai"):
@@ -217,7 +226,10 @@ def ask(system: str, user: str, max_tokens: int = 700, timeout: float = 45, prov
     if not p["api_key"].isascii() or not p["api_key"].isprintable():      # a key goes into an HTTP header: a hidden or Persian character from the copy would raise UnicodeEncodeError (a 500 on Save)
         raise RuntimeError(f"the {p['name']} key has a character that is not a letter, a digit or a sign (a hidden or non-English character from the copy?): copy it again")
 
-    return (_ask_anthropic if p["kind"] == "anthropic" else _ask_openai)(p, system, user, max_tokens, timeout)
+    if p["kind"] == "anthropic":
+        return _ask_anthropic(p, system, user, max_tokens, timeout, effort)
+
+    return _ask_openai(p, system, user, max_tokens, timeout)
 
 
 def parse_advice(raw: str) -> dict:
