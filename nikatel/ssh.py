@@ -137,6 +137,13 @@ echo "TOP=$(ps -eo comm=,pcpu= --sort=-pcpu 2>/dev/null | head -1)"
 echo "ABUSE=$(iptables -S abuse-defender 2>/dev/null | grep -c DROP)"
 echo "PWAUTH=$(sshd -T 2>/dev/null | awk '/^passwordauthentication /{print $2}')"
 echo "V6=$(ip -6 addr show scope global 2>/dev/null | grep -c inet6)"
+if [ -f /etc/unbound/unbound.conf.d/nikatel-dnsenc.conf ]; then
+  if systemctl is-active --quiet unbound && systemctl is-active --quiet nikatel-dnsenc-guard; then
+    if iptables -w 5 -t nat -C OUTPUT -j NK_DNSENC 2>/dev/null; then echo DNSENC=on
+    elif grep -q 'state=blocked' /run/nikatel-dnsenc.state 2>/dev/null; then echo DNSENC=blocked
+    else echo DNSENC=open; fi
+  else echo DNSENC=down; fi
+else echo DNSENC=none; fi
 echo "MZNODE=$(command -v docker >/dev/null 2>&1 && timeout 3 docker ps --format '{{.Names}} {{.Status}}' 2>/dev/null | grep -ci 'marzban-node.* Up')"
 """, {}),
 
@@ -2588,6 +2595,513 @@ systemctl is-active --quiet ssh || SVC=sshd
 rm -f "$CONF"; systemctl reload $SVC; systemctl stop nikatel-ssh-revert.timer >/dev/null 2>&1
 echo "KEYONLY reverted $(sshd -T 2>/dev/null | grep -E '^passwordauthentication ' | tr -d '\n')"
 """, {}),
+
+    # (1.69.346) ENCRYPTED DNS on an exit server (services/dnsenc.py, the owner's leak list of 2026-12-06 and his order of 2026-12-07): unbound on 127.0.0.1:53 that forwards over TLS (853), an iptables redirect of the plain questions
+    # to 1.1.1.1 / 1.0.0.1 / 8.8.8.8 / 8.8.4.4 into it (nat OUTPUT chain NK_DNSENC - nothing is restarted, no customer is cut), and a guard service that takes the redirect off by itself (plain DNS as before) when unbound is not
+    # healthy. MODE apply = install + check + take everything out again when a check fails; heal = restart unbound and the guard and test the whole way; remove = take everything out. Proved by hand on DE2 (Ubuntu) and SG (Debian).
+    # Prints "DNSENC applied|same|reverted|failed|skipped|blocked|healed|removed ...".
+    "dnsenc": (r"""main() {
+MODE='@MODE@'
+export DEBIAN_FRONTEND=noninteractive
+CONF=/etc/unbound/unbound.conf.d/nikatel-dnsenc.conf
+GUARD=/usr/local/sbin/nikatel-dnsenc-guard
+UNIT=/etc/systemd/system/nikatel-dnsenc-guard.service
+DROP=/etc/systemd/system/unbound.service.d/nikatel-dnsenc.conf
+MARK=/etc/nikatel-dnsenc.installed-unbound
+say() { echo "DNSENC $*"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+on() { iptables -w 5 -t nat -C OUTPUT -j NK_DNSENC 2>/dev/null; }
+wait_on() { local i=0; while [ "$i" -lt "$1" ]; do on && return 0; sleep 2; i=$((i + 2)); done; return 1; }
+ms() { python3 "$GUARD" probe up 2>/dev/null | sed -n 's/.*ms=\(-\{0,1\}[0-9]*\).*/\1/p' | head -1; }
+do_remove() {
+  [ -x "$GUARD" ] && python3 "$GUARD" open >/dev/null 2>&1
+  systemctl disable --now nikatel-dnsenc-guard >/dev/null 2>&1
+  while iptables -w 5 -t nat -D OUTPUT -j NK_DNSENC 2>/dev/null; do :; done
+  iptables -w 5 -t nat -F NK_DNSENC 2>/dev/null; iptables -w 5 -t nat -X NK_DNSENC 2>/dev/null
+  systemctl disable --now unbound >/dev/null 2>&1
+  rm -f "$UNIT" "$GUARD" "$CONF" "$DROP" /run/nikatel-dnsenc.state
+  rmdir /etc/systemd/system/unbound.service.d 2>/dev/null
+  systemctl daemon-reload >/dev/null 2>&1
+  if [ "$1" = purge ] && [ -f "$MARK" ]; then apt-get purge -y -qq -o DPkg::Lock::Timeout=120 unbound >/dev/null 2>&1; rm -f "$MARK"; fi
+  return 0
+}
+giveup() { do_remove purge; say "$1 $2"; exit 0; }
+
+have flock || { say skipped "no flock here"; exit 0; }
+exec 9>/run/nikatel-dnsenc.lock
+flock -n 9 || { say skipped "another run is in progress"; exit 0; }
+NEWG=$(mktemp); NEWU=$(mktemp)
+trap 'rm -f "$NEWG" "$NEWU"' EXIT
+
+cat > "$NEWG" <<'__NK_GUARD__'
+#!/usr/bin/env python3
+# nikatel-dnsenc-guard: keeps the encrypted-DNS redirect on this exit server ON only while unbound is healthy (services/dnsenc.py).
+#   daemon       run for ever: test unbound, take the redirect OFF when it is not healthy (plain DNS again = fail-open), put it back ON when it is
+#   open|close   take the redirect off / put it on, once
+#   probe KIND   one test: local (the canary asked of unbound), path (the canary asked of 1.1.1.1 - it must be answered by unbound through the redirect),
+#                up (a name that does not exist, through unbound and the encrypted upstream), real (example.com through the redirect). Exit 0 = good.
+#   status       print the state file
+import os
+import pwd
+import random
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+CANARY = "canary.nikatel-dnsenc.invalid"
+CANARY_IP = "127.0.0.77"
+UPSTREAMS = ("1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4")     # the plain resolvers the exit's Xray asks: what is sent to them goes to unbound instead
+CHAIN = "NK_DNSENC"
+STATE = "/run/nikatel-dnsenc.state"
+DNS_PORT = 53
+TICK = 2.0                 # seconds between two looks
+UP_EVERY = 5               # the encrypted upstream is tried every 5th look (10 s)
+OPEN_AFTER_LOCAL = 2       # two bad looks in a row (4 s) -> plain DNS again
+OPEN_AFTER_UP = 3          # three bad upstream tries in a row (30 s) -> plain DNS again
+CLOSE_AFTER = 10           # ten good looks (20 s) ...
+CLOSE_UP_OK = 2            # ... and two good upstream tries -> the redirect goes back on
+FLAP_OPENS = 3             # three openings in an hour: stay open and say "blocked" (the Doctor heals or removes)
+FLAP_WINDOW = 3600
+SLOW_MS = 1500             # an upstream answer slower than this counts as bad
+RESTART_GAP = 20.0         # unbound is restarted at most this often
+
+
+def log(text):
+    print(text, flush=True)
+
+
+# ------------------------------------------------------------------ a small DNS client (UDP, one A question)
+def _query(name, qtype=1):
+    tid = random.getrandbits(16)
+    head = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+    body = b"".join(bytes([len(p)]) + p.encode("ascii") for p in name.strip(".").split(".")) + b"\x00" + struct.pack(">HH", qtype, 1)
+    return tid, head + body
+
+
+def _skip_name(buf, i):
+    while True:
+        n = buf[i]
+
+        if n == 0:
+            return i + 1
+
+        if n & 0xC0 == 0xC0:
+            return i + 2
+
+        i += 1 + n
+
+
+def parse(buf, tid):
+    '''(rcode, [ipv4 text, ...]) of an answer to the query `tid`, or None when it is not that.'''
+    try:
+        if len(buf) < 12:
+            return None
+
+        rid, flags, qd, an = struct.unpack(">HHHH", buf[:8])
+
+        if rid != tid or not flags & 0x8000:
+            return None
+
+        i = 12
+
+        for _ in range(qd):
+            i = _skip_name(buf, i) + 4
+
+        ips = []
+
+        for _ in range(an):
+            i = _skip_name(buf, i)
+            t, c, _ttl, ln = struct.unpack(">HHIH", buf[i:i + 10])
+            i += 10
+
+            if t == 1 and c == 1 and ln == 4:
+                ips.append(".".join(str(b) for b in buf[i:i + 4]))
+
+            i += ln
+
+        return flags & 0xF, ips
+    except (struct.error, IndexError):
+        return None
+
+
+def ask(server, name, timeout=3.0):
+    '''(rcode, ips, milliseconds) or None when nothing (or a refusal) came back in time.'''
+    tid, pkt = _query(name)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    t0 = time.monotonic()
+
+    try:
+        s.connect((server, DNS_PORT))
+        s.send(pkt)
+
+        while True:
+            r = parse(s.recv(4096), tid)
+
+            if r is not None:
+                return r[0], r[1], int((time.monotonic() - t0) * 1000)
+    except OSError:
+        return None
+    finally:
+        s.close()
+
+
+def probe(kind):
+    '''(good, text)'''
+    if kind in ("local", "path"):
+        r = ask("127.0.0.1" if kind == "local" else UPSTREAMS[0], CANARY, 1.5)
+        ok = bool(r) and r[0] == 0 and CANARY_IP in r[1]
+        return ok, f"{kind} {'ok' if ok else 'BAD'} ms={r[2] if r else -1}"
+
+    if kind == "up":
+        r = ask("127.0.0.1", "r%08x.example.com" % random.getrandbits(32), 3.0)       # (a name that does not exist: answered by the upstream, never from a cache)
+        ok = bool(r) and r[0] in (0, 3) and r[2] <= SLOW_MS
+        return ok, f"up {'ok' if ok else 'BAD'} ms={r[2] if r else -1}"
+
+    if kind == "real":
+        r = ask(UPSTREAMS[0], "example.com", 4.0)
+        ok = bool(r) and r[0] == 0 and bool(r[1])
+        return ok, f"real {'ok' if ok else 'BAD'} ms={r[2] if r else -1}"
+
+    return False, "unknown probe"
+
+
+# ------------------------------------------------------------------ the redirect (iptables nat OUTPUT, one chain of ours)
+def _ipt(*args):
+    return subprocess.run(["iptables", "-w", "5", "-t", "nat", *args], capture_output=True, text=True, timeout=30, check=False)
+
+
+def present():
+    return _ipt("-C", "OUTPUT", "-j", CHAIN).returncode == 0
+
+
+def redirect_off():
+    for _ in range(5):
+        if _ipt("-D", "OUTPUT", "-j", CHAIN).returncode != 0:
+            break
+
+    _ipt("-F", CHAIN)
+    _ipt("-X", CHAIN)
+
+
+def redirect_on():
+    if present():
+        return True
+
+    try:
+        owner = str(pwd.getpwnam("unbound").pw_uid)
+    except KeyError:
+        owner = "unbound"
+
+    _ipt("-N", CHAIN)
+
+    if _ipt("-F", CHAIN).returncode != 0:
+        return False
+
+    rules = [["-A", CHAIN, "-m", "owner", "--uid-owner", owner, "-j", "RETURN"]]            # (unbound's own questions are never sent back to unbound)
+
+    for ip in UPSTREAMS:
+        for proto in ("udp", "tcp"):
+            rules.append(["-A", CHAIN, "-p", proto, "-d", ip, "--dport", "53", "-j", "REDIRECT", "--to-ports", "53"])
+
+    for r in rules:
+        if _ipt(*r).returncode != 0:
+            redirect_off()
+            return False
+
+    if _ipt("-I", "OUTPUT", "1", "-j", CHAIN).returncode != 0:                  # (the jump goes in last: the chain is whole before anything is sent into it)
+        redirect_off()
+        return False
+
+    return True
+
+
+# ------------------------------------------------------------------ the decision (pure)
+class Machine:
+    '''closed = the redirect is ON (DNS goes through unbound and the encrypted upstream); open = OFF (plain DNS, as before).'''
+
+    def __init__(self, now, closed=False):
+        self.closed = closed
+        self.local_fail = 0
+        self.up_fail = 0
+        self.up_ok_run = 0
+        self.ok_run = 0
+        self.opens = []
+        self.blocked = False
+        self.since = now
+
+    def feed(self, local_ok, up_ok, now):
+        '''One look. local_ok: the canary was answered; up_ok: the upstream try (True / False) or None when none was made this time. Returns 'open', 'close', 'restart' or None.'''
+        if up_ok is True:
+            self.up_ok_run += 1
+            self.up_fail = 0
+        elif up_ok is False:
+            self.up_ok_run = 0
+            self.up_fail += 1
+
+        if self.closed:
+            self.local_fail = 0 if local_ok else self.local_fail + 1
+
+            if self.local_fail >= OPEN_AFTER_LOCAL or self.up_fail >= OPEN_AFTER_UP:
+                self.closed = False
+                self.ok_run = 0
+                self.since = now
+                self.opens = [t for t in self.opens if now - t < FLAP_WINDOW] + [now]
+
+                if len(self.opens) >= FLAP_OPENS:
+                    self.blocked = True
+
+                return "open"
+
+            return None
+
+        self.ok_run = self.ok_run + 1 if local_ok and self.up_fail == 0 else 0
+
+        if self.blocked:
+            return None if local_ok else "restart"
+
+        if self.ok_run >= CLOSE_AFTER and self.up_ok_run >= CLOSE_UP_OK:
+            self.closed = True
+            self.local_fail = 0
+            self.since = now
+            return "close"
+
+        return None if local_ok else "restart"
+
+    def word(self):
+        return "blocked" if self.blocked else ("on" if self.closed else "open")
+
+
+def write_state(m):
+    tmp = STATE + ".tmp"
+
+    with open(tmp, "w") as f:
+        f.write(f"state={m.word()} since={int(m.since)} opens={len(m.opens)}\n")
+
+    os.replace(tmp, STATE)
+
+
+def daemon():
+    redirect_off()                                          # (a redirect left by an earlier run goes first: the guard puts it on only after its own looks)
+    m = Machine(time.time())
+    last_restart = 0.0
+    tick = 0
+    log(f"guard started: {m.word()}")
+    write_state(m)
+
+    while True:
+        tick += 1
+
+        try:
+            local_ok = probe("path" if m.closed else "local")[0]
+            up_ok = probe("up")[0] if tick % UP_EVERY == 0 else None
+            now = time.time()
+            was = m.word()
+            act = m.feed(local_ok, up_ok, now)
+
+            if act == "open":
+                redirect_off()
+            elif act == "close":
+                if not redirect_on():
+                    m.closed = False
+            elif act == "restart" and now - last_restart >= RESTART_GAP:
+                last_restart = now
+                subprocess.run(["systemctl", "restart", "unbound"], capture_output=True, timeout=60, check=False)
+            elif m.closed and not present():                                                    # (rules wiped by something else: put them back)
+                redirect_on()
+
+            if m.word() != was:
+                log(f"state {was} -> {m.word()} (opens in the last hour: {len(m.opens)})")
+
+            write_state(m)
+        except Exception as e:                                                                  # (one bad look must not end the guard)
+            log(f"look failed: {str(e)[:160]}")
+
+        time.sleep(TICK)
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else ""
+
+    if cmd == "daemon":
+        daemon()
+    elif cmd == "open":
+        redirect_off()
+    elif cmd == "close":
+        return 0 if redirect_on() else 1
+    elif cmd == "probe" and len(argv) > 2:
+        ok, text = probe(argv[2])
+        print(text)
+        return 0 if ok else 1
+    elif cmd == "status":
+        try:
+            print(open(STATE).read().strip())
+        except OSError:
+            print("state=none")
+    else:
+        print("usage: nikatel-dnsenc-guard daemon|open|close|probe local|path|up|real|status")
+        return 2
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+__NK_GUARD__
+
+cat > "$NEWU" <<'EOS'
+[Unit]
+Description=Nikatel encrypted-DNS guard (the redirect is on only while unbound is healthy)
+After=unbound.service network-online.target
+Wants=unbound.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/nikatel-dnsenc-guard daemon
+ExecStopPost=/usr/local/sbin/nikatel-dnsenc-guard open
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOS
+
+if [ "$MODE" = remove ]; then
+  if [ ! -e "$CONF" ] && [ ! -e "$UNIT" ] && [ ! -e "$GUARD" ] && ! on; then say same "nothing to remove"; exit 0; fi
+  do_remove purge
+  say removed "plain DNS as before (the redirect, the guard and the resolver are gone)"
+  exit 0
+fi
+
+if [ "$MODE" = heal ]; then
+  if [ ! -f "$CONF" ] || [ ! -x "$GUARD" ] || [ ! -f "$UNIT" ]; then MODE=apply; fi
+fi
+
+if [ "$MODE" = heal ]; then
+  unbound-checkconf >/dev/null 2>&1 || { say failed "unbound-checkconf refuses the file"; exit 0; }
+  systemctl reset-failed unbound >/dev/null 2>&1
+  systemctl restart unbound >/dev/null 2>&1
+  g=0; for i in 1 2 3 4 5 6 7 8; do python3 "$GUARD" probe local >/dev/null 2>&1 && { g=1; break; }; sleep 2; done
+  [ "$g" = 1 ] || { say failed "unbound does not answer after a restart"; exit 0; }
+  systemctl restart nikatel-dnsenc-guard >/dev/null 2>&1
+  wait_on 80 || { say failed "the guard did not put the redirect back ($(python3 "$GUARD" status 2>/dev/null))"; exit 0; }
+  sleep 2
+  python3 "$GUARD" probe path >/dev/null 2>&1 && python3 "$GUARD" probe real >/dev/null 2>&1 || { say failed "the redirect is on but the answers are wrong"; exit 0; }
+  say healed "lat_ms=$(ms)"
+  exit 0
+fi
+
+# ---------------------------------------------------------------- apply
+if [ -f "$CONF" ] && cmp -s "$NEWG" "$GUARD" && cmp -s "$NEWU" "$UNIT" && systemctl is-active --quiet unbound && systemctl is-active --quiet nikatel-dnsenc-guard && on && python3 "$GUARD" probe path >/dev/null 2>&1; then say same "lat_ms=$(ms)"; exit 0; fi
+
+for c in python3 apt-get iptables systemctl; do have "$c" || { say skipped "no $c here"; exit 0; }; done
+M=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
+[ "${M:-0}" -ge 250 ] || { say skipped "only ${M:-0} MB of memory is free"; exit 0; }
+[ -s /etc/ssl/certs/ca-certificates.crt ] || { say skipped "no certificate bundle here"; exit 0; }
+[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ] || { say skipped "the clock is not synchronised (TLS needs it)"; exit 0; }
+if [ ! -f "$CONF" ] && systemctl is-active --quiet unbound; then say skipped "an unbound that is not ours is running here"; exit 0; fi
+B=$(ss -lntuHp 'sport = :53' 2>/dev/null | awk '$5 ~ /^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]|\[::1\]):53$/ && $0 !~ /"unbound"/ {print $5; exit}')
+[ -z "$B" ] || { say skipped "port 53 on this server is used by something else ($B)"; exit 0; }
+
+FWD=""; N=0
+for t in 1.1.1.1:cloudflare-dns.com 1.0.0.1:cloudflare-dns.com 8.8.8.8:dns.google 8.8.4.4:dns.google; do
+  ip=${t%%:*}; nm=${t##*:}
+  if timeout 5 bash -c "exec 3<>/dev/tcp/$ip/853" 2>/dev/null; then FWD="$FWD    forward-addr: $ip@853#$nm"$'\n'; N=$((N + 1)); fi
+done
+[ "$N" -ge 1 ] || { say blocked "port 853 (DNS over TLS) is closed from this server"; exit 0; }
+
+BK=/root/nikatel-dnsenc-before-$(date -u +%Y%m%d-%H%M%S).txt
+{ date -u; echo "--- resolv.conf"; cat /etc/resolv.conf; echo "--- listeners"; ss -lntuH | awk '{print $1, $5}' | sort; echo "--- nat OUTPUT"; iptables -t nat -S OUTPUT; } > "$BK" 2>&1
+L0=$(ss -ltnH | wc -l); X0=$(pgrep -cx xray || true)
+
+if ! dpkg-query -W -f='${Status}' unbound 2>/dev/null | grep -q 'install ok installed'; then
+  touch "$MARK"
+  [ -n "$(apt-cache policy unbound 2>/dev/null | awk '/Candidate/ && $2 != "(none)" {print $2}')" ] || apt-get update -qq -o DPkg::Lock::Timeout=120 >/dev/null 2>&1
+  apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confold unbound >/tmp/nikatel-dnsenc-apt.log 2>&1 || giveup failed "apt could not install unbound: $(tail -n 2 /tmp/nikatel-dnsenc-apt.log | tr '\n' ' ' | cut -c1-160)"
+fi
+
+NP=$(nproc); NT=1; [ "${NP:-1}" -gt 2 ] && NT=2
+
+systemctl stop nikatel-dnsenc-guard >/dev/null 2>&1          # (stopping it takes the redirect off: DNS stays plain while the files and the resolver are rewritten)
+cat "$NEWG" > "$GUARD"; chmod 755 "$GUARD"
+cat "$NEWU" > "$UNIT"
+
+mkdir -p /etc/systemd/system/unbound.service.d
+printf '[Service]\nRestart=always\nRestartSec=2\n' > "$DROP"
+
+cat > "$CONF" <<EOF
+# nikatel: encrypted DNS on this exit server (the owner, 2026-12-07: "encrypt DNS ... the Doctor must know what to do when it hits a problem"). Done by the Doctor (services/dnsenc.py).
+# unbound listens on the loopback only and sends every question to a DNS-over-TLS upstream. nikatel-dnsenc-guard.service sends the plain questions to 1.1.1.1 / 1.0.0.1 / 8.8.8.8 / 8.8.4.4
+# here (an iptables redirect in the nat OUTPUT chain NK_DNSENC, nothing is restarted) and takes the redirect off by itself - plain DNS as before - when this resolver is not healthy.
+# Undo: python3 /usr/local/sbin/nikatel-dnsenc-guard open; systemctl disable --now nikatel-dnsenc-guard unbound; rm this file (the Doctor does all of it with the action dnsenc remove).
+server:
+    interface: 127.0.0.1
+    port: 53
+    do-ip4: yes
+    do-ip6: no
+    do-udp: yes
+    do-tcp: yes
+    access-control: 0.0.0.0/0 allow
+    hide-identity: yes
+    hide-version: yes
+    num-threads: $NT
+    msg-cache-slabs: $NT
+    rrset-cache-slabs: $NT
+    infra-cache-slabs: $NT
+    key-cache-slabs: $NT
+    msg-cache-size: 16m
+    rrset-cache-size: 32m
+    cache-min-ttl: 30
+    cache-max-ttl: 3600
+    prefetch: yes
+    serve-expired: yes
+    serve-expired-ttl: 3600
+    serve-expired-client-timeout: 1500
+    tls-cert-bundle: /etc/ssl/certs/ca-certificates.crt
+    module-config: "iterator"
+    use-syslog: yes
+    verbosity: 0
+    local-zone: "nikatel-dnsenc.invalid." static
+    local-data: "canary.nikatel-dnsenc.invalid. 60 IN A 127.0.0.77"
+
+forward-zone:
+    name: "."
+    forward-tls-upstream: yes
+$FWD
+EOF
+RK=/etc/unbound/unbound.conf.d/root-auto-trust-anchor-file.conf
+if [ -e "$RK" ] && [ ! -s /var/lib/unbound/root.key ]; then          # (Debian's own drop-in names a DNSSEC key file; without the package unbound-anchor it is not there and unbound-checkconf refuses. We do not validate DNSSEC here (the upstream does), so the drop-in is put aside)
+  { have unbound-anchor && mkdir -p /var/lib/unbound && unbound-anchor -a /var/lib/unbound/root.key; } >/dev/null 2>&1
+  [ -s /var/lib/unbound/root.key ] || mv -f "$RK" /etc/unbound/root-auto-trust-anchor-file.conf.nikatel-off
+fi
+unbound-checkconf >/tmp/nikatel-dnsenc-check.log 2>&1 || giveup failed "unbound-checkconf refuses the file: $(tail -n 1 /tmp/nikatel-dnsenc-check.log | cut -c1-140)"
+
+systemctl daemon-reload >/dev/null 2>&1
+systemctl enable unbound >/dev/null 2>&1
+systemctl reset-failed unbound >/dev/null 2>&1          # (the package's own first start fails and loops until our file is in; systemd may have given up on it)
+systemctl restart unbound >/dev/null 2>&1
+g=0; for i in 1 2 3 4 5 6 7 8; do python3 "$GUARD" probe local >/dev/null 2>&1 && { g=1; break; }; sleep 1; done
+[ "$g" = 1 ] || giveup failed "unbound does not answer the canary ($(journalctl -u unbound -n 1 --no-pager 2>/dev/null | tail -n 1 | cut -c1-120))"
+g=0; for i in 1 2 3; do python3 "$GUARD" probe up >/dev/null 2>&1 && { g=1; break; }; sleep 2; done
+[ "$g" = 1 ] || giveup failed "unbound cannot reach the encrypted upstream ($(python3 "$GUARD" probe up 2>&1 | tail -n 1))"
+
+systemctl enable nikatel-dnsenc-guard >/dev/null 2>&1
+systemctl restart nikatel-dnsenc-guard >/dev/null 2>&1
+wait_on 90 || giveup reverted "the guard did not turn the redirect on in time ($(python3 "$GUARD" status 2>/dev/null))"
+sleep 3
+L1=$(ss -ltnH | wc -l); X1=$(pgrep -cx xray || true)
+H=$(curl -4 -s -m 8 -o /dev/null -w '%{http_code}' https://example.com 2>/dev/null || true)
+P=$(python3 "$GUARD" probe path 2>&1 | tail -n 1); R=$(python3 "$GUARD" probe real 2>&1 | tail -n 1)
+if [ "$L1" -ge "$L0" ] && [ "$X1" -ge "$X0" ] && [ "$H" = 200 ] && echo "$P" | grep -q ' ok ' && echo "$R" | grep -q ' ok '; then
+  say applied "upstreams=$N threads=$NT lat_ms=$(ms) listeners=$L0/$L1 xray=$X0/$X1"
+else
+  giveup reverted "a check failed after the redirect went on: listeners=$L0/$L1 xray=$X0/$X1 https=${H:-none} $P / $R"
+fi
+}
+main </dev/null
+""", {"MODE": r"^(apply|heal|remove)$"}),
 
     # shop bot: one UPDATE/INSERT with validated values (statement chosen here, values are quoted by the regexes)
     "bot_sql": (r"""set -a; [ -f '@ENV@' ] && . '@ENV@'; set +a
