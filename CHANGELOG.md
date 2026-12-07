@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.69.350 - The tunnels go home ten minutes after their server is stable again; three faults of a mass outage fixed
+
+> به زبان ساده: وقتی یک server ایران قطع می‌شود Doctor tunnel‌هایش را روی server دیگری می‌برد. تا حالا برای برگشتن باید آن server یک ساعت سالم می‌ماند و فقط یک tunnel در هر پنج دقیقه برمی‌گشت. از این نسخه بعد از ۱۰ دقیقه سالم بودن برمی‌گردند، برای هر server برگشته یک tunnel در هر نگاه، و بدون قطعی برای مشتری. سه اشکالی هم که در قطعی گروهی دیده شد درست شد.
+> In short: `doctor.BACK_AFTER` is ten minutes (`back_wait` doubles it for a server that keeps going off, three hours at the most), `doctor.returns` starts one return for each server that came back (RETURN_BATCH), a return builds the type the tunnel runs as without the tests first; `failover.reserve_name`, `failover.alive_again`, and the list of records that stay behind is a list again.
+
+Asked by the owner on 2026-12-07. That evening seven of the ten Iran servers lost their line abroad at the same minute and had it back twelve minutes later. The Doctor built temporary tunnels on the three
+servers that still had a line; the ten minutes of the temporary tunnels ran out just before the line came back, so they stayed, three servers carried everything at 80 - 90 % CPU, and the way home was an hour
+away, one tunnel in five minutes. The owner: "after the Iran servers have been stable for 10 minutes the Doctor must go back to the servers they were on, by itself, without the users being cut".
+
+- **Ten minutes** (`doctor.BACK_AFTER`, it was an hour): a server that came back and stayed healthy this long gets its tunnels back. The new tunnel is built on it first, the DNS follows, the old one goes
+  when its users have left - nobody is cut.
+- **A server that keeps going off** (`doctor.outages`, `doctor.back_wait`): after its second outage in 24 hours it must be healthy for 20 minutes, then 40, 80, 160, and three hours at the most - its tunnels
+  are not pulled back and forth all day.
+- **One return for each server that came back, in one look** (`RETURN_BATCH`: four at the most; it was one for the whole panel), and neither the two hours between two moves of a tunnel nor its three moves a
+  day hold the way home.
+- **A return does not test the types first**: the tunnel is built on its own server as the type it runs as now; the types are tested only when that does not build. The tests are one at a time for the whole
+  panel and took five minutes of every tunnel that evening.
+- **Fault 1 - two tunnels under one name** (`failover.reserve_name`): two servers that went off together each had a tunnel to the same foreign server; both names shortened to the same eleven letters, both
+  plans chose "<name>-mv" minutes before they built, and the second build wrote its service over the first one's on both servers. The config behind the first was dead for fifteen minutes and no restart could
+  cure it. The name is now promised by one book for every plan, until the build is over.
+- **Fault 2 - a working tunnel taken away** (`failover.alive_again`): a move started while the server was cut off waited minutes for its turn at the tests; the server came back in that time and the move
+  still replaced the tunnel. Asked again right before the old tunnel would be removed: a tunnel that is up on a server that is back is not replaced.
+- **Fault 3 - a story that stopped after the DNS changed**: in the plan of a cut tunnel the list of records that stay behind was overwritten by a set of ports ("'int' object has no attribute 'get'").
+
+`GET /api/doctor` -> `rails` has `back_after_minutes` and `back_max_hours`. Proved by tests (`tests/test_back_home.py`: 10). Not proved on a live outage yet.
+
 ## 1.69.349 - The L2TP alarm no longer fires for one lost packet
 
 > **In short:** "the exit's inner address does not answer" came from a single ping, so one lost packet on a slightly lossy line raised a red event that was over two minutes later. The watch now sends five and speaks only when none comes back.

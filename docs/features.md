@@ -264,3 +264,18 @@ A tunnel is IN TROUBLE (`doctor.trouble_of`) when it is cut or degraded, when it
 What keeps it from running in a loop: the wait doubles with every change (0, 20, 60, 140, 300 minutes, then once in three hours), every change still has to PROVE itself before the users are sent to it (the speed test
 through the new tunnel, the longer look at the new server), a move for quality never takes a tunnel back to an Iran server it left in the last six hours (`doctor.left_lately`), and a tunnel that was moved as chronic
 must become chronic again on its new server before it is moved again. A healthy tunnel keeps every old limit (an upgrade once in 24 hours, the duel's two a day, the capacity story once a day).
+
+## The way home after an outage (1.69.350)
+
+Asked by the owner on 2026-12-07, after seven Iran servers lost their line abroad for twelve minutes: "after the Iran servers have been stable for 10 minutes the Doctor must go back to the servers the
+tunnels were on, by itself, without the users being cut".
+
+The tunnels that a failover put on another Iran server go back to their own server once it has been on, not cut off, and without a disturbed network for `doctor.BACK_AFTER` (ten minutes; an hour before).
+`doctor.returns` runs every five minutes and starts one return for each server that came back, `RETURN_BATCH` (four) at the most. A return is a move with the server on: the new tunnel is built first, the DNS
+records that serve only it follow, the old tunnel goes when its users have left (half an hour at the most). It is built as the type the tunnel runs as now; the types are tested only when that does not build.
+
+What keeps it out of a loop: `doctor.back_wait` - a server that lost its tunnels twice in 24 hours must be healthy for 20 minutes, then 40, 80, 160, three hours at the most (`doctor.outages` counts the parts
+of one outage once); a return that failed waits three hours and is tried three times a day at the most (as before); a tunnel whose twin is on that server stays where it is (as before).
+
+Three faults of that evening, fixed with it: `failover.reserve_name` (one book of the names being built, for every plan - two plans chose the same name and the second build broke the first tunnel),
+`failover.alive_again` (a move that waited for its turn does not replace a tunnel that is up again on a server that came back), and the plan of a cut tunnel keeps its list of records that stay behind.

@@ -23,7 +23,7 @@ def test_pure_decisions():
     assert doctor.pick_busiest([]) is None
     e = {"reason": "down", "returned": False, "ok": True}
     assert doctor.ready_to_return(e, None, now, "ok") == "the server is still off"
-    assert "minutes" in doctor.ready_to_return(e, now - 600, now, "ok")
+    assert "minutes" in doctor.ready_to_return(e, now - 300, now, "ok")
     assert "disturbed" in doctor.ready_to_return(e, now - 4 * 3600, now, "bad")
     assert doctor.ready_to_return(e, now - 4 * 3600, now, "ok") == ""
     assert doctor.ready_to_return({**e, "reason": "resources"}, now - 4 * 3600, now, "ok") != ""     # a resource move does not come back by itself
@@ -137,7 +137,7 @@ def test_an_exhausted_server_is_a_suggestion_in_mode_fix_and_a_move_in_mode_move
     assert moved == [(11, 2, "resources")]                                 # one per hour per server
 
 
-def test_the_tunnels_go_back_after_the_server_has_been_healthy_for_an_hour(monkeypatch):
+def test_the_tunnels_go_back_after_the_server_has_been_healthy_for_ten_minutes(monkeypatch):
     from nikatel.config import get_settings
     from nikatel.services import netwatch
 
@@ -155,18 +155,18 @@ def test_the_tunnels_go_back_after_the_server_has_been_healthy_for_an_hour(monke
         ids = {"ir1": ir1.id, "ir2": ir2.id, "t1": t.id}
 
     entry = {"id": "m1", "at": now - 80 * 60, "reason": "down", "why": "off", "tunnels": ["t1"], "from_id": ids["ir1"], "from": "ir1", "from_ip": "203.0.113.5", "to_id": ids["ir2"], "to": "ir2", "to_ip": "203.0.113.9", "dns": 1, "ok": True, "returned": False, "returned_at": None, "leftover": []}
-    st.put("doctor", {"moves": [entry], "back": {str(ids["ir1"]): now - 600}})
+    st.put("doctor", {"moves": [entry], "back": {str(ids["ir1"]): now - 120}})
     monkeypatch.setattr(netwatch, "report", lambda: {"items": [], "iran": [{"name": "ir1", "level": "ok"}]})
     moved = []
     monkeypatch.setattr(doctor, "move_now", lambda tid, iran_id, reason="manual", why="", **k: moved.append((tid, iran_id, reason, k.get("rails"))) or 1)
     doctor.returns()
-    assert moved == []                                                    # back for 10 minutes only
-    st.put("doctor", {"back": {str(ids["ir1"]): now - 50 * 60}})
+    assert moved == []                                                    # back for 2 minutes only
+    st.put("doctor", {"back": {str(ids["ir1"]): now - 9 * 60}})
     doctor.returns()
-    assert moved == []                                                    # back for 50 minutes: not yet
-    st.put("doctor", {"back": {str(ids["ir1"]): now - 65 * 60}})
+    assert moved == []                                                    # back for 9 minutes: not yet
+    st.put("doctor", {"back": {str(ids["ir1"]): now - 11 * 60}})
     doctor.returns()
-    assert moved == [(ids["t1"], ids["ir1"], "return", False)]            # an hour: it goes back, although the tunnel moved only 80 minutes ago (the two hours between two moves do not hold it)
+    assert moved == [(ids["t1"], ids["ir1"], "return", False)]            # ten minutes (1.69.350; it was an hour): it goes back, although the tunnel moved only 80 minutes ago (the two hours between two moves do not hold it)
     plan = {"id": "r1", "server_id": ids["ir2"], "server": "ir2", "ip": "203.0.113.9", "reason": "return", "why": "back", "tunnels": [{"id": ids["t1"], "name": "t1"}], "target": {"id": ids["ir1"], "name": "ir1", "ip": "203.0.113.5"}, "dns": []}
     doctor.record_move(plan, ["t1"], [], True)
     moves = doctor.state()["moves"]

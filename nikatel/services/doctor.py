@@ -38,7 +38,10 @@ log = get_logger("doctor")
 MODES = ("off", "fix", "move")
 MAX_PER_DAY = 3             # moves of one tunnel in 24 hours (out and back count)
 COOLDOWN = 2 * 3600         # between two moves of the same tunnel
-BACK_AFTER = 3600           # a server that came back must stay healthy this long before its tunnels return (1.69.230, the owner: one hour; it was three)
+BACK_AFTER = 600            # (1.69.350, the owner, 2026-12-07, after seven Iran servers lost their line abroad for twelve minutes and their tunnels sat on three crowded servers: "after the Iran servers have been stable for 10 minutes the Doctor must go back to the servers they were on, by itself, without a cut for the users") a server that came back must stay healthy this long before its tunnels return (it was an hour since 1.69.230, three before) ...
+BACK_MAX = 3 * 3600         # ... twice as long for every further time it went off in the last 24 hours (`back_wait`), and never longer than this: a server that goes off and on all day does not pull its tunnels back and forth
+OUTAGE_APART = 1800         # two failovers of one server that began within this time are one outage (its tunnels leave in parts, to several servers)
+RETURN_BATCH = 4            # (1.69.350) returns started in one look of the job: one for each server that came back, this many at the most (it was one for the whole panel: nine tunnels took most of an hour)
 RETURN_RETRY = 3 * 3600     # (1.69.303) a return that failed is not tried again for this long (it was tried every 10 minutes for hours: nine minutes of tests between two live servers each time) ...
 RETURN_TRIES = 3            # ... and not more than this many times in 24 hours
 SATURATED = 90.0            # % CPU or RAM ...
@@ -264,7 +267,7 @@ def state() -> dict:
     conf = st.get("repair")
     return {"mode": mode(), "can_move": can_move(), "licensed": license.has("failover"), "server_minutes": int(conf.get("server_minutes", 10)), "wait_minutes": failover.off_wait(failover.wait_conf(), False) // 60, "temp_minutes": failover.temp_for() // 60, "after_seconds": actions.DOWN_GRACE,
             "moves": list(reversed(s["moves"]))[:40], "suggestions": list(reversed(s["suggestions"])), "back": {k: v for k, v in s["back"].items()},
-            "users": userq.linked_state(), "warp": warpwatch.flags_view(), "l2tp": l2tpwatch.view(), "rails": {"max_per_day": MAX_PER_DAY, "cooldown_hours": COOLDOWN // 3600, "trouble_minutes": TROUBLE_GAP // 60, "trouble_max_hours": TROUBLE_MAX // 3600, "left_hours": LEFT_FOR // 3600, "back_after_hours": BACK_AFTER // 3600, "saturated": SATURATED, "saturated_minutes": SATURATED_FOR // 60}}
+            "users": userq.linked_state(), "warp": warpwatch.flags_view(), "l2tp": l2tpwatch.view(), "rails": {"max_per_day": MAX_PER_DAY, "cooldown_hours": COOLDOWN // 3600, "trouble_minutes": TROUBLE_GAP // 60, "trouble_max_hours": TROUBLE_MAX // 3600, "left_hours": LEFT_FOR // 3600, "back_after_hours": BACK_AFTER // 3600, "back_after_minutes": BACK_AFTER // 60, "back_max_hours": BACK_MAX // 3600, "saturated": SATURATED, "saturated_minutes": SATURATED_FOR // 60}}
 
 
 # ------------------------------------------------------------------ pure decisions
@@ -346,6 +349,25 @@ def ready_to_return(entry: dict, back_since: int | None, now: int, net_level: st
         return "the server's own network is still disturbed"
 
     return ""
+
+
+def outages(moves: list[dict], origin_id, now: int, day: int = 86400, apart: int = OUTAGE_APART) -> int:
+    """Pure (1.69.350): how many times this server lost its tunnels to a failover in the last 24 hours - the ledger lines of one outage (the parts that went to several servers) count once."""
+    ats = sorted(int(m.get("at") or 0) for m in moves if m.get("reason") == "down" and m.get("from_id") == origin_id and now - int(m.get("at") or 0) < day)
+    n, last = 0, None
+
+    for at in ats:
+        if last is None or at - last > apart:
+            n += 1
+
+        last = at
+
+    return n
+
+
+def back_wait(n: int, first: int = BACK_AFTER, most: int = BACK_MAX) -> int:
+    """Pure (1.69.350): the seconds a server must have been healthy before its tunnels go back to it - ten minutes after its first outage of the day, twice as long after every further one, three hours at the most."""
+    return min(most, first * 2 ** min(10, max(0, int(n) - 1)))
 
 
 # ------------------------------------------------------------------ the ledger and the suggestions
@@ -827,22 +849,24 @@ def resources() -> None:
 
 
 def returns() -> None:
-    """Every 5 minutes: the tunnels that left a server because it was off go back once it has been healthy for BACK_AFTER."""
+    """Every 5 minutes: the tunnels that left a server because it was off go back once it has been healthy for `back_wait` (ten minutes; longer for a server that went off several times today). (1.69.350) One return
+    for each server that came back is started in a look, RETURN_BATCH at the most; the tunnel is built there first as the type it runs as now, the DNS follows, the old one goes when its users have left."""
     if not can_move() or autopilot.quiet_now():          # (1.69.230: the tunnels go back to a server that came back only when no failover is going on)
         return
 
     now = int(time.time())
     s = _state()
     levels = {x["name"]: x.get("level", "unknown") for x in netwatch.report().get("iran", [])}
+    started: set[int] = set()                               # (1.69.350) the servers a return was started to in this look
 
     for e in s["moves"]:
         with session() as db:
             origin = db.get(Server, int(e.get("from_id") or 0))
 
-        if origin is None or not origin.enabled or origin.online is not True:
+        if origin is None or not origin.enabled or origin.online is not True or origin.id in started:
             continue
 
-        block = ready_to_return(e, s["back"].get(str(origin.id)), now, levels.get(origin.name, "unknown"))
+        block = ready_to_return(e, s["back"].get(str(origin.id)), now, levels.get(origin.name, "unknown"), back_after=back_wait(outages(s["moves"], origin.id, now)))
 
         if block:
             continue
@@ -868,7 +892,7 @@ def returns() -> None:
             continue
 
         tid, name = free[0]
-        block = may_move(name, s["moves"], now, cooldown=0)          # (the hour of health is the wait: the two hours between two moves of a tunnel would hold the return back for another hour)
+        block = may_move(name, s["moves"], now, cooldown=0, trouble="it goes back to its own server")          # (the time of health is the wait - `back_wait`, which doubles for a server that keeps going off: neither the two hours between two moves of a tunnel nor its three moves a day hold the way home)
 
         if block:
             continue
@@ -891,7 +915,10 @@ def returns() -> None:
         except ValueError as ex:
             log.info("return of %s refused: %s", name, ex)
 
-        return                                              # one at a time
+        started.add(origin.id)                              # (one tunnel for a server in a look: the next one of that server goes with the next look)
+
+        if len(started) >= RETURN_BATCH:
+            return
 
 
 def run() -> None:

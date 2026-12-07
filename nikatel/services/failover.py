@@ -720,8 +720,8 @@ def _make_plan(server_id: int, move: set[int] | None, reason: str, target_id: in
             ranked = [c for c in ranked if c["id"] == target["id"]]
 
         for c in ranked[:5]:
-            left = {x for ps in drop_for(moving, spare, c["id"]).values() for x in ps}          # (the ports a cut tunnel leaves behind there are not asked for)
-            bad = _ports_problem(c["id"], ports - left)
+            freed = {x for ps in drop_for(moving, spare, c["id"]).values() for x in ps}          # (the ports a cut tunnel leaves behind there are not asked for) (1.69.350: it was called `left` and overwrote the list of records that stay behind - the story of such a move stopped with "'int' object has no attribute 'get'")
+            bad = _ports_problem(c["id"], ports - freed)
 
             if bad:
                 skipped[c["id"]] = {"name": c["name"], "why": bad}
@@ -1587,6 +1587,48 @@ def _temp_name(name: str, slug: str = "", taken=()) -> str:
     raise ValueError(f"the new tunnel of an earlier move still runs beside it ({first} and {other} are both in use): remove it or its old one first")
 
 
+NAME_HOLD = 1800                         # a name that was promised and never given back (a story that died in the middle) is free again after this long
+_NAMES: dict[str, float] = {}            # (1.69.350) the names promised to tunnels that are being built right now, by every plan of this process ...
+_NAMES_LOCK = threading.Lock()
+
+
+def reserve_name(name: str, slug: str = "", now: float | None = None) -> str:
+    """(1.69.350) The name a new tunnel is built under, promised to this build alone until `free_name`. The plans of one outage run side by side, and the name was chosen minutes before the build (the types are tested
+    in between, one test at a time for the whole panel): on 2026-12-07 two servers that went off together each had a tunnel to the same foreign server, both names shortened to the same eleven letters, both plans
+    chose "<name>-mv" - and the second build wrote its service over the first one's on both servers. The config behind the first tunnel was dead for fifteen minutes and no restart could cure it."""
+    now = time.time() if now is None else now
+
+    with _NAMES_LOCK:
+        for k in [k for k, at in _NAMES.items() if now - at > NAME_HOLD]:
+            _NAMES.pop(k, None)
+
+        temp = _temp_name(name, slug, _taken_names() | set(_NAMES))
+        _NAMES[temp] = now
+
+    return temp
+
+
+def free_name(temp: str) -> None:
+    """The build is over: the tunnel is in the list under that name (and holds it there), or nothing was built."""
+    with _NAMES_LOCK:
+        _NAMES.pop(temp, None)
+
+
+def alive_again(tunnel_id: int, hold: int | None = None, now: float | None = None) -> bool:
+    """(1.69.350) True when a tunnel that a move was going to REPLACE (its Iran server was off or cut off when the move began) carries its users again: the server is on, not cut off, and the tunnel has been up for
+    `hold` seconds. A move waits minutes for its turn at the tests; on 2026-12-07 a server came back in that time and the move still took the working tunnel away to build it elsewhere - a cut of five minutes."""
+    hold = TEMP_HOLD if hold is None else hold
+    now = time.time() if now is None else now
+
+    with session() as db:
+        row = db.get(Tunnel, tunnel_id)
+
+        if row is None or row.iran is None:
+            return False
+
+        return row.state == "up" and now - int(row.state_since or now) >= hold and row.iran.online is True and not is_cut(row.iran) and not is_netcut(row.iran)
+
+
 def _taken_names() -> set[str]:
     """Every name a tunnel holds: the panel name and the name it was built with (its slug), so a new tunnel never shares either."""
     with session() as db:
@@ -2038,6 +2080,9 @@ def _apply_dns(aid: int, p: dict) -> tuple[list[dict], list[str], list[dict]]:
 def _say_left(aid: int, p: dict) -> None:
     """The records that still carry the old server's address after a partial move, and why - said in the story where the operator reads it (the owner, 2026-11-03: a record tied to no tunnel stayed behind and a config died without a word)."""
     for d in p.get("left_alone") or []:
+        if not isinstance(d, dict):          # (never again: a line that is not a record must not stop the story after the DNS changed)
+            continue
+
         why = "it also serves a tunnel that stays" if d.get("tunnels") else "nothing tells which tunnel it serves"
         autopilot._say(aid, f"DNS {d['fqdn']}: still points at {p['ip']} ({why}) - left alone; if a config uses it, point it by hand (Tunnels → CDN).")
 
@@ -2570,6 +2615,12 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
 
             fast = _fast_kind(aid, snap, p["target"])
             kind = fast or _best_kind(aid, snap, p["target"], pairs, first_ok=True)      # (a dead server: the first type that connects, in the Doctor's order - no time for a full comparison)
+
+            if alive_again(t["id"]):          # (1.69.350: asked AFTER the wait for the tests, right before the old tunnel would be taken away)
+                autopilot._say(aid, f"{snap['name']}: it is up again on {p['server']} - the server came back while this move waited for its turn. It is NOT replaced: taking a working tunnel away to build it on "
+                                    f"{p['target']['name']} would cut its users. Move it again if you still want it there: with the server on, the new tunnel is built first and nobody is cut.")
+                return "", None
+
             ok = autopilot._replace(aid, t["id"], p["target"]["id"], snap["foreign_id"], kind, f"Failover: {p['why']}.", skip_offline=True, **kw)
 
             if not ok and fast:                                                  # (1.69.262: the type built without a test did not come up: the types are tested now, as before)
@@ -2634,18 +2685,21 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
             old_kind = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
 
             with name_lock:
-                temp = _temp_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""), _taken_names() | reserved)
+                temp = reserve_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""))          # (1.69.350: promised by one book for every plan of the process - `reserved` knew only the tunnels of this plan)
                 reserved.add(temp)
 
-            fast = _fast_kind(aid, snap, p["target"])
-            kind = fast or _best_kind(aid, snap, p["target"], pairs, first_ok=True)
-            autopilot._say(aid, f"{snap['name']}: building a temporary {kind} tunnel on {p['target']['name']} as {temp} (the old one on {p['server']} is kept)…")
-            ok, story = _temp_build(snap, temp, p["target"]["id"], kind, old_kind)
-
-            if not ok and fast:
-                autopilot._say(aid, f"{snap['name']}: {fast} did not build on {p['target']['name']}: the types are tested now.")
-                kind = _best_kind(aid, snap, p["target"], pairs, first_ok=True)
+            try:
+                fast = _fast_kind(aid, snap, p["target"])
+                kind = fast or _best_kind(aid, snap, p["target"], pairs, first_ok=True)
+                autopilot._say(aid, f"{snap['name']}: building a temporary {kind} tunnel on {p['target']['name']} as {temp} (the old one on {p['server']} is kept)…")
                 ok, story = _temp_build(snap, temp, p["target"]["id"], kind, old_kind)
+
+                if not ok and fast:
+                    autopilot._say(aid, f"{snap['name']}: {fast} did not build on {p['target']['name']}: the types are tested now.")
+                    kind = _best_kind(aid, snap, p["target"], pairs, first_ok=True)
+                    ok, story = _temp_build(snap, temp, p["target"]["id"], kind, old_kind)
+            finally:
+                free_name(temp)
 
             if not ok:
                 autopilot._say(aid, f"{snap['name']}: the temporary tunnel did not come up ({story[-1][:120] if story else '?'}); nothing changes for it.")
@@ -2705,10 +2759,26 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
         try:
             snap = plan_snap(p, t["id"], autopilot._snapshot(t["id"]))
             kind = old_kind = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
-            temp = _temp_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""), _taken_names())
-            autopilot._say(aid, f"{snap['name']}: building the new {kind} tunnel on {p['target']['name']} as {temp} (the old one keeps running)…")
-            kind = _best_kind(aid, snap, p["target"], pairs, prefer=str((p.get("prefer") or {}).get(t["id"]) or ""))
-            ok, story = autopilot._wait(autopilot._build_kind({**snap, "name": temp}, p["target"]["id"], snap["foreign_id"], kind, snap["record"].get("opts") if kind == old_kind else None))
+            temp = reserve_name(snap["name"], str((snap.get("record") or {}).get("slug") or ""))
+
+            try:
+                autopilot._say(aid, f"{snap['name']}: building the new {kind} tunnel on {p['target']['name']} as {temp} (the old one keeps running)…")
+                prefer = str((p.get("prefer") or {}).get(t["id"]) or "")
+                home = p.get("reason") == "return" and not prefer and PICK_BEST          # (1.69.350) a return: the tunnel goes back to the server it ran on an hour ago - it is built there as the type it runs as now, without the five minutes of tests (one at a time for the whole panel) every tunnel of an outage waited for; the types are tested when that type does not build
+
+                if home:
+                    autopilot._say(aid, f"{snap['name']}: {old_kind} is built at once, the type it runs as now - it goes back to its own server, the types are not tested again first.")
+                else:
+                    kind = _best_kind(aid, snap, p["target"], pairs, prefer=prefer)
+
+                ok, story = autopilot._wait(autopilot._build_kind({**snap, "name": temp}, p["target"]["id"], snap["foreign_id"], kind, snap["record"].get("opts") if kind == old_kind else None))
+
+                if not ok and home:
+                    autopilot._say(aid, f"{snap['name']}: {old_kind} did not build on {p['target']['name']}: the types are tested now.")
+                    kind = _best_kind(aid, snap, p["target"], pairs)
+                    ok, story = autopilot._wait(autopilot._build_kind({**snap, "name": temp}, p["target"]["id"], snap["foreign_id"], kind, snap["record"].get("opts") if kind == old_kind else None))
+            finally:
+                free_name(temp)
 
             if not ok:
                 autopilot._say(aid, f"{snap['name']}: the new tunnel did not come up ({story[-1][:120] if story else '?'}); the old one stays.")
