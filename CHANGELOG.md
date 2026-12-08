@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.69.352 - A few Iran servers carry everybody: the tunnels built on them are the light type, and a speed cap per connection that the owner can switch on (off by default)
+
+> به زبان ساده: اگر بیشتر server‌های ایران قطع شوند و فقط دو سه تا بمانند، همهٔ مشتری‌ها روی همان چند server می‌ریزند و CPU آن‌ها پر می‌شود. این نسخه دو چیز می‌آورد. اول، محدودیت سرعت که خاموش است و فقط با حرف مالک روشن می‌شود: وقتی روشن باشد، server که CPU آن پر مانده سرعت هر اتصال را محدود می‌کند، اول ۱۲ مگابیت و اگر باز پر بود ۸، ۵، ۳ و ۲ مگابیت، و وقتی ده دقیقه آرام شد پله‌پله برمی‌دارد. کسی قطع نمی‌شود. دوم: tunnel که در آن حالت روی server سالم ساخته می‌شود، از سبک‌ترین نوعی ساخته می‌شود که Doctor قبلاً روی همان مسیر امتحان کرده و سالم بوده است.
+> In short: `services/speedcap.py` (job `speedcap`, actions `speedcap_on` / `speedcap_off`, look `speedcap_look`, `GET` / `PUT /api/speedcap`, settings key `speedcap`, OFF until the owner switches it on) and `failover._crowd_kind` before `_fast_kind` in the two places a failover chooses the type of a tunnel it builds.
+
+Asked by the owner on 2026-12-08, the night after seven of the ten Iran servers lost their line abroad for twelve minutes and three servers carried everybody at 80 - 90 % CPU: "suppose all the servers went off
+and only two are left - I want you to have a very light tunnel ready so that they do not run out of resources when the users pile on them; limit the speeds if it takes that".
+
+- **The speed cap.** An Iran server at 85 % CPU or more in two samples in a row holds every single connection of a user to 12 Mb/s; while it stays full the number goes down a step at a time (8, 5, 3, 2).
+  Five samples in a row at 60 % or less take it one step back, and off at the end; between the two lines nothing moves. A packet over the rate is dropped and TCP slows the connection down: nothing is reset.
+- **Only when the users are the load** (`speedcap.felt`): a sample of a server that moves less than 50 Mb/s counts as calm, whatever its CPU says. On 2026-12-03 an Iran server stood at 100 % CPU for a quarter
+  of an hour with one megabit on its line; a cap would have slowed its users down and given the server nothing.
+- **One bucket per connection, not per address** (`hashlimit`, mode `dstip,dstport`, on the packets that leave the server from a users' port): the mobile operators put hundreds of customers behind one address,
+  and a cap per address would crush all of them together. Download only.
+- **How it stands on the server:** a chain of its own (`NKCAP`) in the mangle table, replaced in one `iptables-restore` transaction, jumped to from POSTROUTING. No boot unit: after a reboot there is no cap, and
+  the next look puts it again when the server is still full. The rules of a capped server are read again every ten minutes; a tunnel that comes or goes changes the ports of the rule at the next look.
+- **The owner is told:** every change is an event and a Telegram message (the server, its CPU, the megabits, and how many packets were dropped when the cap goes off).
+- **Off until the owner says otherwise.** An hour after he asked for it: "the limits only and only when I say - limit nothing for now". Nothing is put on any server while it is off; the samples are only
+  counted, and he gets ONE message when a server is full (the moment the cap would have gone on), so that he can say the word.
+- **The switch:** `PUT /api/speedcap` `{"on": true}` switches it on (a server that is full at that moment gets the first, mild step within a minute); `{"on": false}` takes every cap off within a minute; `high`, `low` and `levels` can be changed the same way. `GET /api/speedcap` shows what stands.
+- **The light type.** When at least two Iran servers are off or cut and those that still carry are two, or 40 % of all of them, at the most, a tunnel that the failover builds on one of them is built at once
+  as the lightest type for the CPU that the Doctor's own tests found good on that pair - when that is lighter than the type the tunnel has. Three classes by the design of a type: a plain stream (tcpmux, tcp,
+  wsmux), a stream that is encrypted once more (TLS, IPsec, WireGuard, Chisel), packets a program handles one by one (KCP, QUIC, paqet, PCK, UDP). When nothing lighter is known to work there the tunnel is
+  built as before; a light type that does not build falls back to the tests.
+
+What is NOT known: the CPU a type costs is its design, not a measurement, so the gain of the light type is not a number yet - the cap is the part that holds a server up. A tunnel that stayed on a light type
+goes home as that type (the Doctor's ordinary comparisons may change it later). A users' port above 32767 is not capped.
+
+Proved by tests (`tests/test_crowd_cap.py`) and by the real rule on a private port of the build host (a loopback download held to the rate, two downloads from one address each held on their own). Not seen on
+a crowded server yet.
+
 ## 1.69.351 - The phone assistant carries out more of what it is told
 
 > **In short:** many orders given on the phone page `/m` ended without anything being done. It could not see the configs, answered a direct order with advice, gave up when the AI service was busy for a moment, and often could not read the AI's answer. All four are changed, and it has more tools.

@@ -279,3 +279,24 @@ of one outage once); a return that failed waits three hours and is tried three t
 
 Three faults of that evening, fixed with it: `failover.reserve_name` (one book of the names being built, for every plan - two plans chose the same name and the second build broke the first tunnel),
 `failover.alive_again` (a move that waited for its turn does not replace a tunnel that is up again on a server that came back), and the plan of a cut tunnel keeps its list of records that stay behind.
+
+## A few servers carry everybody: the speed cap and the light type (1.69.352)
+
+Asked by the owner on 2026-12-08, the night after seven of the ten Iran servers lost their line abroad: "suppose all the servers went off and only two are left - I want you to have a very light tunnel ready so
+that they do not run out of resources when the users pile on them; limit the speeds if it takes that".
+
+**The speed cap** (`services/speedcap.py`, job `speedcap`, every minute) - OFF until the owner switches it on (his word: "the limits only and only when I say"); while it is off nothing is put on any server and
+he gets one message when a server is full. Switched on: an Iran server whose CPU has been at 85 % or more in two samples in a row (the samples are two minutes apart) holds every single
+connection of a user to 12 Mb/s; while the CPU stays there the number goes down a step at a time - 8, 5, 3, 2. Five samples in a row at 60 % or less (ten minutes) take it one step back, and off at the end.
+Between the two lines nothing moves. A sample of a server that moves less than 50 Mb/s counts as calm, whatever its CPU says: its users are not what fills it (`speedcap.felt`). A packet over the rate is dropped and the connection slows down by itself: nobody is cut, chat and the web and a video in normal quality stay under the first steps, a
+download or a speed test feels them. One bucket for every address AND port of a user (`hashlimit`, mode `dstip,dstport`) - never one per address: the mobile operators put hundreds of customers behind one
+address. Download only. The rules live in a chain of their own (`NKCAP`, mangle table) put in one transaction by the reviewed action `speedcap_on` and taken away by `speedcap_off`; there is no boot unit, so a
+reboot leaves a server without a cap and the next look puts it again when it is still full. Every change is an event and a Telegram message to the owner. `GET /api/speedcap` shows what stands,
+`PUT /api/speedcap` takes `on`, `high`, `low`, `levels` (`{"on": false}` takes every cap off within a minute). A users' port above 32767 is left out (up there the kernel takes the source ports of the server's own
+connections; the carrier of a tunnel must never meet the cap).
+
+**The light type** (`failover._crowd_kind`). When at least two Iran servers are off or cut and those that still carry are two, or 40 % of all of them, at the most (`failover.is_crowd`), a tunnel that the
+failover builds on one of them - a temporary one or one that moves for good - is built at once as the lightest type for the CPU that the Doctor's own tests found good between that Iran server and the foreign
+server, when that is lighter than the type the tunnel has (`failover.light_pick`). Lightness is a class by the DESIGN of the type (`failover.cpu_class`: a plain stream, a stream encrypted once more, packets a
+program handles one by one); nothing of it is measured per type. A type that failed on the pair lately, that the owner told the Doctor to avoid there, or that was unsteady in its tests is not taken; when
+nothing lighter is known to work on the pair the tunnel is built as before, and a light type that does not build falls back to the tests.

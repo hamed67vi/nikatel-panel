@@ -57,6 +57,12 @@ _UNITS = r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\.service)?( |$))+$"
 _NFT_AWK = r"""/^[ \t]*chain p[0-9]+ [{]/ {p=$2; sub(/^p/,"",p)} /counter packets/ {d=""; if ($0 ~ /comment "rx"/) d="rx"; else if ($0 ~ /comment "tx"/) d="tx"; b=""; for(i=1;i<=NF;i++) if ($i=="bytes") b=$(i+1); if (d!="" && b!="") print "C " p " " d " " b}"""
 
 SCRIPTS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the speed cap of a crowded Iran server (services/speedcap.py, 1.69.352), a read: "SPEEDCAP <rules in the chain> <the rate of the first rule, in units of 1024 bytes a second; 0 = none> <jumps to the chain>
+    # <packets the rules dropped>".
+    "speedcap_look": (r"""r=$(iptables -t mangle -S NKCAP 2>/dev/null)
+echo "SPEEDCAP $(echo "$r" | grep -c -- '-j DROP') $(echo "$r" | sed -n 's/.*--hashlimit-above \([0-9][0-9]*\)kb\/s.*/\1/p' | head -n 1 | grep . || echo 0) $(iptables -t mangle -S POSTROUTING 2>/dev/null | grep -c -- '-j NKCAP') $(iptables -t mangle -nvxL NKCAP 2>/dev/null | awk '$3 == "DROP" { n += $1 } END { print n + 0 }')"
+""", {}),
+
     # the config meter, a read: boot id and uptime (a reboot zeroes the counters), the counters of the table when it is there, which of the given ports have a listener ("L"), how many connections are open on each ("S" from the
     # sockets of a listener, "T" from conntrack for a port nobody listens on = a port that is forwarded to another machine; "CT no" when this machine can say nothing about conntrack: no /proc/net/nf_conntrack - newer
     # kernels leave it out - and no `conntrack` tool). Only reads; the connections of the server's OWN outgoing sessions are not counted.
@@ -1375,6 +1381,39 @@ _PATH = r"^/(etc/(systemd/system|backhaul|backpack|paqet|nikatel-chisel|nikatel-
 _TNAME = r"^[a-z0-9][a-z0-9-]{0,14}$"
 
 ACTIONS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the SPEED CAP of a crowded Iran server (services/speedcap.py, 1.69.352; the owner, 2026-12-08: "limit the speeds if it takes that"): every CONNECTION of a user is held to a rate while the CPU of the server is
+    # full. One chain of its own, NKCAP, in the mangle table, jumped to from POSTROUTING (the packets that leave the server from a users' port - answered by a program on the server or forwarded by the kernel: at
+    # POSTROUTING the reply of a forwarded connection carries the users' port as its source again). A rule: `-p tcp -m multiport --sports <users' ports> -m hashlimit --hashlimit-above <RATE>kb/s --hashlimit-mode
+    # dstip,dstport -j DROP` - one bucket for every address AND port of a user (one connection; never one per address: the mobile operators put hundreds of customers behind one address). A packet over the rate is
+    # dropped and TCP slows the connection down by itself; nothing is reset, nobody is cut. Download only. The chain is replaced in ONE iptables-restore transaction (flush + the new rules: never a moment without
+    # the cap or with half of it; a mistake in the text leaves the old chain as it was); the name of the hashlimit table carries the rate, so a new rate is a new table. No boot unit: after a reboot there is no cap
+    # (the safe state) and the panel puts it again if the server is still full. RATE / BURST: units of 1024 bytes (a second); PORTS: "p,p,...;p,p,..." - one rule per group of at most 15 ports.
+    # "SPEEDCAP_ON <rate> <rules in the chain>" / "SPEEDCAP_FAIL <why>".
+    "speedcap_on": (r"""rate='@RATE@'; burst='@BURST@'; groups='@PORTS@'; ch=NKCAP; tag=nikatel-speedcap
+command -v iptables >/dev/null 2>&1 && command -v iptables-restore >/dev/null 2>&1 || { echo "SPEEDCAP_FAIL this server has no iptables-restore"; exit 0; }
+W=""; iptables -w -t mangle -S POSTROUTING >/dev/null 2>&1 && W="-w"
+RW=""; iptables-restore --help 2>&1 | grep -q -- '--wait' && RW="--wait=10"
+ipt() { iptables $W "$@"; }
+rules=$(echo "$groups" | tr ';' '\n' | while read -r g; do
+  [ -n "$g" ] && echo "-A $ch -p tcp -m multiport --sports $g -m hashlimit --hashlimit-above ${rate}kb/s --hashlimit-burst ${burst}kb --hashlimit-mode dstip,dstport --hashlimit-name nkcap$rate --hashlimit-htable-expire 60000 -m comment --comment $tag -j DROP"
+done)
+err=$(printf '*mangle\n:%s - [0:0]\n-F %s\n%s\nCOMMIT\n' "$ch" "$ch" "$rules" | iptables-restore --noflush $RW 2>&1) || { echo "SPEEDCAP_FAIL the kernel did not take the rules: $(echo "$err" | grep -v '^Try' | head -n 1 | cut -c1-120)"; exit 0; }
+ipt -t mangle -C POSTROUTING -m comment --comment $tag -j $ch 2>/dev/null || ipt -t mangle -A POSTROUTING -m comment --comment $tag -j $ch || { ipt -t mangle -F $ch; ipt -t mangle -X $ch; echo "SPEEDCAP_FAIL the kernel did not take the jump"; exit 0; }
+echo "SPEEDCAP_ON $rate $(ipt -t mangle -S $ch 2>/dev/null | grep -c -- '-j DROP')"
+""", {"RATE": r"^[1-9]\d{1,5}$", "BURST": r"^[1-9]\d{1,6}$", "PORTS": r"^\d{1,5}(,\d{1,5}){0,14}(;\d{1,5}(,\d{1,5}){0,14}){0,39}$"}),
+
+    # the cap is taken off: the jump first (from that moment no packet meets a rule), then the chain. "SPEEDCAP_OFF <lines of the mangle table that still name the chain> <packets the rules dropped while they stood>".
+    "speedcap_off": (r"""ch=NKCAP; tag=nikatel-speedcap; drops=0
+if command -v iptables >/dev/null 2>&1; then
+  W=""; iptables -w -t mangle -S POSTROUTING >/dev/null 2>&1 && W="-w"
+  ipt() { iptables $W "$@"; }
+  drops=$(ipt -t mangle -nvxL $ch 2>/dev/null | awk '$3 == "DROP" { n += $1 } END { print n + 0 }')
+  while ipt -t mangle -C POSTROUTING -m comment --comment $tag -j $ch 2>/dev/null; do ipt -t mangle -D POSTROUTING -m comment --comment $tag -j $ch || break; done
+  ipt -t mangle -F $ch 2>/dev/null; ipt -t mangle -X $ch 2>/dev/null
+fi
+echo "SPEEDCAP_OFF $(iptables -t mangle -S 2>/dev/null | grep -c NKCAP) $drops"
+""", {}),
+
     # RPS on or off for one network card: the steering mask goes to all cores (up to 32), a boot unit keeps it; off puts everything back
     "rps_set": (r"""set -e
 cat > /usr/local/sbin/nikatel-rps <<'EOS'

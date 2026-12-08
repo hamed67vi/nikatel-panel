@@ -2005,6 +2005,89 @@ def _reverse_pick(iran_id: int, foreign_id: int, old: str) -> dict | None:
         return None
 
 
+CROWD_KIND = True     # (1.69.352) when only a few Iran servers still carry, a tunnel that must be built on one of them is built at once as the lightest type the Doctor has tested on that pair (see `_crowd_kind`)
+CROWD_SHARE = 0.4     # "a few": this share of the Iran servers at the most (and never fewer than two count as a crowd), with at least two of them off or cut
+CPU_PACKET = ("kcp", "quic", "xdi", "paqet", "pck", "udp")                       # the types that carry the users in packets a program handles one by one: the most CPU for a megabit ...
+CPU_CRYPT = ("wss", "tls", "stealth", "xhttps", "ipsec", "wg", "chisel")         # ... the types that encrypt what the users already encrypted: more than a plain stream ...
+
+
+def cpu_class(kind: str) -> int:
+    """Pure (1.69.352): what a tunnel type costs the CPU of a server for every megabit, by its DESIGN (nothing here is measured): 1 = a plain stream the kernel carries in large pieces (tcpmux, tcp, wsmux, a
+    kernel link under it), 2 = a stream that is encrypted once more (TLS, IPsec, WireGuard, Chisel), 3 = packets a program handles one by one (KCP, QUIC, paqet, PCK, UDP)."""
+    k = str(kind or "").lower()
+
+    if any(m in k for m in CPU_PACKET):
+        return 3
+
+    return 2 if any(m in k for m in CPU_CRYPT) else 1
+
+
+def is_crowd(total: int, carrying: int, share: float = CROWD_SHARE) -> bool:
+    """Pure (1.69.352): do a FEW Iran servers carry everybody? `carrying` of the `total` Iran servers are on and have their line; it is a crowd when at least two are missing and those that are left are two, or
+    `share` of all of them, at the most (three of ten, the evening of 2026-12-07)."""
+    return carrying >= 1 and total - carrying >= 2 and carrying <= max(2, int(total * share))
+
+
+def crowd_now() -> tuple[bool, int, int]:
+    """(is it a crowd, the Iran servers that carry, all of them) - from what the panel knows of every Iran server this minute: on, not cut from abroad, its own network not cut off."""
+    with session() as db:
+        rows = list(db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True))))
+        carrying = sum(1 for s in rows if s.online is True and not is_cut(s) and not is_netcut(s))
+
+    return is_crowd(len(rows), carrying), carrying, len(rows)
+
+
+def light_pick(rows: list[dict], old: str, allowed=lambda k: True, steady_ok: float = 75.0) -> str:
+    """Pure (1.69.352): the type to build in a crowd - of the types the Doctor TESTED on this pair and found good (`knowledge.ranked`, the best first), the one of the lightest class, when that class is lighter than
+    the class of the type the tunnel has; among equals the Doctor's own order decides. A type that was unsteady in its tests is not taken. '' = nothing lighter is known to work there: the tunnel keeps its type."""
+    mine, best = cpu_class(old), None
+
+    for i, r in enumerate(rows or []):
+        k = str(r.get("kind") or "")
+
+        if not k or k == old or not allowed(k) or (r.get("steady") is not None and float(r["steady"]) < steady_ok):
+            continue
+
+        c = cpu_class(k)
+
+        if c < mine and (best is None or (c, i) < best[:2]):
+            best = (c, i, k)
+
+    return best[2] if best else ""
+
+
+def _crowd_kind(aid: int, snap: dict, target: dict) -> str:
+    """(1.69.352; the owner, 2026-12-08: "suppose all the servers went off and only two are left - I want you to have a very light tunnel ready so that they do not run out of resources when the users pile on
+    them") The type to build AT ONCE when only a few Iran servers still carry: the lightest type for the CPU that the Doctor has tested between the target and the foreign server and found good - when it is
+    lighter than the type the tunnel has. No test first (a test is a minute for every tunnel, one at a time); a type that does not build falls back to the tests, as with `_fast_kind`. '' = not a crowd, or
+    nothing lighter is known to work on that pair (the tunnel is built as before)."""
+    if not CROWD_KIND or not FAST_KIND or not PICK_BEST or target.get("reverse_only"):
+        return ""
+
+    try:
+        crowd, carrying, total = crowd_now()
+
+        if not crowd:
+            return ""
+
+        from . import knowledge, license, reviewer
+
+        now = int(time.time())
+        old = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
+        p = knowledge.pair(target["id"], snap["foreign_id"])
+        bad = set(knowledge.blocked(p, now)) | set(reviewer.avoided(target["id"], snap["foreign_id"], now))
+        kind = light_pick(knowledge.ranked(p, now), old, lambda k: k not in bad and license.tunnel_kind_allowed(k), knowledge.STEADY_OK)
+    except Exception:
+        log.warning("the light type of a crowd could not be chosen", exc_info=True)
+        return ""
+
+    if kind:
+        autopilot._say(aid, f"{snap['name']}: {kind} is built at once, not {old} - only {carrying} of the {total} Iran servers carry the users now, {kind} costs a server less CPU for every megabit than {old} (by its "
+                            f"design), and the Doctor's own tests say it works between {target['name']} and {snap.get('foreign_name') or 'the foreign server'} (no test first).")
+
+    return kind
+
+
 def _fast_kind(aid: int, snap: dict, target: dict) -> str:
     """The type to build AT ONCE for a tunnel of a server that is off: the type it has now, when the Doctor's own order for the new pair puts that type FIRST (`knowledge.plan_for`: nothing known against it, nothing known
     better). A test of a type is a temporary tunnel of about a minute, one at a time for the whole panel - on 2026-11-13 it was a third of every tunnel's move. '' = test as before (another type comes first, or nothing is known).
@@ -2613,7 +2696,7 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
                 if row is not None and row.iran is not None and (row.iran.online is False or is_cut(row.iran) or is_netcut(row.iran)):
                     left = _leftover({**snap, "port": row.port}, p["server_id"])
 
-            fast = _fast_kind(aid, snap, p["target"])
+            fast = _crowd_kind(aid, snap, p["target"]) or _fast_kind(aid, snap, p["target"])          # (1.69.352: in a crowd the lightest type known to work on the new pair comes before the tunnel's own)
             kind = fast or _best_kind(aid, snap, p["target"], pairs, first_ok=True)      # (a dead server: the first type that connects, in the Doctor's order - no time for a full comparison)
 
             if alive_again(t["id"]):          # (1.69.350: asked AFTER the wait for the tests, right before the old tunnel would be taken away)
@@ -2689,7 +2772,7 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
                 reserved.add(temp)
 
             try:
-                fast = _fast_kind(aid, snap, p["target"])
+                fast = _crowd_kind(aid, snap, p["target"]) or _fast_kind(aid, snap, p["target"])          # (1.69.352: in a crowd the lightest type known to work on the new pair comes before the tunnel's own)
                 kind = fast or _best_kind(aid, snap, p["target"], pairs, first_ok=True)
                 autopilot._say(aid, f"{snap['name']}: building a temporary {kind} tunnel on {p['target']['name']} as {temp} (the old one on {p['server']} is kept)…")
                 ok, story = _temp_build(snap, temp, p["target"]["id"], kind, old_kind)
