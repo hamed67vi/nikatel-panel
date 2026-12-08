@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.69.353 - The detour: users that still arrive at an Iran server that is cut from abroad are carried on inside Iran, at once
+
+> به زبان ساده: وقتی یک server ایران خط خارجش قطع می‌شود ولی از داخل ایران هنوز در دسترس است، Doctor بعد از یک دقیقه روی یک server سالم tunnel موقت می‌سازد و DNS را عوض می‌کند. تا DNS برسد مشتری قطع می‌ماند. از این نسخه، همان لحظه که tunnel موقت کار کرد، خود server قطع‌شده مشتری‌هایی را که هنوز به آن وصل می‌شوند از داخل ایران به server سالم می‌فرستد و مشتری بدون انتظار برای DNS وصل می‌شود. وقتی tunnel خود آن server دوباره کار کرد، این میان‌بر خودش برداشته می‌شود و کسی قطع نمی‌شود.
+> In short: `services/detour.py` (job `detour`, actions `detour_on` / `detour_off`, look `detour_look`, `GET` / `PUT /api/detour`, `POST /api/detour/{server_id}/off`, settings key `detour`, ON by default) and `failover._detour`, called when a temporary tunnel carries.
+
+Asked by the owner on 2026-12-08: "automate that way in the Doctor too" - the way found the night before. The evening of 2026-12-07 seven of the ten Iran servers lost their line abroad for twelve minutes
+while Iran-to-Iran lost nothing; a trial by hand (the panel's gateway on a server standing in for a cut one, carrying a config on to another Iran server) was up at once and no slower than the direct config.
+
+- **When it is put:** the moment a temporary tunnel carries on a healthy Iran server, for a server that is ON but cut from abroad (the panel's host cannot connect and Iran sees it, or its own look says
+  its network is cut off). The users' ports of that tunnel on the cut server are sent on, by the kernel, to the same ports of the healthy server (DNAT + MASQUERADE). The DNS still moves as before; the detour
+  serves the users who have not got the new address yet, and the names no plan moves.
+- **What it will not do:** nothing for a server that is simply off (it cannot be asked and nobody reaches it); no rule for a target that does not answer from the cut server (a detour into nothing would be
+  worse than the wait for the DNS); nothing that touches a connection that is open (the NAT table only sees the first packet).
+- **How it ends:** a port goes back when the server has had its line for a minute and its own tunnel on that port has been up for a minute; a port is let go when the tunnel it led to is gone. First only
+  the rule of the port is taken away - new connections stay on the server, open ones keep running - and the empty chains go forty minutes later. A tunnel that stayed on the healthy server keeps its detour
+  until it is back home.
+- **What survives what:** a reboot of the cut server takes the rules away (nothing is detoured: the safe state) and the job puts them again while the server is still cut; a restart of the panel changes
+  nothing (the routes are in the settings).
+- **The owner is told** once per server when a detour stands and once when it is over; `GET /api/detour` shows every port and where it leads. `PUT /api/detour` `{"on": false}` ends them all within a
+  minute; `POST /api/detour/{server_id}/off` ends one.
+
+What it costs and what is not known: the bytes cross Iran twice (both servers carry them). The kernel's forwarding switch is turned on when it was off and stays on. A check of a tunnel's port that comes
+from outside the cut server is answered through the detour while it stands. The rules are proved between three network namespaces of the build host (a client, a "cut" server, a healthy one: the detour, a
+reply through MASQUERADE, parking with an open connection that keeps running, the clean removal) and by tests (`tests/test_detour.py`); not seen on a server that is really cut from abroad yet.
+
 ## 1.69.352 - A few Iran servers carry everybody: the tunnels built on them are the light type, and a speed cap per connection that the owner can switch on (off by default)
 
 > به زبان ساده: اگر بیشتر server‌های ایران قطع شوند و فقط دو سه تا بمانند، همهٔ مشتری‌ها روی همان چند server می‌ریزند و CPU آن‌ها پر می‌شود. این نسخه دو چیز می‌آورد. اول، محدودیت سرعت که خاموش است و فقط با حرف مالک روشن می‌شود: وقتی روشن باشد، server که CPU آن پر مانده سرعت هر اتصال را محدود می‌کند، اول ۱۲ مگابیت و اگر باز پر بود ۸، ۵، ۳ و ۲ مگابیت، و وقتی ده دقیقه آرام شد پله‌پله برمی‌دارد. کسی قطع نمی‌شود. دوم: tunnel که در آن حالت روی server سالم ساخته می‌شود، از سبک‌ترین نوعی ساخته می‌شود که Doctor قبلاً روی همان مسیر امتحان کرده و سالم بوده است.

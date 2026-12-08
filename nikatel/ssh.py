@@ -57,6 +57,11 @@ _UNITS = r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\.service)?( |$))+$"
 _NFT_AWK = r"""/^[ \t]*chain p[0-9]+ [{]/ {p=$2; sub(/^p/,"",p)} /counter packets/ {d=""; if ($0 ~ /comment "rx"/) d="rx"; else if ($0 ~ /comment "tx"/) d="tx"; b=""; for(i=1;i<=NF;i++) if ($i=="bytes") b=$(i+1); if (d!="" && b!="") print "C " p " " d " " b}"""
 
 SCRIPTS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the detour of a cut Iran server (services/detour.py, 1.69.353), a read: "DETOUR <port rules in the chain> <jumps to it from PREROUTING> <the users' ports of the rules, comma separated, or ->".
+    "detour_look": (r"""r=$(iptables -t nat -S NKDET_PRE 2>/dev/null | grep -- '-j DNAT')
+echo "DETOUR $(echo "$r" | grep -c -- '-j DNAT') $(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '-j NKDET_PRE') $(echo "$r" | sed -n 's/.*--dport \([0-9][0-9]*\) .*/\1/p' | sort -n | paste -sd, - | grep . || echo -)"
+""", {}),
+
     # the speed cap of a crowded Iran server (services/speedcap.py, 1.69.352), a read: "SPEEDCAP <rules in the chain> <the rate of the first rule, in units of 1024 bytes a second; 0 = none> <jumps to the chain>
     # <packets the rules dropped>".
     "speedcap_look": (r"""r=$(iptables -t mangle -S NKCAP 2>/dev/null)
@@ -1381,6 +1386,63 @@ _PATH = r"^/(etc/(systemd/system|backhaul|backpack|paqet|nikatel-chisel|nikatel-
 _TNAME = r"^[a-z0-9][a-z0-9-]{0,14}$"
 
 ACTIONS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the DETOUR of an Iran server that is cut from abroad (services/detour.py, 1.69.353; the owner, 2026-12-08: "automate that way in the Doctor too"): the users still reach the server and the server still
+    # reaches the other Iran servers, so a connection that arrives on a users' port is sent on by the KERNEL to the same port of a server that has its line, where the temporary tunnel listens. Three chains of
+    # its own: NKDET_PRE in the NAT table, jumped to from the TOP of PREROUTING (`-p tcp --dport <users' port> -j DNAT --to-destination <address>:<port>` - above a lane, a trident or a handover of the same
+    # port: the server's own tunnel is down), NKDET_POST from POSTROUTING (`-m conntrack --ctstate DNAT -j MASQUERADE`: the healthy server answers to this server, which answers the user) and NKDET_FWD from
+    # FORWARD (an accept for what was detoured and its answers: a closed FORWARD chain would drop it). net.ipv4.ip_forward is switched on when it was off (and left on). A target that does not answer from this
+    # server (one TCP connect, four seconds) gets NO rule: a detour into nothing would be worse than the wait for the DNS. A port that has a rule gets the new one first and loses the old one after. Only the
+    # first packet of a connection meets the NAT table: a connection that is open is never touched. No boot unit: after a reboot nothing is detoured (the safe state); the panel puts it again while the server
+    # is still cut. MAP: "<users' port>:<IPv4 address>:<port there>,...". "DETOUR_ON <port rules in the chain> <targets that did not answer, comma separated, or ->" / "DETOUR_FAIL <why>".
+    "detour_on": (r"""map='@MAP@'; tag=nikatel-detour
+command -v iptables >/dev/null 2>&1 || { echo "DETOUR_FAIL this server has no iptables"; exit 0; }
+W=""; iptables -w -t nat -S PREROUTING >/dev/null 2>&1 && W="-w"
+ipt() { iptables $W "$@"; }
+good=""; bad=""
+for e in $(echo "$map" | tr ',' ' '); do h=$(echo "$e" | cut -d: -f2); q=$(echo "$e" | cut -d: -f3)
+  if timeout 4 bash -c "exec 3<>/dev/tcp/$h/$q" 2>/dev/null; then good="$good $e"; else bad="$bad,$h:$q"; fi
+done
+bad=${bad#,}
+[ -n "$good" ] || { echo "DETOUR_ON $(ipt -t nat -S NKDET_PRE 2>/dev/null | grep -c -- '-j DNAT') ${bad:--}"; exit 0; }
+if [ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" != 1 ]; then sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null; fi
+[ "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)" = 1 ] || { echo "DETOUR_FAIL forwarding could not be switched on"; exit 0; }
+ipt -t nat -N NKDET_PRE 2>/dev/null; ipt -t nat -N NKDET_POST 2>/dev/null; ipt -N NKDET_FWD 2>/dev/null
+for e in $good; do p=$(echo "$e" | cut -d: -f1); h=$(echo "$e" | cut -d: -f2); q=$(echo "$e" | cut -d: -f3)
+  ipt -C NKDET_FWD -d "$h" -m conntrack --ctstate DNAT -m comment --comment $tag -j ACCEPT 2>/dev/null || ipt -A NKDET_FWD -d "$h" -m conntrack --ctstate DNAT -m comment --comment $tag -j ACCEPT
+  ipt -C NKDET_FWD -s "$h" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $tag -j ACCEPT 2>/dev/null || ipt -A NKDET_FWD -s "$h" -m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment $tag -j ACCEPT
+  ipt -t nat -C NKDET_POST -p tcp -d "$h" --dport "$q" -m conntrack --ctstate DNAT -m comment --comment $tag -j MASQUERADE 2>/dev/null || ipt -t nat -A NKDET_POST -p tcp -d "$h" --dport "$q" -m conntrack --ctstate DNAT -m comment --comment $tag -j MASQUERADE
+  if ! ipt -t nat -C NKDET_PRE -p tcp --dport "$p" -m comment --comment $tag -j DNAT --to-destination "$h:$q" 2>/dev/null; then
+    ipt -t nat -I NKDET_PRE 1 -p tcp --dport "$p" -m comment --comment $tag -j DNAT --to-destination "$h:$q" || { echo "DETOUR_FAIL the kernel did not take the rule for port $p"; exit 0; }
+    ipt -t nat -S NKDET_PRE 2>/dev/null | grep -- "--dport $p " | grep -v -- "--to-destination $h:$q\$" | sed 's/^-A /-D /' | tr -d '"' | while read -r r; do ipt -t nat $r; done
+  fi
+done
+ipt -C FORWARD -m comment --comment $tag -j NKDET_FWD 2>/dev/null || ipt -I FORWARD 1 -m comment --comment $tag -j NKDET_FWD
+ipt -t nat -C POSTROUTING -m comment --comment $tag -j NKDET_POST 2>/dev/null || ipt -t nat -I POSTROUTING 1 -m comment --comment $tag -j NKDET_POST
+ipt -t nat -C PREROUTING -m comment --comment $tag -j NKDET_PRE 2>/dev/null || ipt -t nat -I PREROUTING 1 -m comment --comment $tag -j NKDET_PRE || { echo "DETOUR_FAIL the kernel did not take the jump"; exit 0; }
+echo "DETOUR_ON $(ipt -t nat -S NKDET_PRE 2>/dev/null | grep -c -- '-j DNAT') ${bad:--}"
+""", {"MAP": r"^\d{1,5}:\d{1,3}(\.\d{1,3}){3}:\d{1,5}(,\d{1,5}:\d{1,3}(\.\d{1,3}){3}:\d{1,5}){0,59}$"}),
+
+    # the way a detour ends. PARK=1: the rules of the given users' ports are taken out of NKDET_PRE - new connections stay on this server, and the ones that are open keep running through the healthy server
+    # (the chains, the jumps and the MASQUERADE stay; the jump keeps PREROUTING from becoming empty - deleting the LAST rule of a NAT chain makes the kernel forget the translation of every open connection,
+    # see the lanes). PARK=0 (PORTS "0"): everything of the detour leaves the server. "DETOUR_OFF <port rules left> <lines of the tables that still name the detour>".
+    "detour_off": (r"""ports='@PORTS@'; park='@PARK@'; tag=nikatel-detour
+if command -v iptables >/dev/null 2>&1; then
+  W=""; iptables -w -t nat -S PREROUTING >/dev/null 2>&1 && W="-w"
+  ipt() { iptables $W "$@"; }
+  if [ "$park" = 1 ]; then
+    for p in $(echo "$ports" | tr ',' ' '); do
+      ipt -t nat -S NKDET_PRE 2>/dev/null | grep -- "--dport $p " | sed 's/^-A /-D /' | tr -d '"' | while read -r r; do ipt -t nat $r; done
+    done
+  else
+    while ipt -t nat -C PREROUTING -m comment --comment $tag -j NKDET_PRE 2>/dev/null; do ipt -t nat -D PREROUTING -m comment --comment $tag -j NKDET_PRE || break; done
+    while ipt -t nat -C POSTROUTING -m comment --comment $tag -j NKDET_POST 2>/dev/null; do ipt -t nat -D POSTROUTING -m comment --comment $tag -j NKDET_POST || break; done
+    while ipt -C FORWARD -m comment --comment $tag -j NKDET_FWD 2>/dev/null; do ipt -D FORWARD -m comment --comment $tag -j NKDET_FWD || break; done
+    ipt -t nat -F NKDET_PRE 2>/dev/null; ipt -t nat -X NKDET_PRE 2>/dev/null; ipt -t nat -F NKDET_POST 2>/dev/null; ipt -t nat -X NKDET_POST 2>/dev/null; ipt -F NKDET_FWD 2>/dev/null; ipt -X NKDET_FWD 2>/dev/null
+  fi
+fi
+echo "DETOUR_OFF $(iptables -t nat -S NKDET_PRE 2>/dev/null | grep -c -- '-j DNAT') $( (iptables -t nat -S; iptables -S) 2>/dev/null | grep -c NKDET)"
+""", {"PORTS": r"^(0|[1-9]\d{0,4}(,[1-9]\d{0,4}){0,59})$", "PARK": r"^[01]$"}),
+
     # the SPEED CAP of a crowded Iran server (services/speedcap.py, 1.69.352; the owner, 2026-12-08: "limit the speeds if it takes that"): every CONNECTION of a user is held to a rate while the CPU of the server is
     # full. One chain of its own, NKCAP, in the mangle table, jumped to from POSTROUTING (the packets that leave the server from a users' port - answered by a program on the server or forwarded by the kernel: at
     # POSTROUTING the reply of a forwarded connection carries the users' port as its source again). A rule: `-p tcp -m multiport --sports <users' ports> -m hashlimit --hashlimit-above <RATE>kb/s --hashlimit-mode

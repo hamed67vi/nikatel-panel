@@ -2231,6 +2231,21 @@ def _hm(ts: float) -> str:
     return time.strftime("%H:%M", time.gmtime(float(ts))) + " UTC"
 
 
+def _detour(aid: int, p: dict, snap: dict, temp: str) -> None:
+    """(1.69.353; the owner, 2026-12-08: "automate that way in the Doctor too") A temporary tunnel carries on the target: when the server it stands in for is ON but cut from abroad, the users that still
+    arrive at that server are carried on to the temporary tunnel by the kernel of the cut server (services/detour.py) - they do not wait for the DNS, and a name no plan takes is served too. It ends by
+    itself. An extra: nothing that goes wrong here stops the failover."""
+    try:
+        from . import detour
+
+        line = detour.put_for(p["server_id"], p.get("target") or {}, snap.get("ports"), temp)
+
+        if line:
+            autopilot._say(aid, f"{snap['name']}: {line}.")
+    except Exception:
+        log.warning("the detour of %s could not be asked for", snap.get("name"), exc_info=True)
+
+
 def _temp_build(snap: dict, temp: str, iran_id: int, kind: str, old_kind: str) -> tuple[bool, list[str]]:
     """Build the temporary tunnel `temp` between the target and the tunnel's foreign server and wait for it; a build the code refuses to start is a build that failed."""
     from ..ssh import SSHError
@@ -2806,6 +2821,7 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
                     early[2].extend(l_)
                     _follow_later(p, d_)
 
+            _detour(aid, p, snap, temp)          # (1.69.353: outside the lock of the records - the cut server is asked through another Iran server, which takes seconds)
             return temp, None
         except (ValueError, RuntimeError) as e:
             if str(e) == "tunnel not found":

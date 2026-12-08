@@ -300,3 +300,22 @@ failover builds on one of them - a temporary one or one that moves for good - is
 server, when that is lighter than the type the tunnel has (`failover.light_pick`). Lightness is a class by the DESIGN of the type (`failover.cpu_class`: a plain stream, a stream encrypted once more, packets a
 program handles one by one); nothing of it is measured per type. A type that failed on the pair lately, that the owner told the Doctor to avoid there, or that was unsteady in its tests is not taken; when
 nothing lighter is known to work on the pair the tunnel is built as before, and a light type that does not build falls back to the tests.
+
+## The detour of an Iran server that is cut from abroad (1.69.353)
+
+Asked by the owner on 2026-12-08 ("automate that way in the Doctor too"), after the evening of 2026-12-07: seven of the ten Iran servers lost their line abroad at the same second while Iran-to-Iran lost
+nothing. Every tunnel type on a cut server was dead; the only way that worked was through an Iran server that still had its line.
+
+The Doctor already builds a temporary tunnel on a healthy Iran server after a minute and moves the DNS. But a user is back only when his resolver has the new address, and a name no plan takes never moves.
+The cut server is still reachable for every user in Iran and still reaches the healthy server. So, the moment a temporary tunnel carries (`failover._detour` -> `detour.put_for`), the kernel of the cut server
+sends every connection that arrives on a users' port of that tunnel on to the same port of the healthy server (`detour_on`: DNAT + MASQUERADE in chains of its own - `NKDET_PRE`, `NKDET_POST`, `NKDET_FWD`;
+no program, nothing installed). Only for a server that is ON and cut (`failover.is_cut` / `is_netcut`); a server that is simply off cannot be asked and nobody reaches it. A target that does not answer from
+the cut server gets no rule.
+
+It ends by itself (job `detour`, every 30 s; `detour.decide`): a port goes back when the server has had its line for a minute and its own tunnel on that port has been up for a minute; a port is let go when
+no tunnel forwards the port it led to. Ending has two steps so that nobody is cut: the rule of the port goes (`detour_off`, PARK=1 - new connections stay on the server, open ones keep running through the
+healthy server), and the empty chains go forty minutes later (PARK=0). A tunnel that stayed on the healthy server keeps its detour until it is back home: a name that still points at the old server is served.
+A reboot of the cut server takes the rules away; the job puts them again while it is still cut. The owner is told once per server when a detour stands and once when it is over.
+
+`GET /api/detour` shows what stands, `PUT /api/detour` `{"on": false}` ends every detour within a minute, `POST /api/detour/{server_id}/off` ends one by hand. The cost: the bytes cross Iran twice. The
+forwarding switch of the kernel (`net.ipv4.ip_forward`) is turned on when it was off and stays on.
