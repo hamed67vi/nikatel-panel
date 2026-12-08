@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.354 - The quiet Iran servers are used too
+
+> به زبان ساده: وقتی panel یا Doctor برای یک tunnel دنبال server ایران می‌گردد، قبلاً چند درصد RAM بیشتر یا کمتر از تعداد tunnel مهم‌تر بود و یک server خالی پشت server‌های شلوغ‌تر می‌ماند. از این نسخه بین server‌هایی که خط خوب و جای کافی دارند، آن که tunnel کمتری دارد اول انتخاب می‌شود.
+> In short: `detect.rank_key` - free resources of 70 and more count as equal, then fewer carrying (enabled) tunnels; the row has a new field `carried`.
+
+Asked by the owner on 2026-12-08: let the Doctor use the quiet servers too.
+
+- **What changes:** the order of the Iran servers for a new tunnel, a move, a return and a failover target. Line quality still comes first, then room: a server with free resources under 70 stays behind
+  one with room (in steps of 10 points, as before). Among servers with room, the one that carries fewer tunnels wins; a standby (switched-off row) does not count as carried.
+- **What does not change:** a server whose GRE check failed is still last, a server of another tunnel of the same location is still taken only when no other good one is left, and no tunnel is moved
+  because of this version - it only changes where the next one goes.
+- **A test only:** the check of a damaged subscription link failed one run in 256 (it damaged the link by writing "00" over a signature that already ended in "00").
+
 ## 1.69.353 - The detour: users that still arrive at an Iran server that is cut from abroad are carried on inside Iran, at once
 
 > به زبان ساده: وقتی یک server ایران خط خارجش قطع می‌شود ولی از داخل ایران هنوز در دسترس است، Doctor بعد از یک دقیقه روی یک server سالم tunnel موقت می‌سازد و DNS را عوض می‌کند. تا DNS برسد مشتری قطع می‌ماند. از این نسخه، همان لحظه که tunnel موقت کار کرد، خود server قطع‌شده مشتری‌هایی را که هنوز به آن وصل می‌شوند از داخل ایران به server سالم می‌فرستد و مشتری بدون انتظار برای DNS وصل می‌شود. وقتی tunnel خود آن server دوباره کار کرد، این میان‌بر خودش برداشته می‌شود و کسی قطع نمی‌شود.

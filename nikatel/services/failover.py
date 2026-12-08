@@ -220,7 +220,7 @@ def with_reserved(rows: list[dict], on_the_way: dict[int, int]) -> list[dict]:
         quality = max(0, int(c.get("quality", 0)) - RESERVE_QUALITY * n)
         have = int(c.get("tunnels") or 0) + n
         unused = max(0, round(100 - have * 12.5))
-        out.append({**c, "tunnels": have, "resources": res, "quality": quality, "unused": unused, "score": max(1, round(quality * 0.4 + res * 0.3 + unused * 0.3)), "reserved": n})
+        out.append({**c, "tunnels": have, "carried": int(c.get("carried") or 0) + n, "resources": res, "quality": quality, "unused": unused, "score": max(1, round(quality * 0.4 + res * 0.3 + unused * 0.3)), "reserved": n})
 
     return sorted(out, key=rank_key)
 

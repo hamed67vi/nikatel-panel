@@ -227,7 +227,7 @@ def test_the_merged_subscription_is_public_but_nothing_else_is(client, two_panel
     assert r.headers["subscription-userinfo"] == "upload=4; download=6; total=300; expire=1000" and r.headers["x-panels"] == "2/2"
     client.get("/sub/" + tok)
     assert sorted(asked) == sorted(ids.values())                                # the second ask came from the cache: the panels were asked once
-    assert client.get("/sub/" + tok[:-2] + "00").status_code == 404             # a damaged token sees the missing page
+    assert client.get("/sub/" + tok[:-2] + ("00" if tok[-2:] != "00" else "11")).status_code == 404             # a damaged token sees the missing page
     assert client.get("/sub/nonsense").status_code == 404
 
 

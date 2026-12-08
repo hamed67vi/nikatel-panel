@@ -30,15 +30,19 @@ def place(name) -> str:
     return re.sub(r"[\s_\-]*\d+$", "", s) or s
 
 
+ROOMY = 70          # (1.69.354) free resources from this much on count as the same: such a server has room, so the one that carries fewer tunnels is the better choice
+
+
 def rank_key(r: dict) -> tuple:
     """Pure: the order of the Iran servers for a new tunnel - the unusable last; then QUALITY first (ping and loss to the foreign server, in steps of 10 points,
-    so that two servers of about the same quality count as equal); inside a step the one with MORE free resources; then the one that carries fewer tunnels.
+    so that two servers of about the same quality count as equal); inside a step the servers that have ROOM (free resources of ROOMY and more) are equal - below that, steps of 10 points again - and among equals the
+    one that CARRIES fewer tunnels comes first (1.69.354, the owner, 2026-12-08: use the quiet servers too - a server with nothing on it stood behind busier ones for a few points of RAM); then more free resources.
     A server whose GRE is not OK is ALWAYS after every server whose GRE is fine, however good its ping and resources are; after that, a server whose tunnel to this
     same foreign server is down or degraded comes after the ones without such a history (that tunnel was cut by something on that path: it must not be picked again first)."""
     q = r.get("quality", 0)
     # (1.69.342) a server that carries a twin (`twin`: a tunnel of another server of the same location) comes after every server without one that has a good line - and before the poor ones: a twin is taken only when no
     # other good server is left. Without a twin in the list the order is exactly what it was (the step of 10 points already puts 50 and more first).
-    return (r.get("score", 0) <= 0, bool(r.get("gre_bad")), bool(r.get("prev_cut")), 2 if q < APART_QUALITY else 1 if r.get("twin") else 0, -(q // 10), -r.get("resources", 0), -r.get("unused", 0), r.get("name", ""))
+    return (r.get("score", 0) <= 0, bool(r.get("gre_bad")), bool(r.get("prev_cut")), 2 if q < APART_QUALITY else 1 if r.get("twin") else 0, -(q // 10), -(min(r.get("resources", 0), ROOMY) // 10), r.get("carried", 0), -r.get("resources", 0), -r.get("unused", 0), r.get("name", ""))
 
 
 _TOLERANT = contextvars.ContextVar("nikatel_ranking_tolerant", default=False)
@@ -124,6 +128,9 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
                 twin.setdefault(t.iran_server_id, t.name)
 
             load[t.iran_server_id] = load.get(t.iran_server_id, 0) + 1
+
+            if t.enabled:          # (the tunnels that carry users; a standby is a switched-off row)
+                load[("carries", t.iran_server_id)] = load.get(("carries", t.iran_server_id), 0) + 1
             load.setdefault(("ports", t.iran_server_id), set()).update(int(x) for x in (t.forwarded_ports or []) if str(x).isdigit())
 
             if t.enabled and t.state == "down" and "gre" in (t.last_error or "").lower():
@@ -152,7 +159,7 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
     def one(item):
         sid, name, node, facts, gre = item
         gre_bad = (bool(gre.get("links")) and not gre.get("ok")) or sid in gre_down       # the last GRE check failed, or a live tunnel of it is cut on the GRE link
-        row = {"id": sid, "name": name, "tunnels": load.get(sid, 0), "cpu": facts.get("cpu"), "ram": facts.get("ram"), "load1": facts.get("load1"), "cores": facts.get("cores") or 1,
+        row = {"id": sid, "name": name, "tunnels": load.get(sid, 0), "carried": load.get(("carries", sid), 0), "cpu": facts.get("cpu"), "ram": facts.get("ram"), "load1": facts.get("load1"), "cores": facts.get("cores") or 1,
                "gre_bad": gre_bad, "prev_cut": sid in prev}
 
         if sid in twin:

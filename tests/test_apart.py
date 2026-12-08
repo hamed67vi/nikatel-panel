@@ -48,6 +48,7 @@ def test_the_ranking_marks_the_iran_server_of_the_other_server_of_the_location(c
         db.add(Tunnel(name="tr3-ir1", type="backhaul", transport="tcpmux", iran_server_id=ids["ir1"], foreign_server_id=ids["TR3"], port=9901, forwarded_ports=[443], state="up"))
         db.add(Tunnel(name="nl-ir2", type="backhaul", transport="tcpmux", iran_server_id=ids["ir2"], foreign_server_id=ids["NL"], port=9902, forwarded_ports=[444], state="up"))
         db.add(Tunnel(name="tr3-ir2-sb", type="backhaul", transport="tcp", iran_server_id=ids["ir2"], foreign_server_id=ids["TR3"], port=9903, forwarded_ports=[445], state="up", enabled=False))
+        db.add(Tunnel(name="nl-ir3", type="backhaul", transport="tcpmux", iran_server_id=ids["ir3"], foreign_server_id=ids["NL"], port=9904, forwarded_ports=[446], state="up"))          # (every server carries one: the room decides between them, as this test means)
 
     monkeypatch.setattr(detect, "run_script", lambda node, name, params=None, timeout=30: "4 packets transmitted, 4 received, 0% packet loss\nrtt min/avg/max/mdev = 50/60/70/5 ms")
     r = detect.auto_iran(ids["TR2"], "8443")
