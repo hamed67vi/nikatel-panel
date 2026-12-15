@@ -413,9 +413,10 @@ def _places(ids) -> dict[int, tuple[str, int]]:
 
 
 def _tunnels_of(server_id: int) -> list[dict]:
+    """The tunnels of an Iran server. (1.69.355) The temporary tunnel of a server's replacement is left out: it has no ports of its own, so there is nothing to move - and as a protected one it would keep every DNS record here."""
     with session() as db:
         return [{"id": t.id, "name": t.name, "state": t.state, "ports": {int(x) for x in (t.forwarded_ports or []) if str(x).isdigit()}, "protected": is_protected(t)}
-                for t in db.scalars(select(Tunnel).where(Tunnel.iran_server_id == server_id, Tunnel.enabled.is_(True)))]
+                for t in db.scalars(select(Tunnel).where(Tunnel.iran_server_id == server_id, Tunnel.enabled.is_(True))) if not (t.record or {}).get("replace_temp")]
 
 
 def _fetch_records(ip: str) -> tuple[list[dict], str]:

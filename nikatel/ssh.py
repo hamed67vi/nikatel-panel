@@ -191,6 +191,16 @@ echo "ARCH=$(uname -m)"
 W=0; L=''; for fd in $(find /proc/[0-9]*/fd -lname '@BIN@' 2>/dev/null); do p=${fd%/fd/*}; [ "$p" = "$L" ] && continue; fl=$(awk '/^flags:/ {print $2}' "$p/fdinfo/${fd##*/}" 2>/dev/null); if [ -n "$fl" ] && [ $((8#$fl & 3)) -ne 0 ]; then W=$((W+1)); L=$p; fi; done; echo "WRITERS=$W"
 """, {"BIN": r"^/(usr/local/bin|opt/nikatel-xgw)/[A-Za-z0-9._-]{1,40}$"}),
 
+    # (1.69.355, services/replace.py) what is on a server besides what the panel knows, before another machine takes its place; only reads: "KEY <type> <key> <name>" per public SSH key that opens root's login,
+    # "ODD <n>" keys with options (not copied), "PORT <port> <program>" per TCP listener, "BOX <container> <image>" per running container
+    "replace_look": (r"""f="$HOME/.ssh/authorized_keys"; o=0
+[ -f "$f" ] && { awk '$1 ~ /^ssh-(ed25519|rsa)$/ { print "KEY", $1, $2, $3 }' "$f"; o=$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' | grep -vcE '^ssh-(ed25519|rsa) '); }
+echo "ODD ${o:-0}"
+ss -Hltnp 2>/dev/null | awk '{ n = $4; sub(/.*:/, "", n); p = "-"; if (match($0, /\(\("[^"]+"/)) { p = substr($0, RSTART + 3, RLENGTH - 4); gsub(/[^A-Za-z0-9._-]/, "_", p) } print "PORT", n, p }' | sort -u
+command -v docker >/dev/null 2>&1 && timeout 10 docker ps --format 'BOX {{.Names}} {{.Image}}' 2>/dev/null
+true
+""", {}),
+
     # what the BackPack / Paqet / Chisel builders must know about a server
     "simple_facts": (r"""echo "LISTEN=$(ss -ltnH 2>/dev/null | awk '{print $4}' | sed 's/.*://' | sort -un | tr '\n' ' ')"
 echo "LISTENU=$(ss -lunH 2>/dev/null | awk '{print $5}' | sed 's/.*://' | sort -un | tr '\n' ' ')"

@@ -71,6 +71,7 @@ from .services import (
     pulse,
     purpose,
     reachscout,
+    replace,
     report,
     reserveports,
     retypewatch,
@@ -167,7 +168,7 @@ class _BodyLimit:
 # that stays OPEN across an update can tell that it is old (services/webfiles.py, web/verwatch.js)
 _STAMPED = (
     "app.js", "analyst.js", "knowledge.js", "review.js", "outbound.js", "bale.js", "pg_common.js", "pg_access.js", "pg_nodes.js", "pg_srvnode.js", "pg_cores.js",
-    "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "lab.js", "logbox.js",
+    "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "replace.js", "lab.js", "logbox.js",
     "logbox.css", "verwatch.js", "i18n.fa.log.js", "costs.js", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css",
     "pg_usage.css", "pg_configs.css", "pg_kinds.css", "lab.css", "costs.css", "doctor.css", "fluid.css", "uikit.css", "login.css", "light.css", "app.css", "mobile.css",
     "mobile2.css", "early.js", "fluid.js", "i18n.js", "i18n.fa.ui.js", "i18n.fa.msg.js", "i18n.fa.doctor.js", "i18n.fa.ui2.js"
@@ -310,6 +311,7 @@ def _register_jobs() -> None:
     jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
     jobs.register("speedcap", speedcap.EVERY, speedcap.run)               # (1.69.352) an Iran server whose CPU stays full holds every connection of a user to a number of megabits, step by step, and lets go when it is calm: a few heavy downloads must not take the server from everybody
     jobs.register("detour", detour.EVERY, detour.run)                     # (1.69.353) the detours of the Iran servers that are cut from abroad: a port goes back to the server's own tunnel when that carries again, a port that leads nowhere is let go, rules a reboot took away are put again
+    jobs.register("replace", replace.EVERY, replace.run)                    # (1.69.355) the replacement of a server that a restart of the panel cut short goes on; a new node gets the old name back at night
     jobs.register("onward", onward.EVERY, onward.run)                     # (1.69.337) the onward ports of the chained tunnels: a unit that is gone is put again, a far server that does not answer is told, the tunnels that ride one are labelled
     jobs.register("hardening", hardening.EVERY, hardening.run)         # (1.69.341) Abuse rules and key-only SSH on every exit server by the Doctor itself, a new server too: one step on one server per run, checked, put back if a check fails (key-only: with a ten-minute revert timer on the server)
     jobs.register("dnsenc", dnsenc.EVERY, dnsenc.run)                   # (1.69.346) DNS is encrypted on every exit server by the Doctor itself, a new server too, and it heals / takes out what fails: one server per run, checked, fail-open on the server (services/dnsenc.py)

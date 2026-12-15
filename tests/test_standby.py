@@ -404,6 +404,29 @@ needs_shell = pytest.mark.skipif(shutil.which("bash") is None or shutil.which("p
 
 
 @needs_shell
+def test_the_redirect_of_a_replacement_stands_above_a_handover_and_survives_its_end(tmp_path):
+    """(1.69.355, services/replace.py) The users of a tunnel that is down ride its standby when its server is replaced: the real rules, in their real order."""
+    srv = Server_(tmp_path)
+
+    def first():
+        return next(r[2] for r in srv.rules() if r[0] == "nat" and "--dport 8072 " in r[2])
+
+    srv.action("standby_on", NAME="t-sb", MAP="8072:28072", PROTOS="tcp")
+    assert first().endswith("--to-ports 28072")
+    srv.action("standby_on", NAME="t-rp", MAP="8072:48072", PROTOS="tcp")
+    assert first().endswith("--to-ports 48072")          # new connections ride the temporary tunnel; those of the standby are open and stay where they are
+    before = srv.rules()
+    srv.action("standby_on", NAME="t-rp", MAP="8072:48072", PROTOS="tcp")
+    assert srv.rules() == before          # (put once more before the old tunnel is removed: nothing changes)
+    srv.action("standby_off", NAME="t-sb", PARK="0")          # `standby.let_go`
+    assert first().endswith("--to-ports 48072") and not any("t-sb" in r[2] for r in srv.rules())
+    srv.action("standby_off", NAME="t-rp", PARK="1")          # the ports are the tunnel's own again ...
+    assert first().endswith("-j RETURN")
+    srv.action("standby_on", NAME="t-rp", MAP="8072:48072", PROTOS="tcp")          # ... and it falls: back behind the redirect
+    assert first().endswith("--to-ports 48072")
+
+
+@needs_shell
 def test_the_handover_puts_tagged_redirects_again_and_again_and_takes_exactly_those_off(tmp_path):
     srv = Server_(tmp_path)
     assert srv.action("standby_on", NAME="de-sb", MAP="80:20080,443:20443", PROTOS="tcp").strip() == "STANDBY_ON de-sb 2"

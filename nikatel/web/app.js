@@ -12,7 +12,7 @@ const pct = (v, warn = 80, bad = 92) => v == null ? "—" : `<span class="bar"><
    so a slow page can no longer finish later and paint itself over the page the user moved to. Actions (POST/PUT/DELETE) and the progress polls are never cancelled. */
 let navCtl = new AbortController();
 const READ_MS = 60000;      // a read (GET) that is not answered in this time is a failed read (api())
-const KEEP_ALIVE = /^\/api\/(actions\/\d+|tunnel-test\/)/;
+const KEEP_ALIVE = /^\/api\/(actions\/\d+|tunnel-test\/|replace$)/;
 /* "while loading tunnels" / "while saving settings": what a failed request was doing, from its address */
 const API_NAMES = {tunnels: "tunnels", servers: "servers", configs: "configs", panels: "panels", shopbot: "the shop bot", settings: "settings", actions: "repairs", autopilot: "smart repair", events: "events", overview: "the dashboard", logs: "the logs", jobs: "the jobs", gateway: "the gateway", nodes: "the server tools", subscriptions: "subscriptions", engines: "the core versions", system: "the update", auth: "sign-in", alerts: "alerts", report: "the report", backup: "the backup", datacentres: "the data centres", radar: "the radar", maintenance: "maintenance windows", ai: "the AI"};
 function apiWhat(path, opts) {
@@ -754,7 +754,7 @@ window.closeModal = () => {
   hideModal();            // only the window goes: the page behind is left exactly as it is (what a window changes, it redraws itself)
   if (state.pageStale) { state.pageStale = false; setTimeout(() => { if (state.open == null && !state.build) refresh(); }, 280); }      // what was held back while the window was open
 };
-window.closeOrDock = () => { const m = $("#modal"), ov = m && m.firstElementChild; if (ov && ov.querySelector(".fx-line.run") && !ov.querySelector(".modal.repaircard")) {      /* (the window that only SHOWS what the Doctor does with a tunnel - tunRepairCard - has nothing to lose: it closes, and the row opens it again) */ minModal(); toast("It keeps working: its chip is at the bottom of the page"); return; } closeModal(); };      // (Close and Esc on a window that is still working put it in the bar; a click on the chip brings it back)
+window.closeOrDock = () => { const m = $("#modal"), ov = m && m.firstElementChild; if (ov && ov.querySelector(".fx-line.run") && !ov.querySelector(".modal.repaircard") && !ov.querySelector(".rp-win")) {      /* (the window that only SHOWS what the Doctor does with a tunnel - tunRepairCard - has nothing to lose: it closes, and the row opens it again; so does the window of a replacement - the button beside Add server opens it) */ minModal(); toast("It keeps working: its chip is at the bottom of the page"); return; } closeModal(); };      // (Close and Esc on a window that is still working put it in the bar; a click on the chip brings it back)
 document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#modal") && $("#modal").innerHTML && !$("#modal .modal.keep")) closeOrDock(); /* a form marked keep (Add account, the record form) stays until it is saved or its Close button is pressed */ });
 
 /* ---- dashboard */

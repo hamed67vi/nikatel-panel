@@ -25,7 +25,7 @@ QUIET = {"observe", "autopilot", "health", "speed", "quality", "checkall"}      
 LABELS = {
     "fix": "Repair of {}", "restart": "Restart of {}", "balance": "CPU balancing: {}", "standby": "Standby tunnel {}", "delete": "Removing {}", "create": "Creating {}",
     "build": "Building {}", "comeback": "Bringing {} back", "move": "Doctor's move: {}", "install": "Installing on {}", "outbound": "Outbound pool: {}", "pgnode": "PasarGuard node: {}",
-    "pgupdate": "PasarGuard update: {}", "retune": "Re-tuning {}", "tunnel_test": "Test of {}", "underuse": "Using spare capacity: {}", "speed": "Speed test of {}",
+    "pgupdate": "PasarGuard update: {}", "replace": "Replacing a server: {}", "retune": "Re-tuning {}", "tunnel_test": "Test of {}", "underuse": "Using spare capacity: {}", "speed": "Speed test of {}",
     "quality": "Quality test of {}", "health": "Health check of {}", "observe": "Smart repair watching {}", "autopilot": "Smart repair of {}", "checkall": "Checking every server {}",
 }
 _installed = False

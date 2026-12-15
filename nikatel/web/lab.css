@@ -1402,3 +1402,40 @@ html body #page .tcr-s button.tcr-b { flex: none; box-sizing: border-box; height
 html body #page .tcr-empty { padding: 12px 14px; font-size: 12.5px; color: var(--mut); }
 /* 1.69.333 - a card that has more rows than room scrolls inside its box, it never cuts a row (the box keeps `overflow: hidden` on the sides: the glow of a switch has its room, see test_switch_glow_room) */
 html body #page #eng-box { overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* 1.69.355 - "Replace server" beside "Add server" (web/replace.js): the quiet twin of the blue button, and its window (form -> plan -> steps). The bar keeps ONE row: the chips CPU and Tunnels give way to the new button earlier than before, then its label goes */
+html body #page .lab-bar button.lab-add.lab-rep { display: inline-flex; align-items: center; flex: none; background: var(--panel-2, rgba(255,255,255,.06)); background-image: none !important; border: 1px solid var(--line); color: var(--text); box-shadow: none; white-space: nowrap; }
+html body #page .lab-bar button.lab-add.lab-rep:hover { background: rgba(120,160,255,.16); }
+html body #page .lab-bar button.lab-add.lab-rep.run { border-color: rgba(47,123,255,.55); color: #9cc1ff; } html body #page .lab-bar button.lab-add.lab-rep.run .lab-ic { animation: rp-turn 2.4s linear infinite; }
+html body #page .lab-bar button.lab-add.lab-rep.bad { border-color: rgba(255,107,139,.5); color: #ff9db0; }
+html[data-mode="light"] body #page .lab-bar button.lab-add.lab-rep { background: #fff; color: #14213d; } html[data-mode="light"] body #page .lab-bar button.lab-add.lab-rep.run { color: #1a56c4; } html[data-mode="light"] body #page .lab-bar button.lab-add.lab-rep.bad { color: #b3264a; }
+.lab-rep .rp-n { font-variant-numeric: tabular-nums; opacity: .75; }
+@keyframes rp-turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { html body #page .lab-bar button.lab-add.lab-rep.run .lab-ic, .rp-steps li.now i { animation: none; } }
+@container labbar (max-width: 1330px) { .lab-chip.c-cpu { display: none; } }
+@container labbar (max-width: 1235px) { .lab-chip.c-tun { display: none; } }
+@container labbar (max-width: 1060px) { .lab-rep .lab-lb { display: none; } html body #page .lab-bar button.lab-add.lab-rep { padding: 0 10px; gap: 0; } }
+@container labbar (max-width: 780px) { .lab-add .lab-lb { display: none; } }
+@container labbar (max-width: 680px) { .lab-stats { display: none; } }
+html body #modal .modal.keep:has(.rp-win) { width: min(620px, 96vw); }
+.rp-win, .rp-win #rp-live { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.rp-more > summary { cursor: pointer; font-size: 12px; color: var(--mut); } .rp-more[open] > summary { margin-bottom: 8px; }
+.rp-last { display: inline-flex; flex-wrap: wrap; gap: 4px; font-size: 11.5px; min-width: 0; }
+.rp-head { display: grid; grid-template-columns: minmax(0, 1fr) 34px minmax(0, 1fr); align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel-2, rgba(255,255,255,.04)); direction: ltr; }
+.rp-head > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: center; } .rp-head small { color: var(--mut); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rp-head b { font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; }
+.rp-head > i { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: rgba(47,123,255,.16); color: #7fb0ff; } .rp-head > i svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rp-box { display: grid; gap: 4px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; } .rp-box > b { font-size: 13px; }
+.rp-box.bad { border-color: rgba(255,107,139,.4); background: rgba(255,107,139,.08); } .rp-box.warn { border-color: rgba(255,207,58,.35); background: rgba(255,207,58,.06); } .rp-box.ok { border-color: rgba(61,220,151,.38); background: rgba(61,220,151,.08); }
+.rp-list { display: grid; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.rp-row { display: grid; grid-template-columns: 130px minmax(0, auto) minmax(0, 1fr); align-items: baseline; gap: 4px 12px; padding: 9px 14px; font-size: 13px; } .rp-row + .rp-row { border-top: 1px solid var(--line); }
+.rp-row .rp-k { color: var(--mut); font-size: 12.5px; } .rp-row small { display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: 11.5px; min-width: 0; }
+.rp-t { padding: 1px 8px; border-radius: 999px; background: rgba(120,160,255,.12); color: var(--text); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; } .rp-t i { font-style: normal; color: var(--mut); } .rp-t.bad { background: rgba(255,107,139,.16); }
+html body #modal .rp-win label.rp-tick { display: flex; align-items: center; justify-content: flex-start; align-self: stretch; text-align: start; gap: 12px; font-size: 13px; line-height: 1.45; } html body #modal .rp-win label.rp-tick > span { display: grid; flex: 1 1 auto; min-width: 0; } .rp-tick input { flex: none; }
+.rp-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; } .rp-steps li { display: flex; align-items: center; gap: 10px; font-size: 13px; } .rp-steps li.wait { color: var(--mut); } .rp-steps li.now span { font-weight: 600; }
+.rp-steps li i { width: 15px; height: 15px; flex: none; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--line); } .rp-steps li.done i { border-color: var(--ok); background: var(--ok); } .rp-steps li.bad i { border-color: var(--bad); background: var(--bad); }
+.rp-steps li.now i { border-color: rgba(47,123,255,.3); border-top-color: #2f7bff; animation: rp-turn 1s linear infinite; }
+.rp-tuns { display: grid; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; } .rp-tr { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, 1.8fr) 44px; align-items: center; gap: 10px; padding: 7px 14px; font-size: 12.5px; } .rp-tr + .rp-tr { border-top: 1px solid var(--line); }
+.rp-tr > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .rp-tr > span { white-space: normal; } .rp-tr em { font-style: normal; font-variant-numeric: tabular-nums; text-align: end; color: var(--mut); } .rp-tr.done > span { color: var(--ok); } .rp-tr.wait { opacity: .6; } .rp-tr.now > span { color: #9cc1ff; }
+html[data-mode="light"] .rp-tr.now > span, html[data-mode="light"] .rp-head > i { color: #1a56c4; }
+.rp-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .rp-foot .sp { flex: 1; }
+.rp-log > summary { cursor: pointer; font-size: 12px; color: var(--mut); } .rp-log #rp-story { margin-top: 8px; max-height: 220px; overflow: auto; }
+@media (max-width: 560px) { .rp-row { grid-template-columns: 110px minmax(0, 1fr); } .rp-row small { grid-column: 1 / -1; } .rp-tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 40px; } .rp-tr > small { display: none; } }

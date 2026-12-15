@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.69.355 - Replace server: a new IP takes the place of a server, and everything on it moves by itself
+
+> به زبان ساده: کنار دکمهٔ Add server یک دکمهٔ Replace server آمده است. server قدیمی را انتخاب می‌کنید و فقط IP جدید را می‌دهید. panel اول نشان می‌دهد چه چیزهایی منتقل می‌شود، بعد خودش همه را جابه‌جا می‌کند: tunnel‌ها، node پاسارگارد، رکوردهای DNS، کلیدهای SSH و اسم server. اتصال باز هیچ مشتری بسته نمی‌شود مگر بعد از نیم ساعت انتظار. وسط کار می‌شود Stop زد و بعد Continue کرد.
+> In short: `services/replace.py` (job `replace`, settings key `replace`), `GET /api/replace`, `POST /api/replace/{plan,start,stop,continue,close}`, the read-only script `replace_look`, `web/replace.js`; `standby.reconcile` knows the redirects of a replacement.
+
+Asked by the owner on 2026-12-16, with a picture of the "Add server" button: an option there to replace a server - he gives only the IP, chooses the server that is to be replaced, and everything moves
+without trouble, from the tunnels to the rest. Until now this was done by hand with five scripts; seven foreign servers were replaced that way in four weeks.
+
+- **Where:** the button *Replace server* beside *Add server*, and *Replace this server…* in the menu of a server. One window from the first click to the end: the server and the new IP, *Check* (what moves,
+  what stands in the way; nothing is changed), *Replace*, then the steps tunnel by tunnel. The window can be closed; the button shows how far it is. The SSH password of the new server is asked only when the
+  panel's key is not on it yet, used once and kept nowhere.
+- **A foreign server, in order:** the new server is added as `<name>-new` and read, the SSH keys are copied; a PasarGuard node with the same core config, coefficient and limits is made; the Abuse rules (and
+  key-only SSH when the old one had it) are put on; every port the tunnels deliver to must answer there, or nothing is touched. Then each tunnel: a temporary tunnel to the new server is built beside it and
+  proved on every port, NEW connections are sent to it by the reviewed redirect of the standbys, the open ones are waited for (half an hour at the most), the old tunnel and its standby go, the tunnel is built
+  again under its own name on its own ports, and the redirect is let go. The first tunnel goes alone until its users have really arrived on the new server; then four at a time. Last the DNS records and hosts
+  that name the old address, a check, and the old node and server leave the panels while the new one takes the name.
+- **An Iran server:** the Doctor's own move of every tunnel with its DNS records, then the same end.
+- **When something goes wrong:** while the old tunnel stands everything goes back to it (unless it is down and the new way carries); after that the users stay on the temporary tunnel and *Continue* goes on from there.
+  A restart of the panel in any phase loses nothing. The Doctor repairs a tunnel in hand but does not move it, until its Iran server dies: then the failover has it within 30 seconds, as always.
+- **What it refuses:** the server the panel itself, a PasarGuard panel, the L2TP product, the probe, the Bale or the shop bot runs on; a protected tunnel; a tunnel the Doctor is moving; a server with a Marzban node
+  or with more than one node; lanes or a Trident on the tunnels; an address that is in the wrong country for the place.
+
+Also changed on the way: the two-minute check of the standbys' redirects (`standby.reconcile`) asks what is wanted after it has read each server, not once for the whole round - with the old answer it could put a redirect
+again that had just been let go; and the tunnels a replacement holds do not count as running smart repairs (`autopilot.repairs_now`).
+
+Not done: UDP users are not waited for (only open TCP connections are counted); nothing is cancelled at a provider; programs and containers the panel did not put there are named in the plan, never copied. The node gets its old name back between 4 and 7 in the morning (Tehran),
+because a new name restarts a node for a second. The whole way is proved in a model of both sides (`tests/test_replace.py`: every phase cut by a restart, users that do not arrive, types that do not build, Stop);
+it has not replaced a real server yet. The whole suite: 4534 passed and 22 skipped in four chunks, all green (the second chunk ran twice: the fixture of the new tests had missed the stop flag an earlier test leaves set).
+
 ## 1.69.354 - The quiet Iran servers are used too
 
 > به زبان ساده: وقتی panel یا Doctor برای یک tunnel دنبال server ایران می‌گردد، قبلاً چند درصد RAM بیشتر یا کمتر از تعداد tunnel مهم‌تر بود و یک server خالی پشت server‌های شلوغ‌تر می‌ماند. از این نسخه بین server‌هایی که خط خوب و جای کافی دارند، آن که tunnel کمتری دارد اول انتخاب می‌شود.

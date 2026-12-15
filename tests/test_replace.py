@@ -1,0 +1,923 @@
+"""Replace a server (1.69.355; services/replace.py): a new machine takes the place of a server of the panel. The owner, 2026-12-16: give only the IP, choose the server, and everything moves without trouble.
+
+The world of these tests is a small model of the two sides: tunnels are rows, the redirects of an Iran server are a dict, a build makes a row. What is proved: the customers' path is never taken away before the new one
+carries, a failure or a Stop puts everything back, and a restart of the panel at any phase loses nothing."""
+import os
+import re
+import shutil
+import subprocess
+import threading
+import time as real_time
+from pathlib import Path
+
+import pytest
+from sqlalchemy import select
+
+from nikatel import ssh
+from nikatel.config import get_settings
+from nikatel.db import session
+from nikatel.models import Server, Tunnel
+from nikatel.services import (
+    autopilot,
+    builder,
+    failover,
+    hardening,
+    nodes,
+    onboard,
+    pg_nodes,
+    replace,
+    standby,
+    tunnels,
+)
+from nikatel.services import settings as st
+
+WEB = Path(replace.__file__).parent.parent / "web"
+OLD, NEW = "203.0.113.50", "203.0.113.60"
+
+
+# ------------------------------------------------------------------ the pure helpers
+def test_the_ports_of_a_tunnel_and_the_ports_of_its_temporary_one():
+    assert replace.pairs_of("8072,1822=1820") == [(8072, 8072), (1822, 1820)]
+    assert replace.temp_ports([8072, 443], set()) == {8072: 48072, 443: 40443}
+    got = replace.temp_ports([8072], {48072, 18072})          # taken; and 38072 - 20000 is a standby's port of another tunnel
+    assert got[8072] not in (48072, 38072, 8072) and got[8072] % 10000 in (8072, 3072)
+    a = replace.temp_ports([8072, 18072], set())
+    assert len(set(a.values())) == 2
+
+    with pytest.raises(ValueError, match="no free port"):
+        replace.temp_ports([8072], {b + 8072 for b in replace.TEMP_BASES})
+
+
+def test_the_types_that_are_tried_and_the_names():
+    assert replace.temp_kinds("tcpmux")[0] == "bp:wss" and replace.temp_kinds("tcpmux")[-1] == "tcpmux"
+    assert replace.final_kinds("tcpmux", "bp:wssmux")[:2] == ["tcpmux", "bp:wssmux"] and len(set(replace.final_kinds("bp:wss", "bp:wss"))) == len(replace.final_kinds("bp:wss", "bp:wss"))
+    assert replace.temp_tunnel_name("de1-mobile02", set()) == "de1-mobile02-rp" and replace.temp_tunnel_name("de1-mobile0222", {"de1-mobile02-rp"}) == "de1-mobile02-rq"
+    assert len(replace.temp_tunnel_name("a" * 15, set())) == 15
+    assert replace.spare_name("DE1", "new", {"de1-NEW"}) == "DE1-new2"
+    assert replace.build_opts("tcpmux", {"kind": "tcpmux", "opts": {"mux_con": 8}}) == {"mux_con": 8} and replace.build_opts("bp:wss", {"kind": "tcpmux", "opts": {"mux_con": 8}}) == {}
+    assert replace.build_opts("bp:wss", {"kind": "bp:tcp", "protos": "tcp udp"}) == {"accept_udp": True}
+
+
+def test_what_the_look_at_a_server_says():
+    look = replace.parse_look("KEY ssh-ed25519 AAAAC3NzaC1lZDI1 hamed pc\nODD 1\nPORT 22 sshd\nPORT 8443 nginx\nPORT 1820 xray\nBOX shop-db mysql:8\nBOX pg-node x\n")
+    assert look["keys"] == ["ssh-ed25519 AAAAC3NzaC1lZDI1 hamed"] and look["odd_keys"] == 1 and look["ports"][8443] == "nginx"
+    assert replace.strangers(look) == ["container shop-db", "nginx"]
+    assert replace.clean_key("ssh-ed25519 " + "A" * 40 + " me@pc;rm") == "ssh-ed25519 " + "A" * 40 + " me@pc-rm" and replace.clean_key("ecdsa x y") == ""
+    assert replace.settled([9, 3, 0, 1]) and not replace.settled([0, 0]) and not replace.settled([0, None, 0])
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+def test_the_look_script_reads_the_keys_and_changes_nothing(tmp_path):
+    (tmp_path / ".ssh").mkdir()
+    f = tmp_path / ".ssh" / "authorized_keys"
+    f.write_text("# mine\nssh-ed25519 " + "B" * 60 + " pc\n\ncommand=\"x\" ssh-rsa " + "C" * 60 + " cron\n", encoding="utf-8")
+    body = ssh.SCRIPTS["replace_look"][0]
+    out = subprocess.run(["bash", "-c", body], env={**os.environ, "HOME": str(tmp_path)}, capture_output=True, text=True, timeout=30, check=False).stdout
+    look = replace.parse_look(out)
+    assert look["keys"] == ["ssh-ed25519 " + "B" * 60 + " pc"] and look["odd_keys"] == 1
+    assert not re.search(r"\brm\b|\bsed -i\b|\btee\b|>>|> ?[\"$/]", body.replace("2>/dev/null", "").replace(">/dev/null 2>&1", ""))
+
+
+# ------------------------------------------------------------------ the small world
+class World:
+    """The Iran servers' redirects, the open connections, and what was built and removed, in order."""
+
+    def __init__(self, monkeypatch):
+        self.log: list[tuple] = []
+        self.nat: dict[str, dict[str, str]] = {}          # Iran host -> {name of the redirect: "on" | "parked"}, the top of the chain first
+        self.cuts: list[tuple] = []          # the moments at which new connections of a tunnel's users led to nothing
+        self.stuck: set[str] = set()          # tunnels that an Iran server does not take away at the first try
+        self.shut: set[str] = set()          # tunnels that are up and carry nothing
+        self.bad_kinds: set[tuple[str, str]] = set()          # (tunnel name, kind) that do not come up
+        self.arrive = True
+        self.old_conns = 12
+        self.listen = {OLD: {22, 8072, 1820}, NEW: {22, 8072, 1820}}
+        self.res: dict[int, tuple[bool, list[str]]] = {}
+        self.dns = [{"account": "a", "account_name": "Arvan", "provider": "arvan", "domain": "example.test", "id": "r1", "name": "x", "fqdn": "x.example.test", "ip": OLD, "ips": [OLD], "ttl": 120, "cloud": False, "port": None}]
+        self.hook = None
+        self.mu = threading.RLock()
+        self.clock = threading.local()
+        self.own = real_time.time
+        m = monkeypatch
+        get_settings().read_only = False
+        m.setattr(replace.jobs, "stopping", lambda: False)          # (an earlier test that shut the app down leaves the flag set)
+        m.setattr(replace, "time", self)
+        m.setattr(replace, "_pause", self.pause)
+        m.setattr(replace, "_launch", lambda source: self.log.append(("launch", source)) or 7)
+        m.setattr(replace, "run_action", self.action)
+        m.setattr(standby, "run_action", self.action)
+        m.setattr(replace, "run_script", self.script)
+        m.setattr(standby, "run_script", self.script)
+        m.setattr(autopilot, "_build_kind", self.build)
+        m.setattr(autopilot, "_wait", lambda aid, limit=900: self.res[aid])
+        m.setattr(tunnels, "check_tunnel", lambda tid: None)
+        m.setattr(builder, "delete_tunnel", self.delete)
+        m.setattr(failover, "_open_conns", self.conns)
+        m.setattr(failover, "_notice", lambda text: self.log.append(("notice", text)))
+        m.setattr(failover, "_fetch_records", lambda ip: ([dict(r) for r in self.dns if r["ip"] == ip], ""))
+        m.setattr(failover, "_apply_record", self.record)
+        m.setattr(replace.dnsprov, "accounts", lambda: ["a"])
+        m.setattr(ssh, "fresh_login", lambda node: (True, ""))
+        m.setattr(nodes, "where", lambda host: {"role": "foreign", "country": "Germany", "country_code": "DE"})
+        m.setattr(nodes, "_pubkey", lambda: "ssh-ed25519 " + "P" * 40 + " panel")
+        m.setattr(onboard, "run", lambda sid, steps: {"read": "ok", "gre": "ok"})
+        m.setattr(hardening, "_do_abuse", lambda s: ("on", ""))
+        m.setattr(replace, "_own_addresses", lambda: {"127.0.0.1"})
+        m.setattr(pg_nodes, "by_server", dict)
+
+    # ---- the clock of services/replace.py: every thread has its own, so a worker that waits does not make another one's limit pass
+    def time(self):
+        return 1_800_000_000 + getattr(self.clock, "t", 0.0)
+
+    def pause(self, secs):
+        self.clock.t = getattr(self.clock, "t", 0.0) + secs
+        real_time.sleep(0.0005)
+
+    # ---- the servers
+    def action(self, node, name, params=None, timeout=0):
+        p = params or {}
+
+        with self.mu:
+            nat = self.nat.setdefault(node.host, {})
+
+            if name == "standby_on":
+                if nat.get(p["NAME"]) != "on":          # (-C || -I PREROUTING 1: one that stands keeps its place, a new one goes to the top)
+                    self.nat[node.host] = {p["NAME"]: "on", **{k: v for k, v in nat.items() if k != p["NAME"]}}
+
+                self.log.append(("on", p["NAME"], p["MAP"]))
+                self.look(node.host)
+                return f"STANDBY_ON {p['NAME']} {len(p['MAP'].split(',')) * len(p['PROTOS'].split())}"
+
+            if name == "standby_off":
+                if p["PARK"] == "1" and p["NAME"] in nat:          # (a RETURN at the top: it hides whatever stands below it)
+                    self.nat[node.host] = {p["NAME"]: "parked", **{k: v for k, v in nat.items() if k != p["NAME"]}}
+                else:
+                    nat.pop(p["NAME"], None)
+
+                self.log.append(("park" if p["PARK"] == "1" else "off", p["NAME"]))
+                self.look(node.host)
+                return f"STANDBY_OFF {p['NAME']} 0"
+
+            if name == "ports_carry":
+                with session() as db:
+                    dead = {int(x) for t in db.scalars(select(Tunnel)) if t.name in self.shut and t.iran.host == node.host for x in t.forwarded_ports}
+
+                return "".join(f"{'CLOSED' if int(x) in dead else 'CARRIES'} {x}\n" for x in p["CHECK"].split())
+
+            if name in ("other_remove", "remove_tunnel_files"):
+                self.log.append(("sweep", p["NAME"]))
+
+                if p["NAME"] in self.stuck:
+                    raise ssh.SSHError("Connection timed out")
+
+                return "ok"
+
+            if name == "add_pubkey":
+                self.log.append(("key", node.host, p["PUB"]))
+                return "ok"
+
+        raise AssertionError(name)
+
+    def script(self, node, name, params=None, timeout=0):
+        if name == "simple_facts":
+            return "LISTEN=" + " ".join(str(x) for x in self.listen.get(node.host, {22}))
+
+        if name == "replace_look":
+            return "KEY ssh-ed25519 " + "B" * 40 + " pc\nKEY ssh-ed25519 " + "P" * 40 + " panel\nODD 0\nPORT 22 sshd\n"
+
+        if name == "standby_list":
+            return "\n".join(self.nat.get(node.host, {}))
+
+        raise AssertionError(name)
+
+    def build(self, snap, iran_id, foreign_id, kind, opts=None):
+        if self.hook:
+            self.hook(snap["name"])
+
+        with self.mu:
+            aid = 1000 + len(self.res)
+            bad = (snap["name"], kind) in self.bad_kinds or (snap["name"], "*") in self.bad_kinds
+            self.res[aid] = (not bad, ["it does not come up"] if bad else ["built"])
+            self.log.append(("build", snap["name"], kind, snap["ports"], foreign_id))
+
+            if not bad:
+                with session() as db:
+                    assert db.scalar(select(Tunnel).where(Tunnel.name == snap["name"])) is None, "a name is never used twice"
+                    ports = [a for a, _ in replace.pairs_of(snap["ports"])]
+                    used = {int(x) for t in db.scalars(select(Tunnel).where(Tunnel.iran_server_id == iran_id)) for x in t.forwarded_ports}
+                    assert not used & set(ports), "a port is never used twice on one Iran server"
+                    db.add(Tunnel(name=snap["name"], type="backhaul", transport=kind, iran_server_id=iran_id, foreign_server_id=foreign_id, state="up", forwarded_ports=ports, record={"port_mapping": snap["ports"]}))
+
+            return aid
+
+    def delete(self, tid, keep_record=False, trash=False, skip_offline=False):
+        with self.mu, session() as db:
+            t = db.get(Tunnel, tid)
+            assert not (t.record or {}).get("protected"), f"{t.name} is protected"
+            self.log.append(("delete", t.name, t.foreign.host))
+            name, host = t.name, t.iran.host
+            db.delete(t)
+            db.flush()
+
+        self.look(host)
+        return [f"Iran: not removed (timeout) {name}", "foreign: removed"] if name in self.stuck else ["Iran: removed", "foreign: removed"]
+
+    def way(self, host, t):
+        """The tunnel that gets a new connection of the users of tunnel `t`: the first rule of the chain that is about it decides."""
+        for n, s in self.nat.get(host, {}).items():
+            if n in (f"{t}-rp", f"{t}-sb"):
+                return n if s == "on" else t
+
+        return t
+
+    def look(self, host):
+        with self.mu, session() as db:
+            for t in ("de1-ir1", "de1-ir2"):
+                if not any(host == x.iran.host for x in db.scalars(select(Tunnel).where(Tunnel.name.in_((t, f"{t}-rp", f"{t}-sb"))))):
+                    continue
+
+                row = db.scalar(select(Tunnel).where(Tunnel.name == self.way(host, t)))
+
+                if row is None or row.state != "up":
+                    self.cuts.append((t, self.way(host, t), list(self.log[-2:])))
+
+    def conns(self, tid):
+        """The users: twelve on an old tunnel, which leave by themselves once new connections go elsewhere; five arrive on a helper whose redirect stands."""
+        with session() as db:
+            t = db.get(Tunnel, tid)
+
+            if t is None:
+                return None
+
+            name, host, iran, state = t.name, t.foreign.host, t.iran.host, t.state
+
+        nat = self.nat.get(iran, {})
+
+        if state != "up":
+            return 0
+
+        if name.endswith("-sb"):          # (eight on a standby that has the ports, nobody on one that waits)
+            n = getattr(self.clock, f"c{tid}", 8 if nat.get(name) else 0)
+            setattr(self.clock, f"c{tid}", n if self.way(iran, name[:-3]) == name else max(0, n - 3))
+            return n
+
+        if name.endswith("-rp"):
+            return 5 if self.arrive and nat.get(name) == "on" else 0
+
+        if host != OLD or nat.get(f"{name}-rp") != "on":
+            return self.old_conns if host == OLD else 4
+
+        n = getattr(self.clock, f"c{tid}", self.old_conns)
+        setattr(self.clock, f"c{tid}", max(0, n - 6))
+        return n
+
+    def record(self, r, old, new):
+        self.log.append(("dns", r["fqdn"], new))
+
+        for x in self.dns:
+            if x["id"] == r["id"]:
+                x.update(ip=new, ips=[new])
+
+        return {"before": {"ip": old}}
+
+    # ---- what the tests ask
+    def at(self, *start):
+        return next(i for i, e in enumerate(self.log) if e[:len(start)] == start)
+
+    def go(self):
+        replace._work(7, replace._load()["id"])
+        return replace._load()
+
+
+@pytest.fixture
+def world(monkeypatch):
+    w = World(monkeypatch)
+    yield w
+    get_settings().read_only = True
+    autopilot._BUSY.clear()
+
+
+def _rows():
+    with session() as db:
+        i1, i2 = Server(name="ir1", host="203.0.113.5", role="iran", online=True), Server(name="ir2", host="203.0.113.9", role="iran", online=True)
+        f1, f2 = Server(name="DE1", host=OLD, role="foreign", online=True), Server(name="FR", host="203.0.113.70", role="foreign", online=True)
+        db.add_all([i1, i2, f1, f2])
+        db.flush()
+        a = Tunnel(name="de1-ir1", type="backhaul", transport="tcpmux", iran_server_id=i1.id, foreign_server_id=f1.id, state="up", forwarded_ports=[8072], record={"port_mapping": "8072", "custom_name": True})
+        b = Tunnel(name="de1-ir2", type="backhaul", transport="tcpmux", iran_server_id=i2.id, foreign_server_id=f1.id, state="up", forwarded_ports=[1822], record={"port_mapping": "1822=1820"})
+        c = Tunnel(name="fr-ir1", type="backhaul", transport="tcpmux", iran_server_id=i1.id, foreign_server_id=f2.id, state="up", forwarded_ports=[9001], record={"port_mapping": "9001"})
+        db.add_all([a, b, c])
+        db.flush()
+        return {"ir1": i1.id, "ir2": i2.id, "de1": f1.id, "fr": f2.id, "a": a.id, "b": b.id}
+
+
+def _standby_of(world, ids):
+    """de1-ir1 is down and its users ride its standby (to the OLD server), as on an evening when its type is filtered."""
+    with session() as db:
+        db.get(Tunnel, ids["a"]).state = "down"
+        s = Tunnel(name="de1-ir1-sb", type="chisel", transport="", iran_server_id=ids["ir1"], foreign_server_id=ids["de1"], state="up", enabled=False, forwarded_ports=[28072],
+                   record={"standby_of": "de1-ir1", "port_mapping": "28072:8072", "kind": "chisel", "use": {"since": 1, "map": "8072:28072", "protos": "tcp", "move": "", "iran_id": ids["ir1"]}})
+        db.add(s)
+
+    world.nat["203.0.113.5"] = {"de1-ir1-sb": "on"}
+    st.put("standby", {"marked": {"de1-ir1": {"since": 1}}, "touched": [ids["ir1"]]})
+
+
+def _state(name, state):
+    with session() as db:
+        db.scalar(select(Tunnel).where(Tunnel.name == name)).state = state
+
+
+def _tunnels():
+    with session() as db:
+        return {t.name: (t.foreign.host, list(t.forwarded_ports), dict(t.record or {})) for t in db.scalars(select(Tunnel))}
+
+
+def _servers():
+    with session() as db:
+        return {s.name: s.host for s in db.scalars(select(Server))}
+
+
+# ------------------------------------------------------------------ the plan
+def test_the_plan_says_what_moves_and_changes_nothing(world):
+    ids = _rows()
+    p = replace.plan(ids["de1"], NEW)
+    assert p["ok"] and not p["problems"] and [t["name"] for t in p["tunnels"]] == ["de1-ir1", "de1-ir2"] and p["tunnels"][0]["conns"] == 12
+    assert p["dns"] == [{"fqdn": "x.example.test", "account": "Arvan"}] and p["keys"] == 2 and not p["new"]["needs_password"]
+    assert any("no PasarGuard node" in w for w in p["warnings"])
+    assert world.log == [] and not replace.state()["run"] and len(_servers()) == 4
+
+
+def test_what_stands_in_the_way_is_said_before_anything_starts(world, monkeypatch):
+    ids = _rows()
+
+    def why(host=NEW):
+        return " ".join(replace.plan(ids["de1"], host)["problems"])
+
+    assert "address the server has now" in why(OLD)
+    assert "carries tunnels of its own" in why("203.0.113.70")
+    assert "an Iran server: it cannot take the place" in why("203.0.113.5")
+
+    with pytest.raises(ValueError, match="IPv4"):
+        replace.plan(ids["de1"], "new.example.test")
+
+    st.put("l2tp", {"exit_id": ids["de1"]})
+    assert "L2TP" in why()
+    st.put("l2tp", {"exit_id": None})
+
+    with session() as db:
+        db.get(Tunnel, ids["a"]).record = {"port_mapping": "8072", "protected": True}
+
+    assert "is protected" in why()
+
+    with session() as db:
+        db.get(Tunnel, ids["a"]).record = {"port_mapping": "8072"}
+        db.get(Server, ids["ir2"]).online = False
+
+    assert "ir2 of the tunnel de1-ir2 is off" in why()
+    monkeypatch.setattr(ssh, "fresh_login", lambda node: (False, "ssh: connect to host x port 22: Connection timed out"))
+    assert "does not answer on SSH port 22" in why()
+    monkeypatch.setattr(ssh, "fresh_login", lambda node: (False, "root@x: Permission denied (publickey,password)."))
+    assert replace.plan(ids["de1"], NEW)["new"]["needs_password"] is True
+    monkeypatch.setattr(replace, "_own_addresses", lambda: {OLD})
+    assert "this panel runs on" in why()
+
+
+def test_a_wrong_password_leaves_no_server_behind(world, monkeypatch):
+    from nikatel.api import servers as api
+
+    ids = _rows()
+    monkeypatch.setattr(ssh, "fresh_login", lambda node: (False, "Permission denied"))
+    monkeypatch.setattr(api, "drop_known_host", lambda host, port: None)
+
+    with pytest.raises(ValueError, match="type its SSH password"):
+        replace.start(ids["de1"], NEW)
+
+    def wrong(sid, password):
+        raise RuntimeError("wrong user or password")
+
+    monkeypatch.setattr(nodes, "connect", wrong)
+
+    with pytest.raises(RuntimeError, match="wrong user or password"):
+        replace.start(ids["de1"], NEW, "nope")
+
+    assert set(_servers()) == {"ir1", "ir2", "DE1", "FR"} and replace.state()["run"] is None
+
+
+# ------------------------------------------------------------------ the whole way
+def test_a_foreign_server_is_replaced_and_its_customers_always_have_a_way(world):
+    ids = _rows()
+    st.put("standby", {"optout": {"de1-ir2": 5}})          # (the owner had switched the standby of this one off)
+    out = replace.start(ids["de1"], NEW)
+    assert out["run"]["status"] == "running" and _servers()["DE1-new"] == NEW and world.log == [("launch", "manual")]
+    run = world.go()
+    assert run["status"] == "done", run["why"]
+    assert _servers() == {"ir1": "203.0.113.5", "ir2": "203.0.113.9", "FR": "203.0.113.70", "DE1": NEW}          # the new machine has the name, the old one is gone
+    rows = _tunnels()
+    assert set(rows) == {"de1-ir1", "de1-ir2", "fr-ir1"}
+    assert rows["de1-ir1"][:2] == (NEW, [8072]) and rows["de1-ir2"][:2] == (NEW, [1822]) and replace.pairs_of(rows["de1-ir2"][2]["port_mapping"]) == [(1822, 1820)]
+    assert rows["de1-ir1"][2].get("custom_name") and not any(k in rec for _, _, rec in rows.values() for k in ("protected", "replace_guard", "replace_temp"))
+
+    for t, tmp in (("de1-ir1", "de1-ir1-rp"), ("de1-ir2", "de1-ir2-rp")):
+        order = [world.at("build", tmp), world.at("on", tmp), world.at("delete", t), world.at("build", t), world.at("park", tmp), world.at("off", tmp), world.at("delete", tmp)]
+        assert order == sorted(order), world.log          # helper up -> redirect -> old one away -> its own ports again -> redirect let go -> helper away
+
+    assert not any(world.nat.values()) and world.cuts == []
+    assert world.at("dns", "x.example.test", NEW) > world.at("delete", "de1-ir2-rp") and ("key", NEW, "ssh-ed25519 " + "B" * 40 + " pc") in world.log
+    assert not any(e[0] == "key" and "P" * 40 in e[2] for e in world.log)          # (the panel's own key is there already)
+    assert set(st.get("standby")["optout"]) == {"de1-ir2"}          # what the owner had switched off stays off; the helpers leave no mark
+    assert autopilot._BUSY == {} and failover._state()["dns_log"][-1]["new"] == NEW
+    replace.close()
+    assert replace.state()["run"] is None and replace.state()["history"][0]["to"] == NEW
+
+
+def test_the_first_tunnel_goes_alone_until_its_users_have_arrived(world):
+    ids = _rows()
+    world.arrive = False          # nobody comes through the new server
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "not one new connection came" in run["why"]
+    assert not any(e[0] == "build" and e[1].startswith("de1-ir2") for e in world.log)          # the second one was never touched
+    rows = _tunnels()
+    assert rows["de1-ir1"][0] == OLD and rows["de1-ir2"][0] == OLD and not any(n.endswith("-rp") for n in rows) and world.nat["203.0.113.5"] == {}
+    assert not any(e[0] == "delete" and not e[1].endswith("-rp") for e in world.log) and _servers()["DE1"] == OLD
+    assert not any(rec.get("protected") for _, _, rec in rows.values()) and [i["phase"] for i in run["items"]] == ["wait", "wait"]
+    world.arrive = True
+    replace.resume()
+    assert world.go()["status"] == "done" and _servers()["DE1"] == NEW
+
+
+def test_stop_while_the_old_tunnel_still_stands_puts_it_back(world, monkeypatch):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    real = replace._ph_drain
+
+    def on_drain(aid, it):
+        if not replace._load().get("stop"):
+            replace.stop()
+
+        real(aid, it)
+
+    monkeypatch.setitem(replace._PHASE, "drain", on_drain)
+    run = world.go()
+    assert run["status"] == "stopped" and "stopped by you" in run["why"] and not run["stop"]
+    rows = _tunnels()
+    assert set(rows) == {"de1-ir1", "de1-ir2", "fr-ir1"} and rows["de1-ir1"][0] == OLD and not any(world.nat.values()) and world.cuts == []
+    replace.close()
+    assert replace.state()["run"] is None and replace.state()["history"][0]["status"] == "stopped" and _servers()["DE1-new"] == NEW          # (both servers stay in the list)
+
+
+@pytest.mark.parametrize("phase", ["build", "switch", "drain", "remove", "final", "back", "clean"])
+def test_a_restart_of_the_panel_in_any_phase_loses_nothing(world, monkeypatch, phase):
+    """The panel goes away right AFTER the work of the phase was done but before it was written down: the phase runs again after the start."""
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    real, done = replace._PHASE[phase], []
+
+    def cut(aid, it):
+        real(aid, it)
+
+        if not done:
+            done.append(it["name"])
+            raise replace.Interrupted
+
+    monkeypatch.setitem(replace._PHASE, phase, cut)
+    run = world.go()
+    assert run["status"] == "running" and done
+    launched = []
+    monkeypatch.setattr(replace, "_launch", launched.append)
+    replace.run()
+    assert launched == ["auto"]          # the job takes it up
+    assert world.go()["status"] == "done", replace._load()["why"]
+    rows = _tunnels()
+    assert set(rows) == {"de1-ir1", "de1-ir2", "fr-ir1"} and rows["de1-ir1"][:2] == (NEW, [8072]) and rows["de1-ir2"][:2] == (NEW, [1822]) and not any(world.nat.values()) and world.cuts == []
+
+
+def test_when_the_tunnel_cannot_be_built_again_the_users_stay_on_the_helper_and_continue_finishes_it(world):
+    ids = _rows()
+    world.bad_kinds = {("de1-ir1", "*")}
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "1 of 2 tunnels are on the new server; de1-ir1 not yet" in run["why"]          # the other one was finished all the same
+    assert world.nat["203.0.113.5"] == {"de1-ir1-rp": "on"} and _tunnels()["de1-ir1-rp"][0] == NEW and _servers()["DE1"] == OLD
+    wanted, _ = replace.redirects()
+    assert wanted == {ids["ir1"]: {"de1-ir1-rp": {"name": "de1-ir1-rp", "use": {"map": "8072:48072", "protos": "tcp"}}}}
+
+    with pytest.raises(ValueError, match="stand on a temporary tunnel"):
+        replace.close()
+
+    world.bad_kinds = {("de1-ir1", "tcpmux")}          # its own type does not pass, the one that carried the users does
+    replace.resume()
+    assert world.go()["status"] == "done"
+    assert _tunnels()["de1-ir1"][0] == NEW and ("build", "de1-ir1", "bp:wss", "8072=8072", replace._load()["new"]["id"]) in world.log
+
+
+def test_no_tunnel_is_touched_when_the_new_server_does_not_answer_on_a_port(world):
+    ids = _rows()
+    world.listen[NEW] = {22, 8072}
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "port 1820 of the new server" in run["why"] and run["step"] == "ports"
+    assert not any(e[0] in ("build", "on", "delete") for e in world.log)
+    world.listen[OLD] = {22, 8072}          # (a port that is dead on the old one too does not hold it back)
+    replace.resume()
+    assert world.go()["status"] == "done"
+
+
+def test_a_server_that_is_off_is_replaced_too(world):
+    ids = _rows()
+
+    with session() as db:
+        db.get(Server, ids["de1"]).online = False
+
+    world.old_conns = 0
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done" and _servers()["DE1"] == NEW
+
+
+def test_the_doctor_repairs_but_never_moves_them_meanwhile(world):
+    ids = _rows()
+    seen = []
+
+    def look(name):
+        if name == "de1-ir1-rp":
+            with session() as db:
+                seen.append((autopilot._BUSY.get("de1-ir1"), (db.get(Tunnel, ids["a"]).record or {}).get("protected"), (db.get(Tunnel, ids["b"]).record or {}).get("replace_guard")))
+
+    world.hook = look
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done" and seen == [(7, True, None)]          # (the one that still waits for its turn is the Doctor's as always: moved when its Iran server is cut)
+    assert "de1-ir1" not in autopilot._BUSY
+    autopilot._BUSY["replace DE1"] = 7          # (the story of the replacement itself is not "a tunnel that is being repaired")
+    assert "replace DE1" not in autopilot.repairing_names() and "DE1" not in autopilot.repairing_names()
+
+
+def test_a_tunnel_that_was_moved_while_it_waited_is_taken_where_it_is_now(world):
+    ids = _rows()
+
+    def moved(name):
+        if name == "de1-ir1-rp" and not any(e[0] == "moved" for e in world.log):          # the Doctor moves the second one to ir1 while the first one is in hand: another row, another Iran server
+            world.log.append(("moved",))
+
+            with session() as db:
+                db.delete(db.get(Tunnel, ids["b"]))
+                db.flush()
+                db.add(Tunnel(name="de1-ir2", type="backhaul", transport="tcpmux", iran_server_id=ids["ir1"], foreign_server_id=ids["de1"], state="up", forwarded_ports=[1822], record={"port_mapping": "1822=1820"}))
+
+    world.hook = moved
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+
+    if run["status"] == "failed":          # (its turn had come with the old list in hand: said, and Continue takes it from where it is)
+        assert "press Continue" in run["why"]
+        replace.resume()
+        run = world.go()
+
+    assert run["status"] == "done", run["why"]
+    with session() as db:
+        t = db.scalar(select(Tunnel).where(Tunnel.name == "de1-ir2"))
+        assert t.foreign.host == NEW and t.iran_server_id == ids["ir1"] and t.forwarded_ports == [1822]
+
+
+def test_a_tunnel_the_doctor_is_moving_is_not_touched(world):
+    ids = _rows()
+    st.put("failover", {"finish": [{"id": "x-1", "items": [{"old": 5, "temp": "de1-ir2-mv", "name": "de1-ir2"}]}]})
+    assert "The Doctor is moving the tunnel de1-ir2" in " ".join(replace.plan(ids["de1"], NEW)["problems"])
+    st.put("failover", {"finish": []})
+    st.put("onward", {"routes": {"1:2": {"via": ids["fr"], "to": ids["de1"], "host": OLD}}})
+    assert "onward ports" in " ".join(replace.plan(ids["de1"], NEW)["problems"])
+
+
+def test_the_reconcile_of_the_standbys_knows_the_redirects_of_a_replacement(world, monkeypatch):
+    ids = _rows()
+    monkeypatch.setattr(standby, "parse_list", lambda out: {n: {} for n in out.split()})
+    st.put("standby", {"touched": [ids["ir1"]]})
+    item = {"old_id": ids["a"], "name": "de1-ir1", "iran": "ir1", "iran_id": ids["ir1"], "temp": "de1-ir1-rp", "map": "8072:48072", "protos": "tcp"}
+    st.put("replace", {"run": {"id": "x", "status": "running", "role": "foreign", "items": [{**item, "phase": "drain"}]}})
+    standby.reconcile()
+    assert world.nat["203.0.113.5"] == {"de1-ir1-rp": "on"}          # gone from the server: put again
+    world.log.clear()
+    standby.reconcile()
+    assert world.log == []          # it stands and it is wanted
+    st.put("replace", {"run": {"id": "x", "status": "running", "role": "foreign", "items": [{**item, "phase": "clean"}]}})
+    standby.reconcile()
+    assert world.log == []          # parked rules keep open connections alive: not taken off under them
+    st.put("replace", {"run": {}})
+    standby.reconcile()
+    assert world.log == [("off", "de1-ir1-rp")]
+
+
+def test_users_who_ride_the_standby_of_a_tunnel_that_is_down_are_never_cut(world):
+    """(the review before the release) The standby was taken away BEFORE the redirect was put: its users fell back on the dead tunnel until the rest was done."""
+    ids = _rows()
+    _standby_of(world, ids)
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done", replace._load()["why"]
+    assert world.cuts == [] and world.at("on", "de1-ir1-rp") < world.at("off", "de1-ir1-sb") < world.at("delete", "de1-ir1-sb") < world.at("delete", "de1-ir1")
+    assert not any(e == ("park", "de1-ir1-sb") for e in world.log)          # (a parked rule would sit above the redirect and send them to the dead tunnel)
+    assert set(_tunnels()) == {"de1-ir1", "de1-ir2", "fr-ir1"} and not any(world.nat.values())
+    assert "de1-ir1" in st.get("standby")["marked"] and not st.get("standby")["optout"]          # it had a standby: it gets one again
+
+
+def test_a_stop_does_not_send_users_back_to_a_tunnel_that_is_down(world, monkeypatch):
+    ids = _rows()
+    _standby_of(world, ids)
+    replace.start(ids["de1"], NEW)
+    real, once = replace._ph_drain, []
+
+    def on_drain(aid, it):
+        if not once:
+            once.append(1)
+            replace.stop()
+
+        real(aid, it)
+
+    monkeypatch.setitem(replace._PHASE, "drain", on_drain)
+    run = world.go()
+    assert run["status"] == "stopped" and run["items"][0]["phase"] == "drain" and world.way("203.0.113.5", "de1-ir1") == "de1-ir1-rp" and world.cuts == []
+    assert any(e[0] == "notice" and "press Continue soon" in e[1] for e in world.log) and replace.state()["run"]["past"] is True and standby_hands_off()
+
+    with pytest.raises(ValueError, match="stand on a temporary tunnel"):
+        replace.close()
+
+    replace.resume()
+    assert world.go()["status"] == "done" and world.cuts == []
+
+
+def standby_hands_off():
+    return replace.holds("de1-ir1") and not replace.holds("de1-ir2") and not replace.holds("fr-ir1")
+
+
+def test_when_nobody_arrives_the_users_of_the_standby_have_it_back(world, monkeypatch):
+    ids = _rows()
+    _standby_of(world, ids)
+    world.arrive = False
+    real = world.conns
+    monkeypatch.setattr(failover, "_open_conns", lambda tid: 14 if tid == ids["a"] else real(tid))          # (busy enough to be asked for the proof)
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "not one new connection" in run["why"] and run["items"][0]["phase"] == "wait"
+    assert world.nat["203.0.113.5"] == {"de1-ir1-sb": "on"} and world.cuts == [] and set(_tunnels()) == {"de1-ir1", "de1-ir1-sb", "de1-ir2", "fr-ir1"}
+    assert "de1-ir1" in st.get("standby")["marked"]
+
+
+def test_a_tunnel_whose_iran_server_dies_is_the_failovers_again_at_once(world, monkeypatch):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    seen = []
+
+    def dies(aid, it):
+        with session() as db:
+            db.get(Server, it["iran_id"]).online = False
+
+        assert _tunnels()[it["name"]][2].get("protected")
+        replace._LIVE.add(replace._load()["id"])
+        replace.run()          # the job: it does not wait for the worker, which may hang on the dead server for minutes
+        replace._LIVE.clear()
+        seen.append(_tunnels()[it["name"]][2].get("protected"))
+        seen.append([t["name"] for t in failover._tunnels_of(it["iran_id"])])          # the helper is nothing to move, and it must not hold the DNS records back
+        raise replace.Halt("the Iran server does not answer")
+
+    monkeypatch.setitem(replace._PHASE, "drain", dies)
+    run = world.go()
+    assert run["status"] == "failed" and seen[:2] == [None, ["de1-ir1", "fr-ir1"]], seen
+    assert run["items"][0]["phase"] == "wait" and "de1-ir1-rp" not in _tunnels() and not any(e[0] in ("off", "park") for e in world.log)          # put back without asking the dead server anything
+    assert not any(rec.get("protected") for _, _, rec in _tunnels().values())
+    assert world.nat["203.0.113.5"] == {"de1-ir1-rp": "on"} and replace.redirects() == ({}, set())          # the rules go when the server is back: nobody asks for them (`standby.reconcile`)
+    replace.close()
+    assert replace.state()["run"] is None
+
+
+def test_the_redirect_is_put_once_more_before_the_old_tunnel_goes(world, monkeypatch):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    real = replace._ph_remove
+
+    def flushed(aid, it):
+        world.nat["203.0.113.5"] = {}          # somebody flushed the firewall of the Iran server
+        real(aid, it)
+
+    monkeypatch.setitem(replace._PHASE, "remove", flushed)
+    assert world.go()["status"] == "done" and world.cuts == []
+
+
+@pytest.mark.parametrize("phase", ["back", "clean"])
+def test_a_tunnel_that_falls_on_its_own_ports_is_built_again_behind_the_redirect(world, monkeypatch, phase):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    real, once = replace._PHASE[phase], []
+
+    def falls(aid, it):
+        if it["name"] == "de1-ir1" and not once:
+            once.append(1)
+            _state("de1-ir1", "down")
+
+        real(aid, it)
+
+    monkeypatch.setitem(replace._PHASE, phase, falls)
+    assert world.go()["status"] == "done", replace._load()["why"]
+    assert [e[1] for e in world.log if e[0] == "build"].count("de1-ir1") == 2 and _tunnels()["de1-ir1"][0] == NEW and not any(world.nat.values())
+    assert world.cuts == []          # (the way back to the temporary tunnel comes before anything is removed)
+
+
+def test_a_tunnel_that_is_up_but_carries_nothing_does_not_get_the_users(world):
+    ids = _rows()
+    world.shut = {"de1-ir1"}
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "carries nothing" in run["why"] and world.way("203.0.113.5", "de1-ir1") == "de1-ir1-rp" and world.cuts == []
+
+
+def test_what_an_iran_server_did_not_take_away_is_taken_away_before_anything_is_built_on_its_ports(world):
+    ids = _rows()
+    world.stuck = {"de1-ir1"}
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "keeps its ports there" in run["why"] and run["items"][0]["phase"] == "remove" and run["items"][0]["sweep"]["action"] == "remove_tunnel_files"
+    assert not any(e[:2] == ("build", "de1-ir1") for e in world.log) and world.way("203.0.113.5", "de1-ir1") == "de1-ir1-rp"
+    world.stuck = set()
+    replace.resume()
+    assert world.go()["status"] == "done" and world.log.count(("sweep", "de1-ir1")) == 5 and world.cuts == []
+
+
+def test_a_finished_tunnel_that_got_another_id_meanwhile_is_not_missed(world, monkeypatch):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    real = replace._check
+
+    def swapped(aid):          # the Doctor gave it another type while the others were in hand: another row with the same name
+        with session() as db:
+            t = db.scalar(select(Tunnel).where(Tunnel.name == "de1-ir1"))
+            row = {"name": t.name, "type": "backhaul", "transport": "wssmux", "iran_server_id": t.iran_server_id, "foreign_server_id": t.foreign_server_id, "state": "up", "forwarded_ports": list(t.forwarded_ports), "record": dict(t.record or {})}
+            db.delete(t)
+            db.flush()
+            db.add(Tunnel(id=900, **row))
+
+        real(aid)
+
+    monkeypatch.setitem(replace._RUN, "check", swapped)
+    assert world.go()["status"] == "done", replace._load()["why"]
+
+
+def test_the_reconcile_asks_what_is_wanted_after_it_has_read_the_server(world, monkeypatch):
+    """The round over all servers takes minutes: with the answer of its beginning it put a redirect again that had just been let go."""
+    ids = _rows()
+    monkeypatch.setattr(standby, "parse_list", lambda out: {n: {} for n in out.split()})
+    st.put("standby", {"touched": [ids["ir1"]]})
+    item = {"old_id": ids["a"], "name": "de1-ir1", "iran": "ir1", "iran_id": ids["ir1"], "temp": "de1-ir1-rp", "map": "8072:48072", "protos": "tcp"}
+    st.put("replace", {"run": {"id": "x", "status": "running", "role": "foreign", "items": [{**item, "phase": "final"}]}})
+
+    def read(node, name, params=None, timeout=0):
+        st.put("replace", {"run": {"id": "x", "status": "running", "role": "foreign", "items": [{**item, "phase": "back"}]}})          # it goes on while the server is being read
+        return ""
+
+    monkeypatch.setattr(standby, "run_script", read)
+    standby.reconcile()
+    assert world.log == []
+    _standby_of(world, ids)          # and the standby of a tunnel in hand: its redirect is gone from the server on purpose, or still stands under ours
+    world.nat["203.0.113.5"] = {}
+    standby.reconcile()
+    assert world.log == []
+    st.put("replace", {"run": {}})
+    monkeypatch.setattr(standby, "run_script", lambda node, name, params=None, timeout=0: "")
+    standby.reconcile()
+    assert world.log == [("on", "de1-ir1-sb", "8072:28072")]          # (nobody has it in hand: a handover whose redirect is gone is put again, as always)
+
+
+def test_the_smart_repair_of_other_tunnels_goes_on_during_a_replacement():
+    autopilot._BUSY.clear()
+
+    try:
+        autopilot._BUSY.update({"replace DE1": 7, "a": 7, "b": 7, "c": 7, "d": 7})
+        assert autopilot.repairs_now() == 0
+        autopilot._BUSY["e"] = 8
+        assert autopilot.repairs_now() == 1
+    finally:
+        autopilot._BUSY.clear()
+
+
+def test_a_finished_run_that_was_never_closed_is_in_the_history(world):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done" and replace.state()["history"] == []
+    replace.start(ids["fr"], "203.0.113.99")
+    assert [h["to"] for h in replace.state()["history"]] == [NEW] and replace.state()["run"]["old"]["name"] == "FR"
+
+
+def test_the_node_goes_with_its_server_and_gets_its_name_back_at_night(world, monkeypatch):
+    from nikatel.services import panels
+
+    ids = _rows()
+    all_nodes = {5: {"id": 5, "name": "DE1", "address": OLD, "status": "connected", "core_config_id": 3, "usage_coefficient": 0.5, "data_limit": 0, "keep_alive": 60}}
+    edits = []
+    monkeypatch.setattr(panels, "cred_for", lambda pid: {"id": pid})
+    monkeypatch.setattr(pg_nodes, "by_server", lambda: {ids["de1"]: [{"panel_id": 1, "panel": "Main", "type": "pasarguard", "node_id": 5, "name": "DE1", "status": "connected"}]})
+    monkeypatch.setattr(pg_nodes, "public_node", lambda raw: {**raw, "coefficient": raw["usage_coefficient"]})
+    monkeypatch.setattr(pg_nodes, "_node_raw", lambda c, nid: dict(all_nodes[nid]))
+    monkeypatch.setattr(pg_nodes, "_nodes_raw", lambda c: [dict(n) for n in all_nodes.values()])
+    monkeypatch.setattr(pg_nodes, "_node_on", lambda c, s: (list(all_nodes.values()), next((pg_nodes.public_node(n) for n in all_nodes.values() if n["address"] == s["host"]), None), []))
+    monkeypatch.setattr(pg_nodes, "_wait_connected", lambda c, nid, limit=None: {"status": "connected"})
+
+    def make(c, sid, opts):
+        all_nodes[9] = {"id": 9, "name": opts["name"], "address": NEW, "status": "connected", "core_config_id": opts["core_config_id"], "usage_coefficient": opts["usage_coefficient"], "data_limit": 0, "keep_alive": 30}
+        world.res[500] = (True, ["connected"])
+        return 500
+
+    def edit(c, nid, ch):
+        edits.append((nid, ch))
+        all_nodes[nid].update(ch)
+
+    monkeypatch.setattr(pg_nodes, "make_start", make)
+    monkeypatch.setattr(pg_nodes, "node_edit", edit)
+    monkeypatch.setattr(pg_nodes, "node_delete", lambda c, nid, confirm: {"deleted": all_nodes.pop(nid)["name"]})
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done", replace._load()["why"]
+    assert list(all_nodes) == [9] and all_nodes[9]["core_config_id"] == 3 and all_nodes[9]["usage_coefficient"] == 0.5 and edits == [(9, {"keep_alive": 60})]
+    assert all_nodes[9]["name"] == "DE1-new" and replace.state()["late"] == [{"name": "DE1", "now": "DE1-new"}]
+    day = 1_800_000_000 // 86400 * 86400
+    replace._late_names(day + 8 * 3600)          # 11:30 in Tehran
+    assert all_nodes[9]["name"] == "DE1-new"          # a new name restarts the node: not while customers are on it
+    replace._late_names(day + 86400 + 3600)          # 04:30 in Tehran
+    assert all_nodes[9]["name"] == "DE1" and replace.state()["late"] == []
+
+
+def test_an_iran_server_is_replaced_by_the_doctors_own_move(world, monkeypatch):
+    ids = _rows()
+    moved = []
+    monkeypatch.setattr(nodes, "where", lambda host: {"role": "iran", "country": "Iran", "country_code": "IR"})
+    monkeypatch.setattr(failover, "move_blocked", lambda: "")
+    new_ip = "203.0.113.11"
+    world.dns = []
+
+    def move(old, new, expect=None, tunnels=None):
+        moved.append((old, new))
+
+        with session() as db:
+            for t in db.scalars(select(Tunnel).where(Tunnel.iran_server_id == old)):
+                t.iran_server_id = new
+
+        world.res[600] = (True, ["moved"])
+        return 600
+
+    monkeypatch.setattr(failover, "move_server", move)
+    p = replace.plan(ids["ir1"], new_ip)
+    assert p["ok"] and [t["name"] for t in p["tunnels"]] == ["de1-ir1", "fr-ir1"], p["problems"]
+    out = replace.start(ids["ir1"], new_ip)
+    assert [s["key"] for s in out["run"]["steps"]] == ["prepare", "move", "dns", "check", "finish"]
+    assert world.go()["status"] == "done", replace._load()["why"]
+    assert len(moved) == 1 and _servers()["ir1"] == new_ip and len(_servers()) == 4
+
+
+def test_the_old_server_can_stay_in_the_list(world):
+    ids = _rows()
+    replace.start(ids["de1"], NEW, remove_old=False)
+    assert world.go()["status"] == "done"
+    assert _servers()["DE1"] == NEW and _servers()["DE1-old"] == OLD
+
+
+def test_one_replacement_at_a_time_and_marks_nobody_holds_are_taken_off(world):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    assert "one at a time" in " ".join(replace.plan(ids["fr"], "203.0.113.99")["problems"])
+
+    with pytest.raises(ValueError, match="one at a time"):
+        replace.start(ids["fr"], "203.0.113.99")
+
+    with pytest.raises(ValueError, match="stop it first"):
+        replace.close()
+
+    st.put("replace", {"run": {}})
+    replace._guard([ids["a"]], True)
+    assert _tunnels()["de1-ir1"][2].get("protected")
+    replace.run()
+    assert not _tunnels()["de1-ir1"][2].get("protected")
+
+
+# ------------------------------------------------------------------ the API and the page
+def test_the_api(client):
+    assert client.get("/api/replace").json()["run"] is None
+    assert client.post("/api/replace/plan", json={"old_id": 99, "host": NEW}).status_code == 400
+    assert client.post("/api/replace/start", json={"old_id": 99, "host": NEW}).status_code == 403          # the panel is read-only
+    assert client.post("/api/replace/plan", json={"old_id": 1, "host": NEW, "ssh_user": "a b"}).status_code == 422
+    get_settings().read_only = False
+
+    try:
+        assert client.post("/api/replace/stop").status_code == 400 and client.post("/api/replace/continue").status_code == 400
+    finally:
+        get_settings().read_only = True
+
+    client.cookies.clear()
+    assert client.get("/api/replace").status_code == 401
+
+
+def test_the_button_stands_beside_add_server_and_in_the_menu_of_a_server():
+    lab, js, css, html = ((WEB / n).read_text(encoding="utf-8") for n in ("lab.js", "replace.js", "lab.css", "index.html"))
+    bar = lab[lab.index('return `<div class="lab-root">'):]
+    assert bar.index("srvReplaceBtn()") < bar.index('class="pri sm lab-add"') and 'labIt("Replace this server…"' in lab
+    assert html.index("/static/replace.js") < html.index("/static/lab.js") and "lab-rep" in css and ".rp-win" in css
+    assert "|replace$)/" in (WEB / "app.js").read_text(encoding="utf-8")          # the poll of the window is not cancelled when the page changes (a cancelled read never answers: the button froze)
+    assert "Replace server" in js and "needs_password" in js and "nothing is cancelled at its provider" in js
+
+    from nikatel import main
+
+    assert "replace.js" in main._STAMPED

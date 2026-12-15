@@ -1005,6 +1005,33 @@ def _restart(s: dict) -> None:
 
 
 # ------------------------------------------------------------------ the owner's switch
+def let_go(name: str) -> None:
+    """(1.69.355) The handover of this tunnel ends because another redirect, ABOVE it, has taken the ports over (services/replace.py). No rule is parked - it would sit above that redirect and send the users to the old tunnel."""
+    with _lock(name):
+        s = _view(name)["s"]
+
+        if s is None or not s["use"]:
+            return
+
+        use = dict(s["use"])
+
+        if not s["iran_off"]:
+            _rules_off(_node(*s["iran"]), s["name"])
+
+        _set_use(s["id"], None)
+        tunnels.HANDED.discard(name)
+        _ledger_close(str(use.get("move") or ""))
+
+
+def clear_optout(name: str) -> None:
+    """(1.69.355) The standby of this tunnel is the automatic's business again: "switched off" was said by a replacement of its server (services/replace.py), not by the owner."""
+    with _LOCK:
+        optout = dict(st.get("standby").get("optout") or {})
+
+        if optout.pop(name, None) is not None:
+            st.put("standby", {"optout": optout})
+
+
 def switch(tunnel_id: int, on: bool) -> dict:
     """Mark a tunnel for a standby (it is built at once when the tunnel is up) or take the mark away (the standby goes; open handovers are given back first)."""
     if get_settings().read_only:
@@ -1211,6 +1238,11 @@ def _swap_names() -> set[str]:
 
 
 def _step(name: str) -> None:
+    from . import replace
+
+    if replace.holds(name):          # (1.69.355: the server of this tunnel is being replaced and its users' ports lead to the new one: a handover now would sit above that redirect)
+        return
+
     now = int(time.time())
     marks = _marks()
     marked = name in marks
@@ -1312,6 +1344,20 @@ def _safe_step(name: str) -> None:
         log.exception("standby: %s crashed", name)
 
 
+def _wanted_on(server_id: int) -> tuple[dict[str, dict], set[str]]:
+    """({name: {"name", "use"}} - the redirects that must stand on this Iran server, the names that are left alone): the handovers of the standbys, and (1.69.355) the redirects of a server's replacement, which are of the same
+    kind. The standby of a tunnel such a replacement has in hand is that replacement's: its redirect is neither put nor taken off here."""
+    from . import replace
+
+    with session() as db:
+        rows = [(t.name, str((t.record or {}).get("standby_of") or ""), (t.record or {}).get("use")) for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(False), Tunnel.iran_server_id == server_id)) if is_standby(t)]
+
+    theirs, leave = replace.redirects()
+    leave = leave | {name for name, of, _ in rows if of and replace.holds(of)}
+    mine = {name: {"use": use, "name": name} for name, _, use in rows if use and name not in leave}
+    return {**mine, **theirs.get(server_id, {})}, leave
+
+
 def reconcile() -> None:
     """Every two minutes: what stands on the Iran servers against what the panel believes. A redirect nobody asked for (the row is gone, the handover was given back while the server did not answer) is taken
     off; a handover whose redirects are gone (a flushed firewall) is put again."""
@@ -1323,13 +1369,6 @@ def reconcile() -> None:
 
     with session() as db:
         servers = {s.id: _node(s.host, s.ssh_user, s.ssh_port) for s in db.scalars(select(Server).where(Server.id.in_(ids), Server.enabled.is_(True), Server.online.is_(True)))}
-        wanted: dict[int, dict[str, dict]] = {}
-
-        for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(False))):
-            use = (t.record or {}).get("use")
-
-            if is_standby(t) and use:
-                wanted.setdefault(t.iran_server_id, {})[t.name] = {"use": use, "name": t.name}
 
     for sid, node in servers.items():
         try:
@@ -1338,10 +1377,10 @@ def reconcile() -> None:
             log.info("standby: the redirects of a server could not be read: %s", str(e)[:100])
             continue
 
-        mine = wanted.get(sid, {})
+        mine, hands_off = _wanted_on(sid)          # (1.69.355: asked for every server, AFTER its list was read - the round takes minutes, and with the answer of its beginning a redirect that had just been let go was put again)
 
         for sb_name in have:
-            if sb_name not in mine:
+            if sb_name not in mine and sb_name not in hands_off:
                 log.warning("standby: redirects of %s stand on a server and nobody asked for them: taken off", sb_name)
 
                 try:

@@ -1770,6 +1770,16 @@ def outage_state() -> dict:
     return {"servers_offline": offline, "servers_offline_carrying": offline_carrying, "tunnels_down": down, "tunnels": len(tunnels), "storm": storm, "by_tunnel": by_tunnel}
 
 
+def repairs_now() -> int:
+    """How many repairs and looks run (for `MAX_AUTO_REPAIRS`). (1.69.355) The replacement of a server holds up to four tunnels for hours while it waits for open connections: that is no repair, and the smart repair of every
+    other tunnel must not stand still meanwhile."""
+    with _LOCK:
+        busy = dict(_BUSY)
+
+    held = {aid for label, aid in busy.items() if label.startswith("replace ")}
+    return sum(1 for aid in busy.values() if aid not in held)
+
+
 def repairing_names() -> list[str]:
     """The tunnels a smart repair or a restart is working on right now (a read-only look is not counted)."""
     with _LOCK:
@@ -1782,7 +1792,7 @@ def repairing_names() -> list[str]:
             for label, aid in busy.items():
                 e = db.get(ActionLog, aid)
 
-                if e is not None and e.action not in ("observe",) and not label.startswith(("create ", "failover ", "install ", "dns ", "capacity ")):
+                if e is not None and e.action not in ("observe",) and not label.startswith(("create ", "failover ", "install ", "dns ", "capacity ", "replace ")):
                     names.add(label)
 
     return sorted(names)
@@ -1799,7 +1809,7 @@ def working() -> list[dict]:
         for label, aid in busy.items():
             e = db.get(ActionLog, aid)
 
-            if e is None or label.startswith(("create ", "failover ", "install ", "dns ", "capacity ")):
+            if e is None or label.startswith(("create ", "failover ", "install ", "dns ", "capacity ", "replace ")):
                 continue
 
             seen.add(label)
@@ -1908,7 +1918,7 @@ def observe_all() -> None:
                  if (t.state in ("degraded", "down") or ((t.detail or {}).get("loss_pct") or 0) >= OBSERVE_FROM) and not servers_off(t)][:6]
 
     for tid, name in cands:
-        if name in _BUSY or len(_BUSY) >= MAX_AUTO_REPAIRS:
+        if name in _BUSY or repairs_now() >= MAX_AUTO_REPAIRS:
             continue
 
         with session() as db:
@@ -1997,7 +2007,7 @@ def auto_escalate() -> None:
     down = [r for r in down if not in_move(r[1], now)]      # (the new tunnel of a move that is still running is the move's business: it checks it, and renames or removes it)
 
     for tid, name, since, st_, err, iran_id, foreign_id, prot in down:
-        if len(_BUSY) >= MAX_AUTO_REPAIRS:                # a few at a time: one repair cannot starve the servers of the others
+        if repairs_now() >= MAX_AUTO_REPAIRS:             # a few at a time: one repair cannot starve the servers of the others
             break
 
         # never while a plain repair is still restarting things on this tunnel (seen in a live test: the two ran on the same tunnel at once)

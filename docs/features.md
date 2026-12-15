@@ -301,6 +301,33 @@ server, when that is lighter than the type the tunnel has (`failover.light_pick`
 program handles one by one); nothing of it is measured per type. A type that failed on the pair lately, that the owner told the Doctor to avoid there, or that was unsteady in its tests is not taken; when
 nothing lighter is known to work on the pair the tunnel is built as before, and a light type that does not build falls back to the tests.
 
+## Replace server: a new machine in the place of a server (1.69.355)
+
+Asked by the owner on 2026-12-16: "an option here: I press it, give only the IP, choose the server that is to be replaced, and everything moves without trouble - from the tunnels to the rest".
+
+*Servers → Replace server* (or *Replace this server…* in a server's menu) → the server, the new IP → *Check* → *Replace*. The work is one story of the panel (`services/replace.py`); it stands in the settings key
+`replace`, so a restart of the panel does not lose it (job `replace`, every 30 s, takes it up).
+
+The steps of a foreign server: prepare → node → secure → ports → tunnels → dns → check → finish; of an Iran server: prepare → move (`failover.move_server`) → dns → check → finish. The phases of one tunnel:
+
+1. `build` - a temporary tunnel `<name>-rp` between the same Iran server and the NEW server, on free ports; every users' port must really carry (`ports_carry`), except one that is dead on the old server too.
+2. `switch` - one NAT redirect is put on the Iran server (`standby_on`), above that of a standby that carries the users: new connections ride the temporary tunnel, open ones stay. When the old tunnel (or its standby) was busy,
+   the users have to be SEEN on the new one within two and a half minutes, or everything goes back.
+3. `drain` - wait until at most three connections are open on the old tunnel and its standby together, three looks in a row, or half an hour; then the standby goes, because it leads to the old server.
+4. `remove` - the redirect is put once more (it has to stand), the old tunnel goes to the trash. What the Iran server did not take away is taken away before the next phase: it would keep the ports.
+5. `final` - the tunnel is built again under its name on its own ports, behind the redirect: its own type first, then the one that has just carried the users, then the others.
+6. `back` - the tunnel is looked at once more, then the redirect is parked (`standby_off`, PARK=1): new connections ride the tunnel itself, open ones stay on the temporary one.
+7. `clean` - wait again, then the temporary tunnel and its rules go and the automatic standby may build a new one. When the tunnel falls meanwhile, the redirect comes back and the tunnel is built again (twice at the most).
+
+While a tunnel is in hand the Doctor restarts it but does not move it, and the job of the standbys leaves it alone (`replace.holds`). When its Iran server goes off or is cut from abroad the marks come off within 30 seconds
+(`_let_go`) and the failover has it as always; the replacement halts and takes it back with *Continue*.
+
+Up to `drain` a failure or *Stop* puts everything back - except when the old tunnel is down and the temporary one carries: then the users stay on the new server. After it the users stand on the temporary tunnel, whose redirect survives a reboot (the standby's own unit) and is put again by `standby.reconcile`; *Continue* goes on.
+
+Open connections are counted for TCP only: UDP users are not waited for (their flow goes on as soon as the tunnel stands on its own ports again).
+
+What is not moved: programs and containers the panel did not put there (the plan names them), switched-off tunnels (trash), the rent on the Finance page (type the new one).
+
 ## The detour of an Iran server that is cut from abroad (1.69.353)
 
 Asked by the owner on 2026-12-08 ("automate that way in the Doctor too"), after the evening of 2026-12-07: seven of the ten Iran servers lost their line abroad at the same second while Iran-to-Iran lost
