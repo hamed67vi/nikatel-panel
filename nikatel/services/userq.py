@@ -49,6 +49,8 @@ PING_EXTRA_MS = 200          # ... and at least this much more: slow
 SPEED_RATIO = 0.5            # the last speed test is under this share of the usual speed of the config: slow
 SPEED_FRESH = 12 * 3600      # a speed test older than this says nothing about now
 MIN_SPEEDS = 4               # speed tests needed before the usual speed is known
+SPEED_ASK_GAP = 3600         # (1.69.356) a config whose last speed test was slow is tested ONCE more by the probe (35 MB) before anybody believes it; a second test that could not be made is asked again after this long
+_ASKED: dict[int, int] = {}  # config id -> when its second speed test was last asked for
 DNS_FRESH = 600              # the copy of the DNS records is renewed (in the background) when older than this
 CONFIRM = 2                  # the grade of a tunnel changes after this many looks in a row that agree (the job runs every five minutes)
 STALL_FACTOR = 3.0           # (1.69.215) an answer that took this many times the middle of the config's own answers ...
@@ -171,8 +173,23 @@ def config_stats(samples: list[tuple], now: int, ref: float | None = None, skip:
             "answers": sum(1 for s in recent if s[1] and s[2] is not None)}
 
 
+def speed_low(speed: dict | None) -> bool:
+    """Pure: the last speed test of a config is fresh and gave under SPEED_RATIO of its usual speed. `speed`: see `_speed_of`."""
+    return bool(speed and speed.get("down") is not None and speed.get("ref") and speed["ref"] >= 5 and speed.get("age", 1e9) <= SPEED_FRESH and speed["down"] < SPEED_RATIO * speed["ref"])
+
+
+def speed_confirmed(hist: list, ref: float, now: int, since: int = 0) -> bool:
+    """Pure (1.69.356): did the test BEFORE the last one say the same - slow too, fresh, and made after `since` (when the tunnel it rides was built)? hist: [[ts, down, up]], the last test is its last entry. One test of 25 MB
+    is noise: a config of 94 Mb/s gave under 25 in one of every three of its daily tests."""
+    if len(hist) < 2:
+        return False
+
+    ts, down = int(hist[-2][0]), float(hist[-2][1])
+    return ts >= since and now - ts <= SPEED_FRESH and down < SPEED_RATIO * ref
+
+
 def config_issue(status: str, status_for: int, stats: dict, speed: dict | None = None) -> tuple[str, str]:
-    """Pure: (issue, one sentence) of one config - good · down · unstable · slow_ping · jumpy · slow_speed · unknown. `speed`: {"down", "ref", "age"} (the last speed test, the usual one, seconds since)."""
+    """Pure: (issue, one sentence) of one config - good · down · unstable · slow_ping · jumpy · slow_speed · unknown. `speed`: {"down", "ref", "age", "confirmed"} (the last speed test, the usual one, seconds since, whether a second test said the same)."""
     if status == "down" and status_for >= DOWN_AFTER:
         return "down", f"does not connect (for {max(1, status_for // 60)} minutes)"
 
@@ -192,7 +209,7 @@ def config_issue(status: str, status_for: int, stats: dict, speed: dict | None =
     if stats.get("stall_share") is not None and stats["stall_share"] >= STALL_SHARE and not stats.get("noisy"):
         return "jumpy", f"its answers jump: {stats.get('stalls', 0)} of its last {stats.get('answers', 0)} took seconds longer than usual"
 
-    if speed and speed.get("down") is not None and speed.get("ref") and speed["ref"] >= 5 and speed.get("age", 1e9) <= SPEED_FRESH and speed["down"] < SPEED_RATIO * speed["ref"]:
+    if speed_low(speed) and speed.get("confirmed", True):
         return "slow_speed", f"speed {speed['down']:.0f} Mb/s (usually {speed['ref']:.0f})"
 
     if share is None and ping is None:
@@ -255,8 +272,8 @@ def explain_users(f: dict) -> tuple[str, str]:
         return "no_service", (f"The tunnel is connected, but nothing listens on port {', '.join(str(p) for p in f['no_service'])} of the foreign server: the inbound its users reach through it is missing there. "
                               "Add the inbound on that port, or point the tunnel at a port that has one (Ports…).")
 
-    if f.get("bw_state") == "drop":
-        return "tunnel_slow", f"The bandwidth of the tunnel dropped ({f.get('bw_text', '')}): that is what its users feel - see the look at the bandwidth."
+    if f.get("bw_state") in ("drop", "slow"):          # (1.69.356: a tunnel that tests 8 Mb/s twice in a row is the cause too - it was called healthy, "it carries 8 Mb/s", because it had never been seen faster)
+        return "tunnel_slow", (f"The bandwidth of the tunnel dropped ({f.get('bw_text', '')})" if f["bw_state"] == "drop" else f"The tunnel itself is very slow ({f.get('bw_text', '')})") + ": that is what its users feel - see the look at the bandwidth."
 
     for side in ("iran", "foreign"):
         s = f.get(side) or {}
@@ -310,6 +327,13 @@ def swap_wanted(ux: dict, now: int, fleet: list[str], after: int | None = None) 
         return "the users of many tunnels suffer at once: not a matter of the type of one tunnel"
 
     return ""
+
+
+def beyond_hold(code: str, ux: dict) -> bool:
+    """Pure (1.69.356, the owner, 2026-12-16: «دکتر وقتی میبینه یه تانلی کیفیتش خوبه و جزئی فرق داره دیگه انتقال نده»): is a change for these users held to ONE in 24 hours? Yes when the tunnel itself is healthy ('beyond') and its
+    users still get through (grade poor: something is slow). Another type was tried and the complaint stayed: then it is not the type, and the Doctor does not walk the tunnel from one type to the next and back (35 changes
+    of healthy tunnels in eight days, one tunnel four times in an afternoon). Nobody gets through (grade bad), or a cause in the tunnel: not held, only the growing wait of `doctor.trouble_wait`."""
+    return code == "beyond" and ux.get("grade") != "bad"
 
 
 def swap_after(code: str) -> int | None:
@@ -373,7 +397,9 @@ def _ref_ping(db, c: Config, now: int) -> float | None:
     return ref
 
 
-def _speed_of(c: Config, now: int) -> dict | None:
+def _speed_of(c: Config, now: int, since: int = 0) -> dict | None:
+    """The last speed test of a config against its usual one. `since`: when the tunnel it rides was built (1.69.356): a test made before that measured ANOTHER tunnel and says nothing about this one - the Doctor changed the type
+    of a tunnel four times in an afternoon for one and the same number of noon."""
     hist = [h for h in ((c.meta or {}).get("speed_hist") or []) if h and h[1] is not None]
 
     if not c.speed_at or c.down_mbps is None or len(hist) < MIN_SPEEDS:
@@ -388,7 +414,10 @@ def _speed_of(c: Config, now: int) -> dict | None:
     except ValueError:
         return None
 
-    return {"down": float(c.down_mbps), "ref": ref, "age": age}
+    if since and now - age < since:
+        return None
+
+    return {"down": float(c.down_mbps), "ref": ref, "age": age, "confirmed": speed_confirmed(hist, ref, now, since)}
 
 
 def _placement(db) -> tuple[list[Config], dict[str, dict]]:
@@ -407,6 +436,7 @@ def read_all(now: int | None = None) -> dict[int, dict]:
 
     with session() as db:
         cfgs, placed = _placement(db)
+        built = {r[0]: int(r[1] or 0) for r in db.execute(select(Tunnel.id, Tunnel.created_at))}
         out: dict[int, list] = {}
         skip = mass_failures([(r[0], r[1], bool(r[2])) for r in db.execute(select(ConfigSample.ts, ConfigSample.config_id, ConfigSample.up).where(ConfigSample.ts >= now - RECENT))])
         looked = []
@@ -424,10 +454,50 @@ def read_all(now: int | None = None) -> dict[int, dict]:
 
         for c, p, stats in looked:
             stats["noisy"] = noisy
-            issue, text = config_issue(c.status, now - int(c.status_since or now), stats, _speed_of(c, now))
+            issue, text = config_issue(c.status, now - int(c.status_since or now), stats, _speed_of(c, now, built.get(p["tunnel"], 0)))
             out.setdefault(p["tunnel"], []).append((c.name, issue, text))
 
     return {tid: tunnel_ux(items) for tid, items in out.items()}
+
+
+def ask_due(rows: list[tuple[int, str, dict | None]], asked: dict[int, int], now: int) -> tuple[int, str] | None:
+    """Pure: (id, name) of the one config whose slow speed test is to be made again now, None when there is none. rows: [(config id, name, `_speed_of`)]. Only a fresh slow test that no second test has confirmed yet."""
+    for cid, name, speed in rows:
+        if speed_low(speed) and not speed.get("confirmed") and now - asked.get(cid, 0) >= SPEED_ASK_GAP:
+            return cid, name
+
+    return None
+
+
+def _ask_again(now: int) -> str:
+    """(1.69.356) One slow speed test is not believed: the probe is asked for ONE more (35 MB), one config at a round. The second one is the answer - slow again: the users do suffer; fine: there was nothing. Returns the name of
+    the config that is tested, '' when none is."""
+    from ..config import get_settings
+    from . import actions, autopilot, configs, testbudget
+
+    if get_settings().read_only or actions.doctor_mode() == "off" or autopilot.quiet_now() or not testbudget.allow("users"):
+        return ""
+
+    with session() as db:
+        cfgs, placed = _placement(db)
+        built = {r[0]: int(r[1] or 0) for r in db.execute(select(Tunnel.id, Tunnel.created_at))}
+        due = ask_due([(c.id, c.name, _speed_of(c, now, built.get(placed[c.name]["tunnel"], 0))) for c in cfgs if c.name in placed and c.status == "up"], _ASKED, now)
+
+    if due is None:
+        return ""
+
+    _ASKED[due[0]] = now
+
+    def work() -> None:
+        try:
+            configs.speedtest(due[0])
+            testbudget.spend(configs.SPEEDTEST_BYTES, "config-speed")
+            log.info("the slow speed test of config %s was made again", due[1])
+        except (RuntimeError, ValueError, LookupError) as e:
+            log.info("the second speed test of config %s could not be made: %s", due[1], str(e)[:120])
+
+    threading.Thread(target=work, name="config-speed-again", daemon=True).start()
+    return due[1]
 
 
 def linked_state() -> dict:
@@ -467,6 +537,11 @@ def run() -> None:
 
         for tid in looked:
             _investigate_later(tid)
+
+        try:
+            _ask_again(now)                                  # (1.69.356: one slow speed test is made again before it counts)
+        except Exception:
+            log.exception("the second speed test of a slow config failed")
 
         try:
             retype_for_users(now)                            # (1.69.288: users that suffer for hours while the tunnel is healthy: a faster known type is built beside it)
@@ -686,14 +761,14 @@ def retype_for_users(now: int | None = None) -> list[str]:
         code, sentence = explain_users(f)
         after = swap_after(code)
 
-        if after is None or swap_wanted(ux, now, fleet, after) or doctor.may_retype(name, doctor._state().get("retype_done") or {}, now):
+        if after is None or swap_wanted(ux, now, fleet, after) or doctor.may_retype(name, doctor._state().get("retype_done") or {}, now, **({"trouble": ""} if beyond_hold(code, ux) else {})):
             continue
 
         if code == "beyond" and now - _UX_TRIED.get(name, 0) < UX_SWAP_GAP:
             continue
 
         _best, faster = bandwidth._faster_row(snap, cur, f, now)
-        proven = next((r for r in faster if r.get("steady") is None or r["steady"] >= knowledge.STEADY_OK), None)
+        proven = next((r for r in faster if r.get("steady") is None or knowledge.dependable(r)), None)
         sv = _ready_standby(name)
         cand, how = users_candidate(cur, sv, autopilot._steady_pct(snap, sv["kind"]) if sv else None, proven, code in TUNNEL_SIDE, knowledge.STEADY_OK, license.tunnel_kind_allowed)
         flaky = None

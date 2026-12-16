@@ -301,6 +301,12 @@ server, when that is lighter than the type the tunnel has (`failover.light_pick`
 program handles one by one); nothing of it is measured per type. A type that failed on the pair lately, that the owner told the Doctor to avoid there, or that was unsteady in its tests is not taken; when
 nothing lighter is known to work on the pair the tunnel is built as before, and a light type that does not build falls back to the tests.
 
+## A good tunnel is left alone, a bad one is changed fast (1.69.356)
+
+A speed test of a config counts against its tunnel only when it was made after the tunnel was built and when a second test says the same; the probe is asked for the second one within minutes (35 MB, one config at a time). A healthy tunnel whose users are only slow is changed once in 24 hours at the most; when nobody gets through, or the cause is in the tunnel, only the growing wait holds it.
+A tunnel that tests under 20 Mb/s twice in a row is the cause itself ("very slow"): the ready standby of another type is tried after twenty minutes of complaints, or a type of the pair's memory that is proven steady - or passed every one of its three or more full tests of the week while the worst of them gave five times what the tunnel gives. A standby of the tunnel's own type is replaced.
+A tunnel that gives 200 Mb/s or more, loses nothing and whose users are fine is not moved to a faster type and gets no duel. What stays: the repairs, a steadier type for a tunnel cut three times in a day, a type that costs far less volume.
+
 ## Replace server: a new machine in the place of a server (1.69.355)
 
 Asked by the owner on 2026-12-16: "an option here: I press it, give only the IP, choose the server that is to be replaced, and everything moves without trouble - from the tunnels to the rest".

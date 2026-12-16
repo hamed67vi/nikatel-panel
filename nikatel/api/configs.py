@@ -316,28 +316,19 @@ def witness_mirror():
 def speedtest(config_id: int):
     """Run a speed test for one config on the probe server (over SSH; needs the probe's server in the inventory)."""
     from ..models import Server
-    from ..ssh import Node, run_action
 
     with session() as db:
-        c = db.get(Config, config_id)
-
-        if c is None:
+        if db.get(Config, config_id) is None:
             raise HTTPException(404, "config not found")
 
-        name = c.name
-        srv = db.get(Server, int(st.get("probe").get("server_id") or 0))
-
-        if srv is None:
+        if db.get(Server, int(st.get("probe").get("server_id") or 0)) is None:
             raise HTTPException(400, "tell the panel which server runs the probe (Settings → Probe → server)")
 
-        node = Node(srv.host, srv.ssh_user, srv.ssh_port)
-
     try:
-        out = run_action(node, "probe_speed", {"NAME": name}, timeout=200)
-    except (RuntimeError, ValueError) as e:
+        out = configs.speedtest(config_id)
+    except (RuntimeError, ValueError, LookupError) as e:
         raise HTTPException(502, str(e))
 
-    configs.sync()
     return {"ok": True, "output": out[-400:]}
 
 

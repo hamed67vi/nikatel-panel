@@ -196,7 +196,7 @@ def _doc() -> dict:
 
 def _candidates(now: int) -> list[dict]:
     """The tunnels that have a standby of another type, up and idle for READY_FOR: [{"name", "id", "sid", "iran_id", "foreign_id", "p_kind", "s_kind"}]. Everything else the job needs is asked of the one chosen."""
-    from . import autopilot, knowledge, license, standby, trident
+    from . import autopilot, bandwidth, knowledge, license, standby, trident
 
     out = []
 
@@ -217,7 +217,12 @@ def _candidates(now: int) -> list[dict]:
         if (s.get("lane") or {}).get("on") or trident.owns(name):          # (a standby that carries users in a lane, or a tunnel whose ports a Trident shares, is not a free laboratory: the test would be unfair and the change would be refused)
             continue
 
-        if s["kind"] in knowledge.blocked(knowledge.pair(p["iran_id"], p["foreign_id"]), now):          # (a type that did not work on this pair lately - or that the users left - is not given a duel)
+        pair = knowledge.pair(p["iran_id"], p["foreign_id"])
+
+        if bandwidth._good_now(p["id"], p["kind"], pair, now):          # (1.69.356: a tunnel that is good as it is needs no duel - a faster standby would not be taken, so the tests would be for nothing)
+            continue
+
+        if s["kind"] in knowledge.blocked(pair, now):          # (a type that did not work on this pair lately - or that the users left - is not given a duel)
             continue
 
         out.append({"name": name, "id": p["id"], "sid": s["id"], "iran_id": p["iran_id"], "foreign_id": p["foreign_id"], "p_kind": p["kind"], "s_kind": s["kind"]})

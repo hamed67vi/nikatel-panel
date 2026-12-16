@@ -28,7 +28,32 @@ _SCHEMES = ("vless://", "vmess://", "trojan://", "ss://")
 FOLLOW_EVERY = 300          # the groups are made equal to their subscriptions this often (1.69.221; was every six hours: a config added to the panel waited hours before the probe tested it)
 FOLLOW_FULL = 6 * 3600      # a look that finds the subscription and the list as they were is not repeated in full sooner than this (a link edited by hand on the probe is put right at that time)
 FOLLOW_SOON = 20            # seconds after a host of a PasarGuard panel is made, changed or deleted in the panel: the groups follow at once
+SPEEDTEST_BYTES = 35_000_000          # what one speed test of a config moves: 25 MB down, 10 MB up (probe/manager.py)
 DROP_AT_ONCE = 3            # a subscription that suddenly lacks more than max(this, half of the group) is a half-empty answer, not that many hosts gone: nothing is removed
+
+
+def speedtest(config_id: int) -> str:
+    """Run one speed test of a config on the probe's server and read the result: what the probe printed. LookupError: no such config; ValueError: the panel does not know the probe's server; RuntimeError: it failed."""
+    from ..ssh import run_action
+    from . import settings as st
+
+    with session() as db:
+        c = db.get(Config, config_id)
+
+        if c is None:
+            raise LookupError("config not found")
+
+        name = c.name
+        srv = db.get(Server, int(st.get("probe").get("server_id") or 0))
+
+        if srv is None:
+            raise ValueError("tell the panel which server runs the probe (Settings → Probe → server)")
+
+        node = Node(srv.host, srv.ssh_user, srv.ssh_port)
+
+    out = run_action(node, "probe_speed", {"NAME": name}, timeout=200)
+    sync()
+    return out
 
 
 # ------------------------------------------------------------------ pure helpers

@@ -218,6 +218,9 @@ def better_carrier(kinds: list[str], primary_kind: str, standby_kind: str, pair:
 
     if carrier(standby_kind) == mine:
         pool = [k for k in kinds if k != primary_kind and k not in bad and k not in skip and allowed(k) and k in known and carrier(k) != mine and grade(pair, k, now) != "unsteady"]
+        if not pool and standby_kind == primary_kind:          # (1.69.356: the standby is the tunnel's very type - what slows or cuts one does the same to the other. A type that is "unsteady" only because its numbers differ, but passed every test, is a better spare)
+            pool = [k for k in kinds if k != primary_kind and k not in bad and k not in skip and allowed(k) and k in known and carrier(k) != mine and knowledge.floor_of(((pair or {}).get("kinds") or {}).get(k), now) is not None]
+
         pick, _ = choose_kind(pool, primary_kind, pair, now, allowed=allowed, skip=skip, blocked_families=blocked_families)          # (1.69.326: the best FIT of them, as a build would choose - it was the first known one, even an unsteady one, which a build ranks last)
         return pick
 

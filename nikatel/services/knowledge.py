@@ -307,6 +307,22 @@ def _ping_ok(r: dict, base: dict | None) -> bool:
     return lat is None or cur is None or float(lat) <= float(cur) * PING_SLACK + PING_SLACK_MS
 
 
+def floor_of(entry: dict | None, now: int) -> float | None:
+    """Pure (1.69.356): what a type gave at the LEAST in its full tests of the last STEADY_RECENT, when there are STEADY_MIN_TESTS of them and every one passed; None otherwise. The stability (`stability`) also marks a type down
+    for tests that differ: 94, 1018 and 966 Mb/s, all passed, is "46 %, unsteady" - and a tunnel that crawled at 8 Mb/s was left on its type because of it."""
+    h = [x for x in ((entry or {}).get("hist") or []) if x.get("m") == "full" and now - int(x.get("at") or 0) <= STEADY_RECENT]
+
+    if len(h) < STEADY_MIN_TESTS or any(not x.get("ok") or x.get("down") is None or float(x.get("loss") or 0) > 2.0 for x in h):
+        return None
+
+    return min(float(x["down"]) for x in h)
+
+
+def dependable(row: dict) -> bool:
+    """Pure (1.69.356): may the Doctor put a very slow tunnel on this type (a row of `faster_kinds`)? Proven steady, or its WORST test of the week still cleared the bar the faster types have to clear."""
+    return (row.get("steady") is not None and row["steady"] >= STEADY_OK) or bool(row.get("floor_ok"))
+
+
 def faster_kinds(pair: dict | None, now: int, current: str, baseline: float, allowed=lambda k: True, ratio: float = FASTER_RATIO) -> list[dict]:
     """Pure: the types the Doctor's memory of the pair knows to have given clearly more than a very slow tunnel gives (the owner, 2026-10-19: a tunnel that tested 0.8 Mb/s on a pair where another type had measured 119):
     kinds that connected on the pair (never the running one, never one that failed or only scored poor), whose download is at least FASTER_RATIO times `baseline` (and FASTER_MIN_MBPS), measured less than FASTER_FRESH ago,
@@ -315,6 +331,8 @@ def faster_kinds(pair: dict | None, now: int, current: str, baseline: float, all
     cur = (((pair or {}).get("kinds") or {}).get(current) or {}).get("full") or {}
     rows = [r for r in ranked(pair, now) if r["kind"] != current and r.get("down_mbps") is not None and float(r["down_mbps"]) >= need and now - int(r.get("at") or 0) <= FASTER_FRESH and allowed(r["kind"])
             and _ping_ok(r, cur)]
+    kinds = (pair or {}).get("kinds") or {}
+    rows = [{**r, "floor_ok": (floor_of(kinds.get(r["kind"]), now) or 0.0) >= need} for r in rows]
     return sorted(rows, key=lambda r: (-float(r["down_mbps"]), -(r.get("user") or 0)))
 
 
@@ -323,6 +341,16 @@ PING_SLACK_MS = 15.0            # ... plus this many ms: the ping is what the us
 UPGRADE_RATIO = 1.5             # a type counts as a better one for a tunnel that WORKS when the pair test gave it this many times what the pair test gave the running type ...
 UPGRADE_MIN_GAIN = 50.0        # ... and at least this many Mb/s more (a few Mb/s of difference is no reason to touch a running tunnel)
 UPGRADE_MAX_LOSS = 1.0          # ... and it was stable in its test: at most this % of packets lost
+
+
+GOOD_MBPS = 200.0               # (1.69.356, the owner, 2026-12-16: «وقتی میبینه یه تانلی کیفیتش خوبه و جزئی فرق داره دیگه انتقال نده») a tunnel that gives this much, loses nothing and whose users are fine is GOOD: a faster type is no reason to move it
+
+
+def good_enough(trouble: str, ux: dict | None, loss: float | None, speeds: list) -> bool:
+    """Pure: is the tunnel good as it is, so that a faster type is no reason to touch it? `trouble`: the words of `doctor.trouble_of` ('' = none); `ux`: the grade of its users; `loss`: % now; `speeds`: what is known of its speed
+    (Mb/s: the pair test of its type, its own last test) - the LOWEST of them must reach GOOD_MBPS (the own test of a kernel-link tunnel reads the link, not what the users get). No speed known: not called good."""
+    known = [float(x) for x in speeds if x is not None]
+    return not trouble and (ux or {}).get("grade") not in ("fair", "poor", "bad") and float(loss or 0) <= UPGRADE_MAX_LOSS and bool(known) and min(known) >= GOOD_MBPS
 
 
 def upgrade_kinds(pair: dict | None, now: int, current: str, allowed=lambda k: True) -> list[dict]:

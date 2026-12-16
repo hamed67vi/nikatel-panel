@@ -1204,12 +1204,13 @@ def _investigate_slow(aid: int, tunnel_id: int, f: dict, say, finish: bool) -> N
 
 
 def _faster_row(snap: dict, cur: str, f: dict, now: int) -> tuple[dict | None, list[dict]]:
-    """(the row of the type to change to, all the faster rows the memory knows): the row is the fastest type that gave clearly more on this pair AND whose steadiness is PROVEN (3 tests, 75 % or more); None when there is none."""
+    """(the row of the type to change to, all the faster rows the memory knows): the row is the fastest type that gave clearly more on this pair AND can be relied on (`knowledge.dependable`: proven steady, 3 tests and 75 % or more - or, 1.69.356, every one of its
+    3 or more full tests passed and the worst of them still gave clearly more than this tunnel gives); None when there is none."""
     from . import knowledge, license
 
     live = float(f.get("live") or 0)
     rows = knowledge.faster_kinds(knowledge.pair(snap["iran_id"], snap["foreign_id"]), now, cur, max(float(f.get("now") or 0), live), license.tunnel_kind_allowed)
-    return next((r for r in rows if r.get("steady") is not None and r["steady"] >= knowledge.STEADY_OK), None), rows
+    return next((r for r in rows if knowledge.dependable(r)), None), rows
 
 
 def _suggest_faster(aid: int, tunnel_id: int, f: dict, say) -> None:
@@ -1233,7 +1234,7 @@ def _suggest_faster(aid: int, tunnel_id: int, f: dict, say) -> None:
         return
 
     if r is None:
-        say(f"The Doctor's memory knows a faster type for {snap['iran_name']} ⇄ {snap['foreign_name']}, but its steadiness is not proven yet (it needs {knowledge.STEADY_MIN_TESTS} tests, 75 % or more): {snap['name']} stays {cur}.")
+        say(f"The Doctor's memory knows a faster type for {snap['iran_name']} ⇄ {snap['foreign_name']}, but it cannot be relied on yet (it needs {knowledge.STEADY_MIN_TESTS} tests that all passed): {snap['name']} stays {cur}.")
         return
 
     age = max(0, (now - int(r.get("at") or now)) // 3600)
@@ -1266,6 +1267,22 @@ SPEEDIER_QUIET = 6 * 3600        # (1.69.300) a type that is MUCH faster is take
 UPGRADE_FLEET_GAP = 3600          # (1.69.220) one change of type of a working tunnel an hour for the whole panel: an upgrade that goes wrong must not go wrong everywhere at once
 
 
+def _good_now(tunnel_id: int, cur: str, pair: dict | None, now: int) -> bool:
+    """(1.69.356) `knowledge.good_enough` of a tunnel, read from its row and the memory of its pair: no server is asked."""
+    from . import doctor, knowledge
+
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+
+        if t is None:
+            return False
+
+        state, rec, detail = t.state, dict(t.record or {}), dict(t.detail or {})
+
+    full = (((pair or {}).get("kinds") or {}).get(cur) or {}).get("full") or {}
+    return knowledge.good_enough(doctor.trouble_of(state, rec, detail, now), rec.get("ux"), detail.get("loss_pct"), [full.get("down_mbps"), (rec.get("bw") or {}).get("down")])
+
+
 def _upgrade_check(tunnel_id: int) -> None:
     """After a measurement of a tunnel that is fine (the owner, 2026-10-20: "after it sets the types it must test whether a better and more stable one exists"; 2026-10-22: "no more suggestions - when it sees a steady
     tunnel with better quality it does it by itself"): when the Doctor's memory of the pair knows a type that carried clearly more in the same pair test, was clean and is PROVEN steady, the Doctor changes the tunnel to it
@@ -1294,6 +1311,10 @@ def _upgrade_check(tunnel_id: int) -> None:
 
         if quick and _cuts_lately(tunnel_id, now, SPEEDIER_QUIET // 3600):
             quick = []
+
+    if not steadier and (steady_rows or quick) and _good_now(tunnel_id, cur, p, now):          # (1.69.356: a good tunnel is not moved because another type is faster)
+        log.info("tunnel %s stays %s: it is good as it is (%s is faster on this pair)", snap["name"], cur, (steady_rows or quick)[0]["kind"])
+        return
 
     lighter = not rows and not quick
     rows = steady_rows or quick or (knowledge.lighter_kinds(p, now, cur, license.tunnel_kind_allowed) if not rows else [])          # (1.69.223: nothing faster is known - is there a type that costs far less on the wire and is nearly as good?)
@@ -1642,7 +1663,7 @@ def measure_start(tunnel_id: int) -> int:
 def _retype_later(tunnel_id: int) -> None:
     """A very slow tunnel for which the Doctor's memory knows a faster type that is PROVEN steady, and that the Doctor has not changed in the last 24 hours: the change is done now, as its own story (modes fix and move).
     Nothing when no such type is known, when the Doctor is off, or the panel is read-only."""
-    from . import actions, autopilot, doctor
+    from . import actions, autopilot, doctor, knowledge
 
     if get_settings().read_only or actions.doctor_mode() == "off":
         return
@@ -1660,7 +1681,7 @@ def _retype_later(tunnel_id: int) -> None:
     if r is None or doctor.may_retype(snap["name"], doctor._state()["retype_done"], now):
         return
 
-    why = f"{cur} is very slow ({f.get('now')} Mb/s); {r['kind']} gave {float(r['down_mbps']):.0f} Mb/s on this pair and is steady."
+    why = f"{cur} is very slow ({f.get('now')} Mb/s); {r['kind']} gave {float(r['down_mbps']):.0f} Mb/s on this pair and " + ("is steady." if (r.get("steady") or 0) >= knowledge.STEADY_OK else "passed every one of its tests.")
 
     try:
         autopilot._start(snap["name"], doctor._run_retype, tunnel_id, r["kind"], cur, why, True, action="autopilot", source="auto")

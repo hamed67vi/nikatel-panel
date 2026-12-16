@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.69.356 - The Doctor leaves a good tunnel alone, and changes a bad one fast
+
+> به زبان ساده: Doctor گاهی نوع یک tunnel سالم را در یک روز چند بار عوض می‌کرد، فقط به خاطر یک تست سرعت کهنه. از این نسخه یک تست کند باید با تست دوم تأیید شود و تستی که قبل از ساخته شدن tunnel گرفته شده حساب نیست. tunnel خوب دیگر فقط به خاطر نوع سریع‌تر جابه‌جا نمی‌شود و تست سنگین مقایسه هم نمی‌گیرد. در عوض tunnel خیلی کند زودتر نوعش عوض می‌شود.
+> In short: `userq._speed_of(since=)`, `speed_confirmed`, `_ask_again`, `beyond_hold`; `knowledge.floor_of`, `dependable`, `good_enough`; `bandwidth._good_now`; `standby.better_carrier` replaces a standby of the tunnel's own type.
+
+Asked by the owner on 2026-12-16 about one tunnel that the Doctor had changed four times in an afternoon: few heavy tests, a fault mended fast, no move of a tunnel whose quality is good because another type is a little
+better, and a change when the state is not good.
+
+**What was wrong.** In eight days the Doctor started 97 changes of type; 60 were for tunnels it called healthy itself, 51 of those for one number: the daily speed test of a config.
+
+- **A test of another tunnel.** The number stood for twelve hours. After every change the same number of noon was read again as "the users still suffer", so the tunnel went to the other type and back, hour after hour.
+- **One test is noise.** A config that usually gives 94 Mb/s gave under 25 in 11 of its last 29 daily tests.
+- **A crawling tunnel was called healthy.** When the same tunnel really gave 8 Mb/s, the look said "the tunnel is healthy, it carries 8 Mb/s", because it had never been seen faster since it was built.
+- **The cure was known and not taken.** The other type had 94, 1018 and 966 Mb/s on that pair, every test passed; numbers that differ so much count as "unsteady". And the standby was of the tunnel's own type, for the same reason.
+
+**What changes.**
+
+- A speed test made before the tunnel was built does not count for it.
+- A slow speed test counts when a second one says the same. The probe makes the second one within minutes (35 MB, one config at a time, counted as `config-speed` in the volume of the tests).
+- A healthy tunnel whose users are only slow is changed once in 24 hours at the most. When nobody gets through, or the cause is in the tunnel, only the growing wait of 1.69.347 holds it.
+- A tunnel that is very slow in two tests in a row is the cause itself: the ready standby of another type is tried after twenty minutes of complaints.
+- For such a tunnel a type also counts as reliable when it has three full tests of the last week, all passed, and the worst of them is still at least five times what the tunnel gives (and 20 Mb/s). It is tested through itself before any user goes over, as always.
+- A standby of the tunnel's own type is replaced by such a type too.
+- A tunnel that gives 200 Mb/s or more, loses nothing and whose users are fine is not moved to a faster type, and gets no duel with its standby (up to 350 MB a test).
+
+**What does not change:** the repair of a cut tunnel, of one that loses packets or that dropped; a tunnel cut three times in a day still gets a steadier type; the change away from a type that costs far more volume on the Iran server.
+
+The whole suite: 4549 passed and 22 skipped, in fourteen pieces. The new rules are in `tests/test_calm_types.py`.
+
 ## 1.69.355 - Replace server: a new IP takes the place of a server, and everything on it moves by itself
 
 > به زبان ساده: کنار دکمهٔ Add server یک دکمهٔ Replace server آمده است. server قدیمی را انتخاب می‌کنید و فقط IP جدید را می‌دهید. panel اول نشان می‌دهد چه چیزهایی منتقل می‌شود، بعد خودش همه را جابه‌جا می‌کند: tunnel‌ها، node پاسارگارد، رکوردهای DNS، کلیدهای SSH و اسم server. اتصال باز هیچ مشتری بسته نمی‌شود مگر بعد از نیم ساعت انتظار. وسط کار می‌شود Stop زد و بعد Continue کرد.
