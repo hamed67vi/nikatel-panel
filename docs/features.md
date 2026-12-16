@@ -306,6 +306,7 @@ nothing lighter is known to work on the pair the tunnel is built as before, and 
 A speed test of a config counts against its tunnel only when it was made after the tunnel was built and when a second test says the same; the probe is asked for the second one within minutes (35 MB, one config at a time). A healthy tunnel whose users are only slow is changed once in 24 hours at the most; when nobody gets through, or the cause is in the tunnel, only the growing wait holds it.
 A tunnel that tests under 20 Mb/s twice in a row is the cause itself ("very slow"): the ready standby of another type is tried after twenty minutes of complaints, or a type of the pair's memory that is proven steady - or passed every one of its three or more full tests of the week while the worst of them gave five times what the tunnel gives. A standby of the tunnel's own type is replaced.
 A tunnel that gives 200 Mb/s or more, loses nothing and whose users are fine is not moved to a faster type and gets no duel. What stays: the repairs, a steadier type for a tunnel cut three times in a day, a type that costs far less volume.
+(1.69.357) The same holds for the way back to the type a tunnel had before a cut: a good tunnel is not moved back and nothing is tested; any other goes back by the no-cut change, never by removing it first.
 
 ## Replace server: a new machine in the place of a server (1.69.355)
 

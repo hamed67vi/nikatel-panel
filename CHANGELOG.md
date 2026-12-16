@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.357 - The way back to the earlier type: not for a good tunnel, and never with a cut
+
+> به زبان ساده: وقتی یک tunnel قطع می‌شود، Doctor نوع دیگری می‌سازد و بعداً آن را به نوع قبلی برمی‌گرداند. این برگشت حتی برای tunnel خوب هم انجام می‌شد و مشتری حدود یک دقیقه قطع می‌ماند. از این نسخه tunnel خوب همان‌طور که هست می‌ماند، و اگر برگشت لازم باشد بدون قطعی انجام می‌شود.
+> In short: `comeback.look` asks `bandwidth._good_now` first and goes back with `swap.beside`.
+
+Found in the check after the owner's update to 1.69.356, which had missed this way. He restarted an Iran server; a tunnel on it was healed in two minutes with another type (724 Mb/s, no loss). Seven minutes later the Doctor
+moved it back to the old type (441 Mb/s) by removing it and building it again, and its users had nothing for about a minute. In eight days 33 tunnels went back like that.
+
+- **A good tunnel stays** (200 Mb/s or more, no loss, its users are fine): nothing is tested and the looking stops.
+- **Any other goes back without a cut:** the old type is built beside it, must give clearly more through itself, the users go over, the running one is removed last. When that cannot be done now, it stays and is looked at later.
+
+The whole suite in fourteen pieces: 4554 of 4555 passed, 22 skipped; the one that failed (`test_swap_beside.py`, a server name left in the test database) passed in two more runs of its piece.
+
 ## 1.69.356 - The Doctor leaves a good tunnel alone, and changes a bad one fast
 
 > به زبان ساده: Doctor گاهی نوع یک tunnel سالم را در یک روز چند بار عوض می‌کرد، فقط به خاطر یک تست سرعت کهنه. از این نسخه یک تست کند باید با تست دوم تأیید شود و تستی که قبل از ساخته شدن tunnel گرفته شده حساب نیست. tunnel خوب دیگر فقط به خاطر نوع سریع‌تر جابه‌جا نمی‌شود و تست سنگین مقایسه هم نمی‌گیرد. در عوض tunnel خیلی کند زودتر نوعش عوض می‌شود.

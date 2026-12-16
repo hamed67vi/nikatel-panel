@@ -14,6 +14,7 @@ from nikatel.services import (
     comeback,
     failover,
     knowledge,
+    swap,
     tunnel_test,
 )
 from nikatel.services import autopilot as ap
@@ -165,7 +166,7 @@ def test_an_entry_of_a_tunnel_that_is_gone_or_three_days_old_is_dropped_and_a_tu
 def look_world(monkeypatch, quiet_world):
     said, _ = quiet_world
     calls = {"replace": [], "links": [], "tests": [], "busy_during_replace": None}
-    ctl = {"results": [{"kind": "tcpmux", "score": 80, "loss_pct": 0.0, "latency_ms": 90.0}], "current": 40.0, "quiet": True, "replace_ok": True, "links_ok": True, "test_error": None}
+    ctl = {"results": [{"kind": "tcpmux", "score": 80, "loss_pct": 0.0, "latency_ms": 90.0}], "current": 40.0, "came": swap.DONE, "swaps": 0, "links_ok": True, "test_error": None}
 
     monkeypatch.setattr(comeback, "_score_of", lambda tid: ctl["current"])
     monkeypatch.setattr(ap, "_probe_links", lambda aid, snap, kinds: calls["links"].append(list(kinds)) or (list(kinds) if ctl["links_ok"] else []))
@@ -178,18 +179,22 @@ def look_world(monkeypatch, quiet_world):
 
         return ctl["results"]
 
-    def replace(aid, tid, iran_id, foreign_id, kind, why, skip_offline=False, snap=None, first=True, restore=True, out=None):
-        calls["replace"].append((kind, why))
+    def beside(aid, snap, kind, why, before, revert=False, lossy=None, close=True):
+        calls["replace"].append((kind, why, before, close))
         calls["busy_during_replace"] = ap._BUSY.get("cb-1") == aid
-        return ctl["replace_ok"]
+        return ctl["came"]
+
+    def cut(*a, **k):
+        raise AssertionError("the way back must never remove the tunnel before the users have left it")
 
     monkeypatch.setattr(ap, "_recommend_now", recommend)
-    monkeypatch.setattr(ap, "_replace", replace)
-    monkeypatch.setattr(ap, "_wait_quiet", lambda aid, tid, limit=1800: ctl["quiet"])
+    monkeypatch.setattr(swap, "beside", beside)
+    monkeypatch.setattr(swap, "at_once", lambda: ctl["swaps"])
+    monkeypatch.setattr(ap, "_replace", cut)
     return said, calls, ctl
 
 
-def test_the_wanted_type_is_back_and_clearly_better_so_the_tunnel_goes_back_at_a_quiet_moment(look_world):
+def test_the_wanted_type_is_back_and_clearly_better_so_the_tunnel_goes_back_without_a_cut(look_world):
     said, calls, _ = look_world
     tid, _, _ = tunnel()
     want()
@@ -247,7 +252,7 @@ def test_a_link_that_still_does_not_pass_costs_no_test(look_world):
     assert calls["links"] == [["wg:tcpmux"]] and calls["tests"] == [] and comeback.wants()["cb-1"]["tries"] == 1 and any("link of wg:tcpmux still does not pass" in ln for ln in said)
 
 
-def test_a_busy_test_place_is_not_a_look_and_a_busy_tunnel_waits_for_a_quiet_moment(look_world):
+def test_a_busy_test_place_is_not_a_look_and_the_way_back_waits_for_other_swaps(look_world):
     said, calls, ctl = look_world
     tid, _, _ = tunnel()
     want()
@@ -257,23 +262,53 @@ def test_a_busy_test_place_is_not_a_look_and_a_busy_tunnel_waits_for_a_quiet_mom
     e = comeback.wants()["cb-1"]
     assert e["tries"] == 0 and t0 + comeback.BUSY_RETRY - 3 <= e["next"] <= t0 + comeback.BUSY_RETRY + 3
     ctl["test_error"] = None
-    ctl["quiet"] = False
+    ctl["swaps"] = swap.MAX_AT_ONCE
     comeback.look(6, tid, "cb-1")
     e = comeback.wants()["cb-1"]
-    assert calls["replace"] == [] and e["tries"] == 0 and e["next"] >= t0 + 590 and "cb-1" not in ap._BUSY and any("waits for a quiet moment" in ln for ln in said)
+    assert calls["replace"] == [] and e["tries"] == 0 and e["next"] >= t0 + 590 and "cb-1" not in ap._BUSY and any("the way back waits for them" in ln for ln in said)
     ctl["test_error"] = "no wireguard here"
 
     with pytest.raises(RuntimeError):                                                                     # (any other error is a stop, not a wait)
         comeback.look(7, tid, "cb-1")
 
 
-def test_a_build_that_fails_puts_the_running_type_back_and_the_looking_goes_on(look_world):
+def test_a_tunnel_that_is_good_as_it_is_is_not_moved_back_and_nothing_is_tested(look_world):
+    """(1.69.357, the owner, 2026-12-16) After a restart of its server a tunnel was healed with another type that gave 724 Mb/s; seven minutes later it was moved back to the old one, 441 Mb/s, and its users had nothing for a minute."""
+    said, calls, _ = look_world
+    tid, _, _ = tunnel()
+    want()
+
+    with session() as db:
+        db.get(Tunnel, tid).record = {"bw": {"down": 724.0, "state": "learning"}, "ux": {"grade": "good"}}
+
+    comeback.look(5, tid, "cb-1")
+    assert calls["links"] == [] and calls["tests"] == [] and calls["replace"] == [] and comeback.wants() == {} and "good as it is" in said[-1]
+
+    with session() as db:
+        db.get(Tunnel, tid).record = {"bw": {"down": 60.0, "state": "learning"}}                           # (a weak emergency type: the old one is looked for, as before)
+
+    want()
+    comeback.look(6, tid, "cb-1")
+    assert [(c[0], c[2], c[3]) for c in calls["replace"]] == [("tcpmux", 60.0, False)] and comeback.wants() == {}
+
+
+def test_a_wanted_type_that_is_not_faster_through_itself_ends_the_looking(look_world):
     said, _, ctl = look_world
     tid, _, _ = tunnel()
     want()
-    ctl["replace_ok"] = False
+    ctl["came"] = swap.REJECTED
     comeback.look(5, tid, "cb-1")
-    assert comeback.wants()["cb-1"]["tries"] == 1 and "cb-1" not in ap._BUSY and not st.get("comeback")["returns"] and any("The build of tcpmux failed" in ln for ln in said)
+    assert comeback.wants() == {} and not st.get("comeback")["returns"] and "the looking stops" in said[-1]
+
+
+@pytest.mark.parametrize("came", [swap.KEPT, swap.HOLD, swap.CANNOT, swap.ROLLED_BACK])
+def test_a_way_back_that_did_not_finish_leaves_the_tunnel_and_the_looking_goes_on(look_world, came):
+    said, _, ctl = look_world
+    tid, _, _ = tunnel()
+    want()
+    ctl["came"] = came
+    comeback.look(5, tid, "cb-1")
+    assert comeback.wants()["cb-1"]["tries"] == 1 and "cb-1" not in ap._BUSY and not st.get("comeback")["returns"] and any("nobody was cut" in ln for ln in said)
 
 
 # ------------------------------------------------------------------ the smart repair keeps the wish

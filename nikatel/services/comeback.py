@@ -3,7 +3,8 @@
 When the Doctor swaps a CUT tunnel for the first type that connects (autopilot `_switch_cut`), the type it had is kept as the one WANTED (`note`). The emergency type connects, but it is usually a slower one
 (the robust kinds come first when a route is cut), and the cut may be a few minutes of a filter, a route event or a provider's bad hour. So the Doctor looks again, with growing waits (5, 10, 20, 30, 60 min,
 2 h, then every 4 h, for three days): the wanted type is TESTED beside the running tunnel (a temporary tunnel, delay and loss only - the users are not touched), and when it connects clean and measures clearly
-better than the running one (`autopilot.BETTER_BY` points) the tunnel is swapped back at a quiet moment. If it is only as good, the running type stays and the looking stops; if it does not connect (or loses
+better than the running one (`autopilot.BETTER_BY` points) the tunnel is swapped back WITHOUT a cut (1.69.357, `swap.beside`: built beside it, measured through itself, the users go over first). If it is only as good - or (1.69.357) the
+running tunnel is GOOD as it is (`bandwidth._good_now`: 200 Mb/s or more, no loss, its users are fine), which is asked before anything is tested - the running type stays and the looking stops; if it does not connect (or loses
 packets) the disturbance is still there and the next look comes later. Nothing is done:
   * while the Doctor is off or the panel is read-only, while a repair works on the tunnel, in a storm of cuts, or before the tunnel has been up for `UP_FOR` seconds;
   * to a tunnel somebody changed in the meantime (another type than the Doctor left it as: a manual swap, a later repair) - that entry is dropped, the owner's choice is never undone;
@@ -223,7 +224,7 @@ def _score_of(tunnel_id: int) -> float | None:
 
 def look(aid: int, tunnel_id: int, name: str) -> None:
     """One look at the wanted type of a tunnel that runs on its emergency type: test it beside the tunnel, swap back if it is clearly better."""
-    from . import license
+    from . import bandwidth, license, swap
 
     def say(line: str, done: bool | None = None, ok: bool | None = None) -> None:
         autopilot._say(aid, line, done=done, ok=ok)
@@ -250,6 +251,11 @@ def look(aid: int, tunnel_id: int, name: str) -> None:
     if not license.tunnel_kind_allowed(e["kind"]):
         drop(name)
         say(f"{e['kind']} is not allowed by the license: not looking for it.", done=True, ok=True)
+        return
+
+    if bandwidth._good_now(tunnel_id, cur, knowledge.pair(snap["iran_id"], snap["foreign_id"]), int(time.time())):          # (1.69.357, the owner, 2026-12-16: «وقتی میبینه یه تانلی کیفیتش خوبه و جزئی فرق داره دیگه انتقال نده»)
+        drop(name)
+        say(f"{name} is good as it is on {cur}: fast, without loss, its users are fine. It is not moved back to {e['kind']}; nothing is tested and the looking stops.", done=True, ok=True)
         return
 
     say(f"{name} runs as {cur} since {e['cause'].replace('_', ' ')} cut it as {e['kind']}. Is {e['kind']} back? (look {int(e.get('tries') or 0) + 1}; it is tested beside the tunnel, the users are not touched)")
@@ -306,18 +312,24 @@ def look(aid: int, tunnel_id: int, name: str) -> None:
         return
 
     try:
-        if not autopilot._wait_quiet(aid, tunnel_id, limit=900):
+        if swap.at_once() >= swap.MAX_AT_ONCE:
             _later(name, 600, False)
-            say("The tunnel is busy: the swap back waits for a quiet moment (next look in 10 min).", done=True, ok=True)
+            say("Two other tunnels are being changed now: the way back waits for them (next look in 10 min).", done=True, ok=True)
             return
 
-        ok = autopilot._replace(aid, tunnel_id, snap["iran_id"], snap["foreign_id"], e["kind"], f"The disturbance is over: back to {e['kind']}.", snap=snap)
+        before = float(((snap["record"].get("bw") or {}).get("down")) or 0)
+        came = swap.beside(aid, snap, e["kind"], f"The disturbance is over: back to {e['kind']}.", before, close=False)          # (1.69.357: it was removed and built again at a "quiet moment" - its users had nothing for a minute, 33 times in eight days)
     finally:
         with autopilot._LOCK:
             if autopilot._BUSY.get(name) == aid:
                 autopilot._BUSY.pop(name, None)
 
-    if ok:
+    if came == swap.REJECTED:          # (tested through itself it is not clearly faster than the running type, or it cannot be built: nothing to go back for)
+        drop(name)
+        say(f"{e['kind']} is not clearly better through itself: {cur} stays and the looking stops.", done=True, ok=True)
+        return
+
+    if came == swap.DONE:
         _returned(name, int(time.time()))
 
         with session() as db:
@@ -326,4 +338,4 @@ def look(aid: int, tunnel_id: int, name: str) -> None:
         say(f"{name} is back on {e['kind']}.", done=True, ok=True)
     else:
         _later(name, wait_after(int(e.get("tries") or 0) + 1), True)
-        say(f"The build of {e['kind']} failed; {cur} was put back. Next look later.", done=True, ok=False)
+        say(f"{name} was not moved back to {e['kind']} now and stays on {cur}; nobody was cut. Next look later.", done=True, ok=True)
