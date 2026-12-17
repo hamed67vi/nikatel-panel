@@ -14,13 +14,16 @@ html body #page .lb-search { position: relative; display: block; flex: 1 1 320px
 html body #page .lb-search svg { position: absolute; inset-inline-start: 11px; top: 50%; width: 15px; height: 15px; margin-top: -7.5px; fill: none; stroke: var(--uk-mut); stroke-width: 2; stroke-linecap: round; pointer-events: none; }
 html body #page .lb-search input { width: 100%; height: 34px; box-sizing: border-box; padding-inline: 33px 32px; border-radius: 999px; font-size: 13px; }
 html body #page .lb-x { position: absolute; inset-inline-end: 5px; top: 50%; width: 24px; height: 24px; margin-top: -12px; padding: 0; border-radius: 50%; border: 0; background: rgba(255, 255, 255, .08); color: var(--uk-mut); font-size: 11px; line-height: 24px; } html body #page .lb-x[hidden] { display: none; }
-html body #page .lb-kinds, html body #page .lb-cats, html body #page .lb-range { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } html body #page .lb-range[hidden], html body #page #lb-live[hidden] { display: none; }
+html body #page .lb-kinds, html body #page .lb-range { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; } html body #page .lb-range[hidden], html body #page #lb-live[hidden] { display: none; }
+html body #page .lb select.lb-catsel { flex: none; height: 34px; max-width: 260px; box-sizing: border-box; margin: 0; padding-block: 0; padding-inline: 14px 34px; border-radius: 999px; border: 1px solid var(--uk-line); box-shadow: none; font-size: 13px; font-weight: 600; color: var(--uk-text); background: #0d1424 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%239aa4b8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 6l4.5 4.5L12.5 6'/%3E%3C/svg%3E") no-repeat right 12px center / 12px; -webkit-appearance: none; appearance: none; color-scheme: dark; text-overflow: ellipsis; cursor: pointer; }
+html[dir="rtl"] body #page .lb select.lb-catsel { background-position: left 12px center; }
+html body #page .lb select.lb-catsel:hover { border-color: var(--uk-line-2); }
+html body #page .lb select.lb-catsel.on { border-color: rgba(120, 170, 255, .45); background-color: #2a3a5e; color: #fff; }
 html body #page .lb button.lb-chip { height: 26px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--uk-line); background: transparent; box-shadow: none; color: var(--uk-mut); font-size: 12px; font-weight: 600; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; overflow: visible; backdrop-filter: none; flex: none; }
 html body #page .lb button.lb-chip::after { display: none; }
 html body #page .lb button.lb-chip:hover { color: var(--uk-text); border-color: var(--uk-line-2); background: rgba(255, 255, 255, .05); filter: none; box-shadow: none; }
 html body #page .lb button.lb-chip.on { color: #fff; border-color: rgba(120, 170, 255, .45); background: #2a3a5e; box-shadow: inset 0 0 0 1px rgba(120, 170, 255, .2); }
 html body #page .lb button.lb-chip small { font-size: 10.5px; font-weight: 600; opacity: .75; font-variant-numeric: tabular-nums; }
-html body #page .lb-cats button.lb-chip { height: 24px; font-size: 11.5px; padding: 0 10px; }
 html body #page .lb-dates { display: inline-flex; gap: 10px; align-items: center; margin-inline-start: 6px; font-size: 12px; color: var(--uk-mut); } html body #page .lb-dates label { display: inline-flex; align-items: center; gap: 6px; } html body #page .lb-dates input { height: 28px; border-radius: 9px; padding: 0 8px; font-size: 12px; color-scheme: dark; }
 html body #page .lb button.sm { height: 28px; }
 
@@ -67,6 +70,7 @@ html[data-mode="light"] body #page .lb-day { background: linear-gradient(180deg,
 html[data-mode="light"] body #page .lb-row:hover { background: #f4f7fd; } html[data-mode="light"] body #page .lb-row.open { background: #f4f7fd; border-color: rgba(30, 50, 100, .14); }
 html[data-mode="light"] body #page .lb button.lb-chip { color: #4d5b7c; } html[data-mode="light"] body #page .lb button.lb-chip:hover { color: #1b2540; background: #eef2fa; }
 html[data-mode="light"] body #page .lb button.lb-chip.on { color: #1456c8; background: #e3edff; border-color: #9bbcf3; box-shadow: none; }
+html[data-mode="light"] body #page .lb select.lb-catsel { color: #1b2540; background-color: #fff; border-color: rgba(60, 80, 130, .18); color-scheme: light; } html[data-mode="light"] body #page .lb select.lb-catsel.on { color: #1456c8; background-color: #e3edff; border-color: #9bbcf3; }
 html[data-mode="light"] body #page .lb-row.bad .lb-t { color: #b4232f; } html[data-mode="light"] body #page .lb-row.warn .lb-t { color: #8a5a00; }
 html[data-mode="light"] body #page .lb-badge.failed { color: #b4232f; background: #fdecee; border-color: rgba(200, 40, 60, .4); } html[data-mode="light"] body #page .lb-badge.incomplete { color: #8a5a00; background: #fff4dc; border-color: rgba(161, 92, 0, .4); }
 html[data-mode="light"] body #page .lb-n { background: #e9eef9; color: #4d5b7c; } html[data-mode="light"] body #page .lb-x { background: #e9eef9; }
@@ -79,8 +83,9 @@ html[data-mode="light"] body #page .lb-row.fresh { animation-name: lb-fresh-l; }
   html body #page .lb { height: auto; max-height: none; min-height: 0; padding: 12px; }
   html body #page .lb-list { max-height: 70vh; }
   html body #page .lb-search { flex-basis: 100%; max-width: none; }
-  html body #page .lb-r { grid-template-columns: 56px 9px minmax(0, 1fr) 12px; row-gap: 2px; } html body #page .lb-cat { grid-column: 3; grid-row: 1; } html body #page .lb-msg { grid-column: 1 / -1; grid-row: 2; } html body #page .lb-who { display: none; }
-  html body #page .lb-kinds, html body #page .lb-cats, html body #page .lb-range { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } html body #page .lb-kinds::-webkit-scrollbar, html body #page .lb-cats::-webkit-scrollbar, html body #page .lb-range::-webkit-scrollbar { display: none; }
+  html body #page .lb-r { grid-template-columns: 56px 9px minmax(0, 1fr) 12px; row-gap: 2px; } html body #page .lb-cat { grid-column: 3; grid-row: 1; } html body #page .lb-msg { grid-column: 1 / -1; grid-row: 2; } html body #page .lb-who { display: none; } html body #page .lb-chev { grid-column: 4; grid-row: 1; }
+  html body #page .lb select.lb-catsel { flex: 1 1 100%; max-width: none; }
+  html body #page .lb-kinds, html body #page .lb-range { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; } html body #page .lb-kinds::-webkit-scrollbar, html body #page .lb-range::-webkit-scrollbar { display: none; }
 }
 :root[data-anim="off"] .lb-row.fresh, :root[data-anim="off"] .lb-pulse { animation: none; }
 

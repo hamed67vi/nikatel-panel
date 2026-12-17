@@ -2,7 +2,7 @@
    Everything comes from /api/events (api/events.py); every row is kept for ever on the server, this file only shows it:
      Live      the newest rows; new ones appear by themselves every few seconds
      History   every row since the first day: pages, a time range, a date picker
-   Both have the search box (every word must be found: in the sentence, the technical detail, the name, who did it) and the category and result chips.
+   Both have the search box (every word must be found: in the sentence, the technical detail, the name, who did it) the category drop-down and the result chips.
    The box is built once and kept: the Dashboard draws itself again every few seconds, the box is moved into the new page with what the operator typed, chose and opened. */
 (() => {
   "use strict";
@@ -107,8 +107,7 @@
     const sum = S.sum, live = S.tab === "live";
     $l("#lb-tabs").innerHTML = `<button type="button" class="${live ? "on" : ""}" onclick="lbTab('live')"><i class="lb-pulse${S.paused ? " off" : ""}"></i>Live</button><button type="button" class="${live ? "" : "on"}" onclick="lbTab('history')">History</button>`;
     $l("#lb-kinds").innerHTML = KINDS.map(([k, label, tip]) => chip(S.kind === k, `lbKind('${k}')`, label, sum ? sum.kinds[k] : null, tip)).join("");
-    const dom = sum ? sum.domains : {}, names = Object.keys(dom).filter(c => dom[c] > 0 || c === S.cat).sort((a, b) => (dom[b] || 0) - (dom[a] || 0) || catName(a).localeCompare(catName(b)));
-    $l("#lb-cats").innerHTML = chip(S.cat === "all", "lbCat('all')", "All categories", sum ? Object.values(dom).reduce((x, y) => x + y, 0) : null) + names.map(c => chip(S.cat === c, `lbCat('${esc(c)}')`, esc(catName(c)), dom[c] || 0)).join("");
+    paintCats();
     const rg = $l("#lb-range");
     rg.hidden = live;
     if (!live) {
@@ -121,6 +120,17 @@
     lv.hidden = !live;
     lv.innerHTML = live ? `<button type="button" class="sm lb-pause" onclick="lbPause()" title="${S.paused ? "New rows are held back: press to show them" : "Hold the list still while you read"}">${S.paused ? "▶ Resume" : "❚❚ Pause"}</button>` : "";
     const x = $l("#lb-x"); if (x) x.hidden = !S.q;
+  }
+  /* the categories: one drop-down, not a row of chips (the owner, 2026-12-17). Its list is written again only when it changed, and never while the drop-down has the focus: an open list would jump or close under the hand */
+  function paintCats() {
+    const el = $l("#lb-cat"); if (!el || el === document.activeElement) return;
+    const sum = S.sum, dom = sum ? sum.domains : {}, names = Object.keys(dom).filter(c => dom[c] > 0).sort((a, b) => dom[b] - dom[a] || catName(a).localeCompare(catName(b)));
+    if (S.cat !== "all" && !names.includes(S.cat)) names.push(S.cat);      // (the chosen one stays in the list, also before the counts arrive and when it has no row)
+    const opt = (v, label, n) => `<option value="${esc(v)}">${esc(label)}${n == null ? "" : ` (${fmt(n)})`}</option>`;
+    const html = opt("all", "All categories", sum ? Object.values(dom).reduce((x, y) => x + y, 0) : null) + names.map(c => opt(c, catName(c), sum ? dom[c] || 0 : null)).join("");
+    if (el.nkHtml !== html) { el.nkHtml = html; el.innerHTML = html; }
+    el.value = S.cat;
+    el.classList.toggle("on", S.cat !== "all");
   }
   function groups(rows) {          // identical rows next to each other (the same thing said again and again) are shown as one line with a count: all of them stay in the log
     const out = [];
@@ -187,8 +197,9 @@
     n.className = "card lb"; n.id = "lb";
     n.innerHTML = `<div class="lb-head"><div class="lb-ttl"><h3>Log</h3><small>Everything the panel does, and everything that goes wrong. Nothing in it is ever deleted.</small></div><span class="sp"></span><div class="tabs lb-tabs" id="lb-tabs"></div></div>
       <div class="lb-tools"><label class="lb-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="lb-q" type="text" placeholder="Search the log: a name, a word, an error…" autocomplete="off" spellcheck="false" data-lpignore="true" value="${esc(S.q)}" oninput="lbSearch(this.value)" onkeydown="lbKey(event)"><button type="button" class="lb-x" id="lb-x" hidden onclick="lbClear()" title="Clear the search" aria-label="Clear the search">✕</button></label>
+        <select class="lb-catsel" id="lb-cat" aria-label="Category" title="Show one category of the log" onchange="lbCat(this.value)" onblur="lbCats()"><option value="all">All categories</option></select>
         <div class="lb-kinds" id="lb-kinds"></div><span class="sp"></span><span id="lb-live"></span><button type="button" class="sm" onclick="lbExport()" title="Download what is shown, all of it, as a CSV file (opens in Excel)">⬇ Download</button></div>
-      <div class="lb-cats" id="lb-cats"></div><div class="lb-range" id="lb-range" hidden></div>
+      <div class="lb-range" id="lb-range" hidden></div>
       <div class="lb-list" id="lb-list"></div><div class="lb-foot" id="lb-foot"></div>`;
     n.querySelector("#lb-list").addEventListener("scroll", e => { S.scroll = e.target.scrollTop; }, {passive: true});
     return n;
@@ -199,14 +210,15 @@
     if (!slot) return;
     const first = !S.node;
     if (first) { S.node = build(); paintBar(); paintList(); }
-    slot.replaceChildren(S.node);
+    if (S.node.parentNode !== slot) slot.replaceChildren(S.node);      // (a box that is there already is not taken out and put back: an open drop-down would close)
     const list = $l("#lb-list"); if (list) list.scrollTop = S.scroll;
     if (first || Date.now() - S.loadedAt > 20000) load({quiet: !first});
     else { paintBar(); paintFoot(); }
   };
   window.lbTab = t => { if (S.tab === t) return; S.tab = t; S.paused = false; S.scroll = 0; refilter(); };
   window.lbKind = k => { S.kind = k; refilter(); };
-  window.lbCat = c => { S.cat = c; refilter(); };
+  window.lbCat = c => { S.cat = c; const el = $l("#lb-cat"); if (el) el.classList.toggle("on", c !== "all"); refilter(); };
+  window.lbCats = () => paintCats();
   window.lbRange = r => { S.range = r; S.around = 0; if (r === "custom" && !S.from) { S.from = dayKey(nowSec() - 6 * 86400); S.to = dayKey(nowSec()); } refilter(); };
   window.lbDate = (w, v) => { S[w] = v; refilter(); };
   window.lbSearch = (v, now) => { clearTimeout(S.qt); S.qt = setTimeout(() => { S.q = v; refilter(); }, now ? 0 : 300); const x = $l("#lb-x"); if (x) x.hidden = !v; };

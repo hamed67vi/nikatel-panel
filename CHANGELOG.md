@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.359 - The categories of the log are one drop-down box, not two rows of chips
+
+> به زبان ساده: دسته‌های Log در صفحهٔ اول دیگر دو ردیف دکمه نیستند و همه داخل یک باکس کشویی کنار search قرار گرفته‌اند.
+> In short: `logbox.js` draws a `<select>` beside the search box.
+
+Asked by the owner on 2026-12-17 with a picture of the twenty category chips.
+
+- **One box:** *All categories (N)* and every category that has rows, with its count, the biggest first. The chosen one is marked, so it is seen that the log is filtered.
+- **An open list stays open:** it is not written again while it has the focus, and a redraw of the Dashboard no longer takes the Log box out of the page and puts it back.
+- **On a phone** the box takes the whole width, and the arrow of a row stays on the row's first line (it stood on a line of its own).
+
+The whole suite in fourteen pieces: 4566 passed, 21 skipped.
+
 ## 1.69.358 - The Google AI sites: the panel asks whether Google still accepts the exit, and changes it when not
 
 > به زبان ساده: سایت‌های هوش مصنوعی گوگل، مثل Flow و Gemini و NotebookLM، برای AI-1 و AI-2 از یک خروجی جدا رد می‌شوند. از این نسخه panel هر سه ساعت با یک درخواست خیلی سبک می‌پرسد گوگل هنوز این خروجی را قبول دارد یا نه. اگر دو بار پشت هم رد شد، خودش آدرس دیگر همان server را به کار می‌گیرد و خبر می‌دهد.

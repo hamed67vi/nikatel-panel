@@ -1064,6 +1064,15 @@ def test_the_dashboard_is_one_log_box_with_search_history_and_categories():
     assert "html body #page .lb-r {" in css and "inset-inline" in css and 'html[data-mode="light"] body #page .lb {' in css          # one row grid; mirrors in Persian; has its light look
 
 
+def test_the_categories_of_the_log_are_one_drop_down():
+    """The owner (2026-12-17): the two rows of category chips become one drop-down box; an open list is not written again, and a redraw of the Dashboard does not take the box out and put it back."""
+    box, css = _web("logbox.js"), _web("logbox.css")
+    assert '<select class="lb-catsel" id="lb-cat"' in box and 'onchange="lbCat(this.value)"' in box and not re.search(r"lb-cats\b", box + css)      # (the row of chips and its style are gone)
+    assert "el === document.activeElement) return;" in box and "el.nkHtml !== html" in box and 'onblur="lbCats()"' in box
+    assert "if (S.node.parentNode !== slot) slot.replaceChildren(S.node);" in box
+    assert "html body #page .lb select.lb-catsel {" in css and 'html[data-mode="light"] body #page .lb select.lb-catsel' in css
+
+
 def test_the_dashboard_has_a_small_card_beside_the_log_with_only_the_connection_of_the_tunnels():
     """The owner (2026-12-05): next to the log box, a small dashboard that shows only the connection state of the tunnels."""
     app, css, fa = _web("app.js"), _web("logbox.css"), _web("i18n.fa.log.js")
