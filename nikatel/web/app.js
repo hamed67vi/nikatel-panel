@@ -1014,7 +1014,7 @@ const noLogin = s => !!s.enabled && (!!(s.extra || {}).nologin || s.online !== t
 /* a server added in the last hour is marked "new" (Nodes, and the server lists of Create tunnel / Tunnel test) */
 const isNew = s => s && s.created_at && Date.now() / 1000 - s.created_at < 900;      // "new" stays 15 minutes (the owner, 2026-10-15)
 const srvProblem = s => { const f = s.facts || {}; return s.enabled && (s.online === false || (f.cpu || 0) > 85 || (f.ram || 0) > 90 || (f.disk || 0) > 85); };
-const srvTag = s => { const h = s && (s.extra || {}).health; return h && h.code === "node" ? `<span class="srv-tag" title="${esc(h.text || "")}">⚠ ${esc(h.short || h.code)}</span>` : ""; };      // (1.69.290) the small tag of a foreign server whose node does not answer from outside (services/pathprobe.py)
+const srvTag = s => { const h = s && (s.extra || {}).health; return h && (h.code === "node" || h.code === "bigpacket") ? `<span class="srv-tag" title="${esc(h.text || "")}">⚠ ${esc(h.short || h.code)}</span>` : ""; };      // (1.69.290) the small tag of a foreign server whose node does not answer from outside (services/pathprobe.py), and of an Iran server that loses large packets from abroad (1.69.360, services/bigpacket.py)
 const srvTagOf = name => srvTag((state.serversCache || []).find(x => x.name === name));
 function srvModal(s) {   // while the edit form is open the header keeps only the name and the switch: the form has Save and Back
   const editing = state.edit === s.id, on = s.enabled !== false;

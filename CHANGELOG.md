@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.360 - The panel tells when large packets from abroad do not reach an Iran server
+
+> به زبان ساده: اگر packet بزرگی که از خارج می‌آید به یک server ایران نرسد، panel خبر می‌دهد و کنار اسم آن server یک tag می‌گذارد. چیزی را روی server عوض نمی‌کند.
+> In short: the config tests run inside Iran and cannot see this; the panel stands abroad, so it asks from there.
+
+Asked by the owner on 2026-12-17 after the Germany-2 and Azerbaijan configs loaded nothing outside Iran while every test was green: the way to their Iran servers dropped every packet above 1476 bytes.
+
+- **Every Iran server, every six hours:** a few short connections to its SSH port. A small write must be taken; then three writes that fill whole packets. Not one taken: asked again ten minutes later, and only then believed.
+- **Told once when it starts and once when it ends**, one message for all servers, with the size that still passes and the configs on the server. A tag *large packets lost* stands next to the server's name.
+- **Nothing is changed on any server.** The cure (smaller TCP segments on that server) stays the owner's call.
+- `GET/PUT /api/big-packets` (the switch), `POST /api/big-packets/look` (one server now).
+
+The whole suite in fourteen pieces: 4574 passed, 22 skipped.
+
 ## 1.69.359 - The categories of the log are one drop-down box, not two rows of chips
 
 > به زبان ساده: دسته‌های Log در صفحهٔ اول دیگر دو ردیف دکمه نیستند و همه داخل یک باکس کشویی کنار search قرار گرفته‌اند.
