@@ -47,6 +47,7 @@ from .services import (
     facts,
     failover,
     freesignals,
+    googleexit,
     hardening,
     housekeeping,
     janitor,
@@ -310,6 +311,7 @@ def _register_jobs() -> None:
     jobs.register("movefinish", 60, failover.resume_finish)       # the end of a move that a restart of the panel cut short (wait for the users, remove the old tunnel, give the new one its name) is finished (the next version, services/failover.py)
     jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
     jobs.register("speedcap", speedcap.EVERY, speedcap.run)               # (1.69.352) an Iran server whose CPU stays full holds every connection of a user to a number of megabits, step by step, and lets go when it is calm: a few heavy downloads must not take the server from everybody
+    jobs.register("googleexit", googleexit.JOB_EVERY, googleexit.run)        # (1.69.358) does Google still accept the address the AI configs use for Flow, Gemini and NotebookLM? asked every three hours; a refused address is changed for the other one of its server
     jobs.register("detour", detour.EVERY, detour.run)                     # (1.69.353) the detours of the Iran servers that are cut from abroad: a port goes back to the server's own tunnel when that carries again, a port that leads nowhere is let go, rules a reboot took away are put again
     jobs.register("replace", replace.EVERY, replace.run)                    # (1.69.355) the replacement of a server that a restart of the panel cut short goes on; a new node gets the old name back at night
     jobs.register("onward", onward.EVERY, onward.run)                     # (1.69.337) the onward ports of the chained tunnels: a unit that is gone is put again, a far server that does not answer is told, the tunnels that ride one are labelled

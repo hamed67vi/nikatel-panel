@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.69.358 - The Google AI sites: the panel asks whether Google still accepts the exit, and changes it when not
+
+> به زبان ساده: سایت‌های هوش مصنوعی گوگل، مثل Flow و Gemini و NotebookLM، برای AI-1 و AI-2 از یک خروجی جدا رد می‌شوند. از این نسخه panel هر سه ساعت با یک درخواست خیلی سبک می‌پرسد گوگل هنوز این خروجی را قبول دارد یا نه. اگر دو بار پشت هم رد شد، خودش آدرس دیگر همان server را به کار می‌گیرد و خبر می‌دهد.
+> In short: `services/googleexit.py` (job `googleexit`), `GET` / `PUT /api/google-exit`, `POST /api/google-exit/look`, scripts `gexit_look`, `gexit_ask`, actions `gexit_use`, `gexit_allow`, settings key `googleexit`.
+
+Asked by the owner on 2026-12-17: a customer could not use Google Flow through the AI configs, and he wanted something that lasts.
+
+- **The cause:** Google seems to take an address that carries customers in Iran for Iran after about a week. Of eighteen exits only the three newest were accepted; both WARP exits of the AI configs were refused; every server without customers was accepted.
+- **What was built beside the panel the same day:** a small exit on a server without customers that lets out only the Google AI sites, and a rule in the core for the AI inbound. The owner tried Flow with his own account: it works.
+- **What the panel does now:** it asks Google every three hours (a HEAD request, no sign-in). An address refused twice in a row is changed for the other one of the server, IPv4 or IPv6, in a second or two and without restarting a node. He gets one message.
+- **When nothing is left** he is told once a day that another server without customers is needed. No address lasts for ever.
+- **Through the configs too:** a config that Google refuses although the exit is accepted runs on a node without the rule; that is told, no node is restarted by itself.
+- **Who may use the exit:** the foreign servers of the panel; the list follows the inventory.
+
+The job does nothing until a server is named (`PUT /api/google-exit` `{"server_id": ...}`). The scripts were tried on the real exit: to IPv6 and back, both AI configs accepted each time.
+
+The whole suite in fourteen pieces: 4564 passed.
+
 ## 1.69.357 - The way back to the earlier type: not for a good tunnel, and never with a cut
 
 > به زبان ساده: وقتی یک tunnel قطع می‌شود، Doctor نوع دیگری می‌سازد و بعداً آن را به نوع قبلی برمی‌گرداند. این برگشت حتی برای tunnel خوب هم انجام می‌شد و مشتری حدود یک دقیقه قطع می‌ماند. از این نسخه tunnel خوب همان‌طور که هست می‌ماند، و اگر برگشت لازم باشد بدون قطعی انجام می‌شود.

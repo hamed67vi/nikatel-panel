@@ -308,6 +308,12 @@ A tunnel that tests under 20 Mb/s twice in a row is the cause itself ("very slow
 A tunnel that gives 200 Mb/s or more, loses nothing and whose users are fine is not moved to a faster type and gets no duel. What stays: the repairs, a steadier type for a tunnel cut three times in a day, a type that costs far less volume.
 (1.69.357) The same holds for the way back to the type a tunnel had before a cut: a good tunnel is not moved back and nothing is tested; any other goes back by the no-cut change, never by removing it first.
 
+## The exit of the Google AI sites (1.69.358)
+
+Google decides by the address of a request whether Flow, Gemini, NotebookLM and AI Studio may be used, and takes an exit that carries customers in Iran for Iran after about a week; the WARP exits are refused too. So the AI configs send these sites, and nothing else, out through a small exit on a foreign server without customers (`nikatel-gexit`, its own Xray; the core of the nodes carries an outbound and a rule for the port of the AI inbound).
+The job `googleexit` asks Google every three hours with the notebook site: 200 = accepted, sent to `location=unsupported` or 403 = refused. After the second refusal in a row the exit leaves with the other address of its server (IPv4 / IPv6; a second or two, no node is restarted) and the owner gets a message; when every address is refused he is told once a day that another server is needed. The same question goes through each AI config from the server of the probe: a config that is refused behind an accepted exit runs on a node that does not carry the rule yet.
+`GET /api/google-exit` shows what Google said, `PUT /api/google-exit` takes `on` and `server_id` (0 = there is no exit, the job does nothing), `POST /api/google-exit/look` asks now. Only the foreign servers of the panel may reach the exit. Not done by the panel: installing the exit and the rule in the core.
+
 ## Replace server: a new machine in the place of a server (1.69.355)
 
 Asked by the owner on 2026-12-16: "an option here: I press it, give only the IP, choose the server that is to be replaced, and everything moves without trouble - from the tunnels to the rest".

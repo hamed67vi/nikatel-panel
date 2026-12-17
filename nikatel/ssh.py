@@ -57,6 +57,21 @@ _UNITS = r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\.service)?( |$))+$"
 _NFT_AWK = r"""/^[ \t]*chain p[0-9]+ [{]/ {p=$2; sub(/^p/,"",p)} /counter packets/ {d=""; if ($0 ~ /comment "rx"/) d="rx"; else if ($0 ~ /comment "tx"/) d="tx"; b=""; for(i=1;i<=NF;i++) if ($i=="bytes") b=$(i+1); if (d!="" && b!="") print "C " p " " d " " b}"""
 
 SCRIPTS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the exit of the Google AI sites (services/googleexit.py, 1.69.358), a read: "UNIT <state>", "WAY <v4 | v6>" (the address it leaves with now) and one "ASK <way> <http code> <where it was sent>" for each address of the
+    # server: what Google's notebook site says to it (a HEAD request, no sign-in, next to no bytes). "GEXIT none" = the server has no such exit.
+    "gexit_look": (r"""C=/etc/nikatel-gexit/config.json; [ -f $C ] || { echo "GEXIT none"; exit 0; }
+echo "UNIT $(systemctl is-active nikatel-gexit 2>/dev/null || true)"
+grep -q '"domainStrategy": "UseIPv6"' $C && echo "WAY v6" || echo "WAY v4"
+for f in 4 6; do
+  r=""; for i in 1 2; do r=$(curl -sI -$f -m 12 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36' -o /dev/null -w '%{http_code} %{redirect_url}' https://notebook.google.com/ 2>/dev/null || true); case "$r" in 000*|"") sleep 2;; *) break;; esac; done
+  echo "ASK v$f ${r:-000}"
+done
+""", {}),
+
+    # the same question asked THROUGH a config, on the server that runs the probe: PORT = the local socks port the probe keeps for the config. "ASK cfg <http code> <where it was sent>" (read-only).
+    "gexit_ask": (r"""r=$(curl -sI -m 20 --socks5-hostname 127.0.0.1:@PORT@ -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36' -o /dev/null -w '%{http_code} %{redirect_url}' https://notebook.google.com/ 2>/dev/null || true); echo "ASK cfg ${r:-000}"
+""", {"PORT": r"^\d{4,5}$"}),
+
     # the detour of a cut Iran server (services/detour.py, 1.69.353), a read: "DETOUR <port rules in the chain> <jumps to it from PREROUTING> <the users' ports of the rules, comma separated, or ->".
     "detour_look": (r"""r=$(iptables -t nat -S NKDET_PRE 2>/dev/null | grep -- '-j DNAT')
 echo "DETOUR $(echo "$r" | grep -c -- '-j DNAT') $(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '-j NKDET_PRE') $(echo "$r" | sed -n 's/.*--dport \([0-9][0-9]*\) .*/\1/p' | sort -n | paste -sd, - | grep . || echo -)"
@@ -1519,6 +1534,42 @@ if [ '@MODE@' = on ]; then systemctl enable --now nikatel-rps.service >/dev/null
     # write one file (base64 payload) atomically into an allowed directory
     "put_file": (r"""set -e; mkdir -p "$(dirname '@PATH@')"; echo '@B64@' | base64 -d > '@PATH@.nikatel-tmp'; chmod @MODE@ '@PATH@.nikatel-tmp'; mv -f '@PATH@.nikatel-tmp' '@PATH@'; echo "WROTE @PATH@"
 """, {"PATH": _PATH, "B64": _B64, "MODE": r"^0[67][0145][0145]$"}),
+
+    # the exit of the Google AI sites (services/googleexit.py, 1.69.358): it leaves with the other address of its server from now on. The new config is tested before it is used and the old one is put back when the service does not
+    # come up. "GEXIT_USE ok <way>" or "GEXIT_USE failed <why>". The same way again = a restart of the service.
+    "gexit_use": (r"""C=/etc/nikatel-gexit/config.json; X=/usr/local/bin/nikatel-xray; [ -f $C ] || { echo "GEXIT_USE failed there is no exit on this server"; exit 0; }
+umask 077; rm -f /etc/nikatel-gexit/new.json; cp -p $C $C.prev
+python3 - '@WAY@' <<'PY'
+import json, os, sys
+c = "/etc/nikatel-gexit/config.json"
+d = json.load(open(c))
+w = {"v4": "UseIPv4", "v6": "UseIPv6"}[sys.argv[1]]
+for o in d["outbounds"]:
+    if o.get("protocol") == "freedom":
+        o.setdefault("settings", {})["domainStrategy"] = w
+d.setdefault("dns", {})["queryStrategy"] = w
+json.dump(d, open("/etc/nikatel-gexit/new.json", "w"), indent=1)
+PY
+[ -s /etc/nikatel-gexit/new.json ] && $X run -test -c /etc/nikatel-gexit/new.json >/dev/null 2>&1 || { rm -f /etc/nikatel-gexit/new.json; echo "GEXIT_USE failed the new config does not pass its test"; exit 0; }
+mv -f /etc/nikatel-gexit/new.json $C; systemctl restart nikatel-gexit; sleep 2
+if [ "$(systemctl is-active nikatel-gexit)" = active ]; then echo "GEXIT_USE ok @WAY@"; else mv -f $C.prev $C; systemctl restart nikatel-gexit; echo "GEXIT_USE failed the service did not come up with it: the old config is back"; fi
+""", {"WAY": r"^v[46]$"}),
+
+    # who may reach that exit: the addresses of the panel's own servers, nobody else. The list is kept in a file the service reads at every start; the rules are put again now. "GEXIT_ALLOW <addresses>".
+    "gexit_allow": (r"""[ -f /etc/nikatel-gexit/config.json ] || { echo "GEXIT_ALLOW failed there is no exit on this server"; exit 0; }
+umask 077; echo '@IPS@' > /etc/nikatel-gexit/allow
+cat > /etc/nikatel-gexit/fw.sh <<'FW'
+#!/bin/bash
+# only the servers of the panel may reach the exit of the Google AI sites (written by the panel: services/googleexit.py)
+P=$(grep -m1 -oE '"port": [0-9]+' /etc/nikatel-gexit/config.json | grep -oE '[0-9]+'); N=nikatel-gexit
+for p in tcp udp; do
+  iptables -C INPUT -p $p --dport $P -j DROP -m comment --comment $N 2>/dev/null || iptables -A INPUT -p $p --dport $P -j DROP -m comment --comment $N
+  for ip in $(cat /etc/nikatel-gexit/allow); do iptables -C INPUT -p $p --dport $P -s $ip -j ACCEPT -m comment --comment $N 2>/dev/null || iptables -I INPUT 1 -p $p --dport $P -s $ip -j ACCEPT -m comment --comment $N; done
+done
+iptables -S INPUT | grep -- "--comment $N" | grep -- '-j ACCEPT' | while read -r a ch rest; do ip=$(echo "$rest" | grep -oE -- '-s [0-9.]+' | cut -d' ' -f2); grep -qwF -- "$ip" /etc/nikatel-gexit/allow || iptables -D $ch $rest; done
+FW
+bash /etc/nikatel-gexit/fw.sh && echo "GEXIT_ALLOW $(wc -w < /etc/nikatel-gexit/allow)"
+""", {"IPS": r"^\d{1,3}(\.\d{1,3}){3}( \d{1,3}(\.\d{1,3}){3}){0,99}$"}),
 
     # (re)load systemd, enable and restart one unit, report its state
     "unit_enable_restart": (r"""systemctl daemon-reload; systemctl enable '@UNIT@' >/dev/null 2>&1 || true; systemctl restart '@UNIT@' 2>&1 | tail -2; sleep 2; echo "UNIT @UNIT@ $(systemctl is-active '@UNIT@' 2>/dev/null || echo unknown)"
