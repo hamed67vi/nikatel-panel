@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.361 - The Doctor does not wait six hours for the tunnel that a failover left behind
+
+> به زبان ساده: وقتی یک server ایران خاموش می‌شود و Doctor فقط بعضی tunnel هایش را جابه‌جا می‌کند، برای بقیه بعد از یک دقیقه دوباره تلاش می‌کند و این بار روی server دیگری، نه همانی که ساخت روی آن شکست خورد.
+> In short: a failover that moves some tunnels of a dead Iran server and leaves one behind is tried again for the rest after a minute, on another target.
+
+Found by the owner on 2026-12-19: an Iran server went off, the Doctor moved two of its three tunnels to another Iran server, and the third (the config of one foreign location) stayed down for six hours. Its build on that target failed (GRE is filtered between the two servers); the failover was counted as "did something", and a failover that did something held the server for six hours.
+
+- **A failover that left tunnels behind** (`left` in its record) is tried again like one that moved nothing: after one minute, then two, four, eight, at most ten.
+- **The target where the rest could not be built is left out** of the plans of that dead server for two hours (`avoid_targets`); other dead servers may still use it. It is forgotten when a failover of that server leaves nothing behind.
+- A failover that moved everything holds the server for six hours as before, and so does an old record without the count.
+- Nothing is limited for customers; the change only makes the Doctor act sooner.
+
 ## 1.69.360 - The panel tells when large packets from abroad do not reach an Iran server
 
 > به زبان ساده: اگر packet بزرگی که از خارج می‌آید به یک server ایران نرسد، panel خبر می‌دهد و کنار اسم آن server یک tag می‌گذارد. چیزی را روی server عوض نمی‌کند.

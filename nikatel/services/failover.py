@@ -786,7 +786,7 @@ def plan_for(server_id: int) -> dict:
 
 def plan_dead(server_id: int) -> dict:
     """Phase one of the plan of a dead server in an outage (the Doctor makes it for every dead server at the same time): all of `plan_for` except the target, which `assign_target` picks next, one plan at a time."""
-    return _make_plan(server_id, None, "down", defer=True, exclude=bad_targets())
+    return _make_plan(server_id, None, "down", defer=True, exclude=bad_targets() | avoid_targets(server_id))
 
 
 def simulate(off_ids: list[int]) -> dict:
@@ -935,13 +935,14 @@ def _state() -> dict:
     s.setdefault("dns_log", [])
     s.setdefault("tried", {})
     s.setdefault("bad", {})
+    s.setdefault("avoid", {})
     s.setdefault("finish", [])
     s.setdefault("temp", [])
     return s
 
 
 def _save(s: dict) -> None:
-    st.put("failover", {"seen": s["seen"], "pending": s["pending"], "history": s["history"][-30:], "dns_log": s["dns_log"][-100:], "tried": s.get("tried") or {}, "bad": s.get("bad") or {}})
+    st.put("failover", {"seen": s["seen"], "pending": s["pending"], "history": s["history"][-30:], "dns_log": s["dns_log"][-100:], "tried": s.get("tried") or {}, "bad": s.get("bad") or {}, "avoid": s.get("avoid") or {}})
 
 
 def state() -> dict:
@@ -980,6 +981,12 @@ def _did_something(h: dict) -> bool:
     return bool(h.get("moved") or h.get("gone") or h.get("ok"))
 
 
+def _left_behind(h: dict) -> bool:
+    """(1.69.361, the owner, 2026-12-19: a failover of a dead Iran server moved two of its three tunnels and the third stayed down for six hours: the six hours below stood for the whole server) A failover that moved some tunnels
+    but left others on the dead server (a build failed). Those are tried again like a failover that moved nothing: after a minute, on ANOTHER target (`avoid_targets`)."""
+    return int(h.get("left") or 0) > 0
+
+
 RETRY_STEPS = (60, 120, 240, 480, 600)       # (1.69.261) a failover of a dead server that moved NOTHING is tried again after ONE minute - on another target: the one that took nothing is left out (it was six hours of nothing: 2026-11-13) - then after 2, 4, 8 and at most 10 minutes (counted over six hours). The FIRST move of a server that went off waits OFF_WAIT (five minutes since 1.69.342).
 BAD_TARGET_TTL = 7200     # an Iran server that took not one tunnel of a failover, or cannot be pushed a file, is not picked as a target for this long
 PUSH_OK_TTL = 300         # the answer of the push probe is kept this long (a bad one: PUSH_BAD_TTL)
@@ -995,9 +1002,9 @@ def _busy(s: dict, sid: int, now: int) -> bool:
         return True
 
     mine = [h for h in s["history"] if h["server_id"] == sid and h.get("reason") == "down" and now - h["at"] < 6 * 3600 and not h.get("part") and h.get("temp") != "returned"]          # (1.69.331: a PART that moved leaves tunnels behind: they are looked at again every RETRY_NO_TARGET)
-    last = max((h["at"] for h in mine if _did_something(h)), default=0)
+    last = max((h["at"] for h in mine if _did_something(h) and not _left_behind(h)), default=0)
     back = max((h["at"] for h in s["history"] if h.get("reason") == "return" and (h.get("target") or {}).get("id") == sid), default=0)
-    fails = [h["at"] for h in mine if not _did_something(h)]
+    fails = [h["at"] for h in mine if not _did_something(h) or _left_behind(h)]
     return bool(last) and back < last or bool(fails) and now - max(fails) < RETRY_STEPS[min(len(fails), len(RETRY_STEPS)) - 1]
 
 
@@ -1009,6 +1016,32 @@ def bad_targets(now: float | None = None) -> frozenset:
         bad = dict(_state().get("bad") or {})
 
     return frozenset(int(k) for k, v in bad.items() if now - float((v or {}).get("at") or 0) < BAD_TARGET_TTL)
+
+
+def avoid_targets(server_id: int, now: float | None = None) -> frozenset:
+    """(1.69.361) The Iran servers that a failover of THIS dead server built a tunnel on and left another one behind (the build of the rest failed there: for one foreign server GRE is filtered towards it, a port is taken ...):
+    the retry for what was left does not pick them again. Kept for BAD_TARGET_TTL; only for this server - the others may still use that target."""
+    now = time.time() if now is None else now
+
+    with _STATE_LOCK:
+        mine = dict((_state().get("avoid") or {}).get(str(server_id)) or {})
+
+    return frozenset(int(k) for k, at in mine.items() if now - float(at or 0) < BAD_TARGET_TTL)
+
+
+def mark_avoid(server_id: int, target_id: int, now: float | None = None) -> None:
+    with _STATE_LOCK:
+        s = _state()
+        s.setdefault("avoid", {}).setdefault(str(server_id), {})[str(target_id)] = int(time.time() if now is None else now)
+        _save(s)
+
+
+def clear_avoid(server_id: int) -> None:
+    with _STATE_LOCK:
+        s = _state()
+
+        if (s.get("avoid") or {}).pop(str(server_id), None) is not None:
+            _save(s)
 
 
 def mark_bad_target(target_id: int, why: str, now: float | None = None) -> None:
@@ -1091,7 +1124,7 @@ def part_plans(p: dict, rankings: dict[int, list[dict]], sid: int, where: dict |
     (1.69.342) `where` ({tunnel id: (location, foreign server id)}, given when the server carries tunnels of two servers of one location): the tunnels are parted so that those twins go to different Iran servers
     (`apart_buckets`), and a part does not take the server a twin of it has just been sent to - unless no other server can take it: up on the same server is better than down."""
     names = {t["id"]: t["name"] for t in p.get("tunnels") or []}
-    bad = bad_targets()
+    bad = bad_targets() | avoid_targets(sid)
     live = {tid: [c for c in rankings.get(tid) or [] if c["id"] not in bad] for tid in names}
 
     if len(names) < 2 or not any(live.values()):
@@ -1123,7 +1156,7 @@ def part_plans(p: dict, rankings: dict[int, list[dict]], sid: int, where: dict |
 
             for avoid in ((shun, frozenset()) if shun else (frozenset(),)):
                 for _ in range(3):
-                    q = assign_target(_make_plan(sid, set(ids), "down", defer=True, exclude=bad_targets() | avoid, ranked=live, known=known))
+                    q = assign_target(_make_plan(sid, set(ids), "down", defer=True, exclude=bad_targets() | avoid_targets(sid) | avoid, ranked=live, known=known))
                     t = q.get("target")
 
                     if not t or not PUSH_CHECK:
@@ -2557,18 +2590,25 @@ def _temp_tail(aid: int, p: dict, built: list, lefts: dict, gone: list, dns_left
     ok = all_done and not errors
     other = f" (+{len(gone)} taken by another move)" if gone else ""
 
+    left_n = max(0, total - moved - len(gone))
+
     if p["tunnels"] and p.get("target"):
         if moved == 0 and len(gone) < total:
             mark_bad_target(p["target"]["id"], "a failover moved not one tunnel to it")
         elif moved:
             clear_bad_target(p["target"]["id"])
 
+            if left_n and p.get("reason", "down") == "down":
+                mark_avoid(p["server_id"], p["target"]["id"])          # (1.69.361: what stayed behind is built on ANOTHER server)
+            elif not left_n and p.get("reason", "down") == "down":
+                clear_avoid(p["server_id"])
+
     with _STATE_LOCK:
         s = _state()
         s["dns_log"].extend(logged)
         s["pending"] = [x for x in s["pending"] if x["id"] != p["id"]]
         s["history"].append({"id": p["id"], "at": int(time.time()), "server_id": p["server_id"], "server": p["server"], "ip": p["ip"], "reason": p.get("reason", "down"), "target": p["target"],
-                             "moved": moved, "gone": len(gone), "tunnels": total, "dns": done_dns, "errors": errors, "ok": ok, "undone": False, **({"part": True} if p.get("part") else {}),
+                             "moved": moved, "gone": len(gone), "tunnels": total, "left": left_n, "dns": done_dns, "errors": errors, "ok": ok, "undone": False, **({"part": True} if p.get("part") else {}),
                              **({"temp": "wait", "until": int(p["temp_until"])} if built else {})})
         _save(s)
 
@@ -2963,18 +3003,25 @@ def _work_inner(aid: int, p: dict, finish: bool = True) -> bool:
     ok = all_done and not errors
     other = f" (+{len(gone)} taken by another move)" if gone else ""
 
+    left_n = max(0, total - moved - len(gone))
+
     if p["tunnels"] and p.get("target"):
         if moved == 0 and len(gone) < total and p.get("reason") in ("down", "manual", "quality", "resources", "capacity"):
             mark_bad_target(p["target"]["id"], "a failover moved not one tunnel to it")          # (1.69.260: the next try picks another server)
         elif moved:
             clear_bad_target(p["target"]["id"])
 
+            if left_n and p.get("reason") == "down":
+                mark_avoid(p["server_id"], p["target"]["id"])          # (1.69.361: what stayed behind is built on ANOTHER server)
+            elif not left_n and p.get("reason") == "down":
+                clear_avoid(p["server_id"])
+
     with _STATE_LOCK:                                  # (the plans of an outage end at about the same time: one reads, changes and saves the record at a time)
         s = _state()
         s["dns_log"].extend(logged)
         s["pending"] = [x for x in s["pending"] if x["id"] != p["id"]]
         s["history"].append({"id": p["id"], "at": int(time.time()), "server_id": p["server_id"], "server": p["server"], "ip": p["ip"], "reason": p.get("reason", "down"), "target": p["target"],
-                             "moved": moved, "gone": len(gone), "tunnels": total, "dns": done_dns, "errors": errors, "ok": ok, "undone": False, **({"part": True} if p.get("part") else {})})
+                             "moved": moved, "gone": len(gone), "tunnels": total, "left": left_n, "dns": done_dns, "errors": errors, "ok": ok, "undone": False, **({"part": True} if p.get("part") else {})})
         _save(s)
 
     if p["tunnels"]:
