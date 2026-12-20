@@ -18,7 +18,7 @@ from .panels import PanelError
 
 GB = 1024 ** 3
 TEHRAN = pg_usage.TEHRAN
-DEFAULT_DEVICES = 3                      # the rule of the panel when the user has no limit of its own
+DEFAULT_DEVICES = 3                      # only a hint of how many devices one customer usually has: PasarGuard stops nobody when the user has no limit of its own
 FETCHES = 50                             # the fetches read
 SHOWN_FETCHES = 15
 NIGHT_HOURS = (1, 2, 3, 4, 5)            # Tehran 01:00-05:59
@@ -150,10 +150,16 @@ def judge(f: dict) -> list[dict]:
     used, limit = u.get("used") or 0, u.get("limit") or 0
 
     # devices
-    cap = u.get("hwid_limit") or DEFAULT_DEVICES
+    own = u.get("hwid_limit") or 0              # empty or 0: no limit at all
+    cap = own or DEFAULT_DEVICES
 
     if len(devs) > cap:
-        out.append(_f("warn", "devices_over", f"{len(devs)} devices are registered (limit {cap})", "The link is used on more devices than allowed: it is probably shared, and everybody's traffic is taken from this one data limit.", count=len(devs), limit=cap))
+        if own:
+            title, why = f"{len(devs)} devices are registered (limit {cap})", "The link is used on more devices than allowed: it is probably shared, and everybody's traffic is taken from this one data limit."
+        else:
+            title, why = f"{len(devs)} devices are registered (a customer usually has up to {cap})", "No device limit is set, so nothing is stopped. This is more devices than usual: the link may be shared, and everybody's traffic is taken from this one data limit."
+
+        out.append(_f("warn", "devices_over", title, why, count=len(devs), limit=cap))
 
     recent = [d for d in devs if now and (pg_usage._moment(d.get("last")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)) >= now - dt.timedelta(days=2)]
 
@@ -366,7 +372,7 @@ def investigate(c: dict, username: str, now: dt.datetime | None = None) -> dict:
 
     return {"user": user, "usage": {"hours": [{k: h[k] for k in ("local", "hour", "bytes", "node")} for h in hours], "days": days, "by_node_48h": by48[:8], "by_node_30d": by30[:8],
                                    "total_48h": sum(h["bytes"] for h in hours), "busiest": b, "night_share": night_share(hours)},
-            "devices": {"limit": u["hwid_limit"] or DEFAULT_DEVICES, "own_limit": u["hwid_limit"], "count": len(devs), "rows": devs},
+            "devices": {"limit": u["hwid_limit"] or None, "own_limit": u["hwid_limit"], "count": len(devs), "rows": devs},
             "fetches": {"rows": fetch[:SHOWN_FETCHES], "read": len(fetch), "count": fetch_total, "addresses": len(ips), "apps": len({app_of(x.get("agent")) for x in fetch if x.get("agent")}), "hidden": bool(fetch) and not ips},
             "online": online, "findings": findings, "verdict": verdict(findings), "text": customer_text(user, findings), "notes": notes, "at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "limits": ["The panel keeps no history of connection addresses: only the ones seen in the last minutes are listed.",

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.362 - The Investigate card says "no limit" for a user without a device limit
+
+> به زبان ساده: در صفحهٔ «بررسی» هر اشتراک، جلوی Devices نوشته می‌شد «۳ از ۳» حتی وقتی هیچ سقفی وجود نداشت. حالا برای اشتراکی که سقف device ندارد نوشته می‌شود «بدون سقف». هیچ سقفی روی هیچ مشتری گذاشته یا برداشته نشد.
+> In short: the Devices card of the Investigate window showed "3 of 3 (panel rule)" for a user with no limit of its own; it now shows "N (no limit)".
+
+Found on 2026-12-20: the owner asked for no device limit on any subscription, and the check showed there never was one: the PasarGuard settings have an empty fallback limit, no role or template sets one, and of 5112 users 4169 have none and 943 have 0 (0 means the user is out of the device check). The "3" was only `DEFAULT_DEVICES` in this module, shown as if it were the rule.
+
+- `devices.limit` of `GET /api/panels/{id}/pg/user/{name}/investigate` is `null` when the user has no limit of its own (it used to be 3); `own_limit` is as before.
+- The card shows `N (no limit)`; it turns red only when a real limit of the user is passed.
+- The finding `devices_over` stays (more than 3 devices is still a hint that a link is shared), but for a user without a limit it says "a customer usually has up to 3" and "nothing is stopped", not "limit 3" or "more than allowed".
+- Nothing is limited or unlimited for customers; this only changes what the page says.
+
+The whole suite in fourteen pieces: 4580 passed, 22 skipped.
+
 ## 1.69.361 - The Doctor does not wait six hours for the tunnel that a failover left behind
 
 > به زبان ساده: وقتی یک server ایران خاموش می‌شود و Doctor فقط بعضی tunnel هایش را جابه‌جا می‌کند، برای بقیه بعد از یک دقیقه دوباره تلاش می‌کند و این بار روی server دیگری، نه همانی که ساخت روی آن شکست خورد.

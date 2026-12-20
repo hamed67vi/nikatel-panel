@@ -53,6 +53,17 @@ def test_a_shared_link_is_flagged_by_devices_addresses_and_apps():
     assert inv.verdict(inv.judge(f))["level"] == "warn"
 
 
+def test_a_user_without_a_device_limit_is_told_so_and_nothing_is_called_a_limit():
+    devs = [{"last": "2020-01-01T00:00:00Z"}] * 4
+
+    for hwid in (None, 0):
+        got = {x["code"]: x for x in inv.judge({"user": _user(hwid_limit=hwid), "now": NOW, "devices": devs})}
+        assert "No device limit is set" in got["devices_over"]["detail"] and "limit" not in got["devices_over"]["title"].replace("a customer usually", "")
+
+    own = {x["code"]: x for x in inv.judge({"user": _user(hwid_limit=2), "now": NOW, "devices": devs})}
+    assert "(limit 2)" in own["devices_over"]["title"] and "allowed" in own["devices_over"]["detail"]
+
+
 def test_the_device_limit_of_the_user_beats_the_rule_of_the_panel():
     devs = [{"last": "2020-01-01T00:00:00Z"}] * 4
     assert "devices_over" in _codes({"user": _user(), "now": NOW, "devices": devs})                       # the rule of the panel is 3
@@ -156,6 +167,7 @@ def test_investigate_marks_the_addresses_that_are_our_own_servers(monkeypatch):
     monkeypatch.setattr(inv, "_ours", lambda: {"198.51.100.9": "iran-a"})
     r = inv.investigate({"id": 1, "type": "pasarguard"}, "demo-1", now=NOW)
     assert [(x["ip"], x["ours"]) for x in r["online"]] == [("198.51.100.9", "iran-a"), ("203.0.113.4", "")]
+    assert r["devices"]["limit"] is None and r["devices"]["own_limit"] is None                                # no limit of its own: the card says "no limit", not a made-up 3
     assert any(x["code"] == "live_tunnel" for x in r["findings"])
 
 
