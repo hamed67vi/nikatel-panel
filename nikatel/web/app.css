@@ -4846,3 +4846,12 @@ nav#nav a[hidden] { display: none !important; }      /* a section that is hidden
 .lay-c.err b { color: var(--err, #d64545); }
 .srv-tag { display: inline-block; margin-left: 7px; padding: 0 7px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: .3px; line-height: 16px; color: #fff; background: #c0392b; cursor: help; vertical-align: middle; white-space: nowrap; }
 .td-type.sb-live { color: var(--warn); border-color: rgba(255,196,77,.5); background: rgba(255,196,77,.12); } .mut.sb-sm { color: var(--warn); }      /* (the list: the users are on the standby)  */
+/* (1.69.364) the two small sort arrows beside the name of a column of the tunnel table; the lit one is the order the list is in */
+.tun-tbl th .srt { display: inline-flex; flex-direction: column; justify-content: center; gap: 1px; margin: 0 -4px 0 4px; vertical-align: middle; }
+.tun-tbl th .srt-a { position: relative; display: block; width: 12px; height: 9px; border-radius: 3px; outline: none; cursor: pointer; color: var(--mut); opacity: .42; }
+.tun-tbl th .srt-a::before { content: ""; position: absolute; left: 50%; top: 50%; width: 0; height: 0; margin-left: -4px; border-left: 4px solid transparent; border-right: 4px solid transparent; }
+.tun-tbl th .srt-a.up::before { margin-top: -3px; border-bottom: 5px solid currentColor; }
+.tun-tbl th .srt-a.dn::before { margin-top: -2px; border-top: 5px solid currentColor; }
+.tun-tbl th .srt-a:hover { opacity: .95; color: var(--text); }
+.tun-tbl th .srt-a.on { opacity: 1; color: var(--acc); }
+.tun-tbl th .srt-a:focus-visible { opacity: 1; box-shadow: 0 0 0 2px var(--acc); }

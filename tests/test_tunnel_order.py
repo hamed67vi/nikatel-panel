@@ -11,9 +11,10 @@ APP = (Path(__file__).resolve().parent.parent / "nikatel" / "web" / "app.js").re
 NODE = shutil.which("node")
 
 
-def _order(tunnels, cache=None):
+def _order(tunnels, cache=None, sort=None):
     start, end = APP.index("const tunKeyRow = t =>"), APP.index("\n", APP.index("const tunCmp = (x, y) =>"))
-    prog = ("const state = {serversCache: [], tunRowCache: new Map(" + json.dumps(list((cache or {}).items())) + ")};\n" + APP[start:end]
+    prog = ("const state = {serversCache: [], tunRowCache: new Map(" + json.dumps(list((cache or {}).items())) + "), tunSort: " + json.dumps(sort) + "};\n"
+            + "const capOf = t => { const d = (t.bw || {}).down; return d == null ? null : d; };\n" + APP[start:end]
             + "\nconst rows = " + json.dumps(tunnels) + "; console.log(JSON.stringify([...rows].sort(tunCmp).map(t => t.name)));")
     out = subprocess.run([NODE, "-e", prog], check=False, capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
@@ -50,3 +51,48 @@ def test_the_list_is_drawn_as_one_list_by_name_without_groups_or_head_rows():
 
     for gone in ("tunGroups", "tunKind", "tunLoc", "tunGroupHead", "tunGroupToggle", "tun-ghead", "nk.tgoff", "const sortType ="):
         assert gone not in APP, gone
+
+
+def _row(name, type_, transport, **kw):
+    return {**_t(name, type_, transport), **kw}
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_column_head_sorts_the_list_either_way_and_a_row_without_a_value_goes_last():
+    """The owner (2026-12-21): two small arrows beside the name of every column - the list takes that order; the names stay the default."""
+    rows = [
+        _row("b-1", "backhaul", "tcp", bw={"down": 300}, rtt_ms=90, iran_name="ir-n05", foreign_name="DE1", record={"port_mapping": "8443"}),
+        _row("a-1", "paqet", "", bw={"down": 800}, rtt_ms=20, iran_name="ir-n02", foreign_name="AT", forwarded_ports=[443, 80]),
+        _row("c-1", "chisel", "fwd", iran_name="ir-n10", foreign_name="US", state="down"),             # no capacity, no ping, no port
+        _row("d-1", "backpack", "wssmux", bw={"down": 300}, rtt_ms=55, iran_name="ir-n03", foreign_name="FR", forwarded_ports=[2096]),
+    ]
+
+    def by(k, d):
+        return _order(rows, sort={"k": k, "d": d})
+
+    assert _order(rows) == ["a-1", "b-1", "c-1", "d-1"] == by("name", 1) and by("name", -1) == ["d-1", "c-1", "b-1", "a-1"]
+    assert by("type", 1) == ["b-1", "d-1", "c-1", "a-1"] and by("type", -1) == ["a-1", "c-1", "d-1", "b-1"]
+    assert by("bw", 1) == ["b-1", "d-1", "a-1", "c-1"] and by("bw", -1) == ["a-1", "b-1", "d-1", "c-1"]          # the two with 300 keep the order of the names; the one with no value is last both ways
+    assert by("iran", 1) == ["a-1", "d-1", "b-1", "c-1"] and by("iran", -1) == ["c-1", "b-1", "d-1", "a-1"]
+    assert by("ping", 1) == ["a-1", "d-1", "b-1", "c-1"] and by("ping", -1) == ["b-1", "d-1", "a-1", "c-1"]      # a cut tunnel has no ping: last both ways
+    assert by("foreign", 1) == ["a-1", "b-1", "d-1", "c-1"] and by("foreign", -1) == ["c-1", "d-1", "b-1", "a-1"]
+    assert by("ports", 1) == ["a-1", "d-1", "b-1", "c-1"] and by("ports", -1) == ["b-1", "d-1", "a-1", "c-1"]    # the lowest port of a row, as a number (80, 2096, 8443)
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_a_choice_that_is_not_known_opens_the_list_by_name():
+    rows = [_t("us-a"), _t("ca-a"), _t("de2-a")]
+    for bad in ({"k": "nope", "d": -1}, {"k": "bw", "d": 5}, "bw", None):
+        assert _order(rows, sort=bad) == ["ca-a", "de2-a", "us-a"]
+
+
+def test_every_column_head_has_two_arrows_that_are_not_buttons_and_the_choice_is_kept():
+    """fluid.js treats a head with a button as a tool column that never drops out, and reads the words of a head to know the column: the arrows are plain elements without text."""
+    css = (Path(__file__).resolve().parent.parent / "nikatel" / "web" / "app.css").read_text(encoding="utf-8")
+    for k in ("name", "type", "bw", "iran", "ping", "foreign", "ports"):
+        assert f'${{srt("{k}")}}' in APP, k
+    assert APP.count("${srt(") == 7
+    mark = APP[APP.index("const srt = k =>"):APP.index("window.tunSortBy")]
+    assert "<button" not in mark and "<title" not in mark and 'role="button" tabindex="0"' in mark and "event.stopPropagation()" in mark
+    assert 'localStorage.setItem("nk.tunsort"' in APP and 'localStorage.getItem("nk.tunsort")' in APP and "state.tunSort = s.k === k && s.d === d ? null : {k, d};" in APP
+    assert ".tun-tbl th .srt-a.on {" in css and ".tun-tbl th .srt-a:focus-visible {" in css

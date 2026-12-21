@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.364 - The tunnel list can be sorted by any column: two small arrows beside each column name
+
+> به زبان ساده: کنار اسم هر ستون جدول تانل‌ها دو فلش کوچک هست؛ با زدن هر کدام، تانل‌ها به همان ترتیب نشان داده می‌شوند. ترتیب اولیه همچنان بر اساس اسم تانل است.
+> In short: `TUN_SORTS`, `tunCmp`, `srt()` and `window.tunSortBy` in `app.js`.
+
+Asked by the owner on 2026-12-21 with a picture of the head of the table.
+
+- **Two arrows by every column name** (Tunnel, Type, Bandwidth, Iran node, ping/loss, Foreign node, Ports): up = A first / smallest first, down = Z first / largest first. The one that is on is lit; pressing it again goes back to the names.
+- **The names stay the default.** A row with no value (no capacity yet, the ping of a cut tunnel, no port) goes last whichever way the list is sorted; equal values keep the order of the names; a tunnel that is being built again keeps the place of its old row.
+- **The choice is kept** in the browser. The arrows are plain elements, not buttons, so the fluid layout still drops the columns it dropped before.
+
+The whole suite in fourteen pieces: 4624 passed, 21 skipped. One check of an older test (`test_web_menu.py`) read the old text of the table head; it was updated and its file, with the order and fluid-layout tests, passed again.
+
 ## 1.69.363 - BackPack 2.1 checked: the mux transports stay on the older release, Stripe is an option, the nightly update says which servers it could not update
 
 > به زبان ساده: نسخهٔ ۲٫۱ بک‌پک کامل امتحان شد. ایراد قدیمی mux درست شده، ولی CPU بیشتری می‌خورد و server های ایران CPU اضافه ندارند، پس tunnel های mux فعلاً روی نسخهٔ قبلی می‌مانند. گزینهٔ Stripe برای سرعت یک اتصال اضافه شد و خاموش است. پیام شبانهٔ update حالا می‌گوید کدام server ها به‌روز نشدند.

@@ -919,7 +919,29 @@ const tunSev = t => { const loss = tunLoss(t).v || 0; if (t.state === "down") re
    (2026-10-26). What stays of 2026-10-26: "when there is a problem the cards must not change their place" - a problem moves nothing, and a placeholder of a tunnel that is being built again takes the place of the row it
    replaces (the page does not jump). */
 const tunKeyRow = t => t.id < 0 && state.tunRowCache && state.tunRowCache.get(t.name) || t;
-const tunCmp = (x, y) => String(tunKeyRow(x).name).localeCompare(String(tunKeyRow(y).name), undefined, {sensitivity: "base", numeric: true});
+/* (1.69.364, the owner, 2026-12-21, with a picture of the table head: "two small arrows beside the name of every column - whichever I press shows the list in that order; the default stays on the names")
+   The names are still the order the page opens in. Each column head has two small arrows (up = smallest / A first, down = largest / Z first); the one that is on is lit, pressing it again goes back to the names.
+   What a row has no value for (no capacity yet, a cut tunnel's ping, no port) goes last whichever way it is sorted; equal values keep the order of the names. The choice is remembered in this browser (nk.tunsort). */
+const tunPorts = t => String((t.record || {}).port_mapping || (t.forwarded_ports || []).join(",")).split(",").map(x => x.trim()).filter(Boolean);
+const TUN_SORTS = {      // key: [the name of the column, what the up arrow does, what the down arrow does, the value of a row, 1 = a text (A to Z) / 0 = a number]
+  name: ["Tunnel", "A to Z", "Z to A", t => t.name, 1],
+  type: ["Type", "A to Z", "Z to A", t => ((t.type || "") + " " + String(t.transport || "").replace("l3:", "")).trim(), 1],
+  bw: ["Bandwidth", "smallest first", "largest first", t => capOf(t), 0],
+  iran: ["Iran node", "A to Z", "Z to A", t => t.iran_name, 1],
+  ping: ["Ping", "fastest first", "slowest first", t => t.state === "down" ? null : t.rtt_ms, 0],
+  foreign: ["Foreign node", "A to Z", "Z to A", t => t.foreign_name, 1],
+  ports: ["Ports", "lowest first", "highest first", t => { const n = tunPorts(t).map(p => parseInt(p, 10)).filter(v => v > 0); return n.length ? Math.min(...n) : null; }, 0],
+};
+const tunSortGet = () => { if (state.tunSort === undefined) { try { state.tunSort = JSON.parse(localStorage.getItem("nk.tunsort") || "null"); } catch (e) { state.tunSort = null; } } const s = state.tunSort; return s && TUN_SORTS[s.k] && (s.d === 1 || s.d === -1) ? s : {k: "name", d: 1}; };
+const tunByName = (x, y) => String(tunKeyRow(x).name).localeCompare(String(tunKeyRow(y).name), undefined, {sensitivity: "base", numeric: true});
+const tunCmp = (x, y) => { const s = tunSortGet(), e = TUN_SORTS[s.k], a = e[3](tunKeyRow(x)), b = e[3](tunKeyRow(y)), na = a == null || a === "" || a !== a, nb = b == null || b === "" || b !== b; return (na !== nb ? (na ? 1 : -1) : na ? 0 : (e[4] ? String(a).localeCompare(String(b), undefined, {sensitivity: "base", numeric: true}) : a - b) * s.d) || tunByName(x, y); };
+/* the two arrows of a column head: NOT buttons (fluid.js reads a head that holds a button as a tool column that never drops out) and no text of their own (it reads the head's words to know the column) */
+const srt = k => { const s = tunSortGet(), e = TUN_SORTS[k], one = (d, w) => `<i class="srt-a ${d > 0 ? "up" : "dn"}${s.k === k && s.d === d ? " on" : ""}" role="button" tabindex="0" title="Sort by ${e[0]}: ${w}" aria-label="Sort by ${e[0]}: ${w}" onclick="event.stopPropagation();tunSortBy('${k}',${d})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();tunSortBy('${k}',${d})}"></i>`; return `<span class="srt">${one(1, e[1])}${one(-1, e[2])}</span>`; };
+window.tunSortBy = (k, d) => {
+  const s = tunSortGet(); state.tunSort = s.k === k && s.d === d ? null : {k, d};      // (the arrow that is on, pressed again: back to the names)
+  try { localStorage.setItem("nk.tunsort", JSON.stringify(state.tunSort)); } catch (e) { /* private mode */ }
+  refresh();
+};
 /* the bandwidth of a tunnel (what the Doctor keeps: services/bandwidth.py): the download it can carry, in the plainest words - a number, a bar against its usual level, and "▼ usual" while it is dropped */
 const LINK_TAG = {wg: "WireGuard", fou: "GRE/UDP", gue: "GRE/GUE", ipip: "IPIP", ipipfou: "IPIP/UDP", ipipgue: "IPIP/GUE", ipsec: "IPsec", ipsecnat: "IPsec/UDP", l2tpv3: "L2TPv3", vxlan: "VXLAN", geneve: "Geneve", gretap: "GRE-TAP", wgchisel: "WG in Chisel", wgchiselfwd: "WG in Chisel (Iran dials)"};      // what a Backhaul tunnel runs over besides GRE (record.link: services/builder.py `link_scripts`)
 const linkTag = t => LINK_TAG[(t.record || {}).link] || "GRE";
@@ -1737,7 +1759,7 @@ const CUT_TAGS = [[/the Iran and foreign server is off|both servers do not answe
   [/not listening on the Iran server/i, "port closed"], [/no data (comes back|passes|moves)|no answer through/i, "no data"], [/flaps|keeps dropping/i, "flapping"], [/GRE/i, "link cut"], [/timeout|timed out/i, "no answer"]];
 const cutTag = t => { const e = t.last_error || ""; for (const [re, s] of CUT_TAGS) if (re.test(e)) return s; return e.length > 20 ? stText(t).toLowerCase() : (e || stText(t).toLowerCase()); };      // (a sentence nobody taught a tag is NOT cut in the middle - "the Iran server is..." said nothing: the tag says the state, the whole sentence is its tip; the owner, 2026-10-24: "these error texts must be short and clear: Iran server down")
 const stText = t => t.state === "up" ? "ACTIVE" : t.state === "down" ? "DOWN" : t.state === "degraded" ? "UNSTABLE" : t.state === "starting" ? "STARTING" : "UNKNOWN";
-  const ports = t => String((t.record || {}).port_mapping || (t.forwarded_ports || []).join(",")).split(",").map(x => x.trim()).filter(Boolean);
+  const ports = tunPorts;
   /* the Bandwidth cell (it took the place of the Status column, whose lamp now sits before the name): EMPTY while the tunnel is fine; a dropped, stalled or very slow capacity in red; a cut tag; or, while the Doctor works on the tunnel, what is going on in two or three words */
   const bwCell = t => {      // (a cut tunnel: only the tag that says which end; a tunnel that runs: the capacity | what the users use now, and the bar of how much of it they use - the owner, 2026-10-17)
     if (workMap.has(t.name)) return `<span class="busy-chip" title="the Tunnel Doctor is working on this tunnel"><i class="spin"></i>${workMap.get(t.name).mode === "look" ? "checking" : "repairing"}…</span>`;
@@ -1768,7 +1790,7 @@ const stText = t => t.state === "up" ? "ACTIVE" : t.state === "down" ? "DOWN" : 
     <div class="lbox tun-box fx-box">${trashBox()}
     ${tmode === "problems" && !rows.length ? '<div class="empty">No tunnel has a problem - every one is up with little packet loss.</div>' : ""}
     ${rows.length ? `<table class="tbl lift tun-tbl"><colgroup><col style="width:13%"><col style="width:14%"><col style="width:10%"><col style="width:9%"><col style="width:11%"><col style="width:11%"><col style="width:8%"><col style="width:56px"></colgroup>
-      <thead><tr><th data-fit="196">Tunnel</th><th data-min="176">Type</th><th class="bwh" data-prio="1" data-min="130" title="Shown only when there is something to see: a capacity that dropped, stalled or is very slow (red), a cut, or a repair in progress. The numbers - the capacity, what the users use now, the peak of the day - are in the window of the tunnel (click the row). The lamp before the name is the state of the tunnel."><span class="bwh-in">Bandwidth<em>Mb/s</em></span></th><th class="r" data-fit="190">Iran node</th><th class="c" title="Round-trip time / packets lost on the link">ping/loss%</th><th data-fit="190">Foreign node</th><th>Ports</th><th></th></tr></thead>
+      <thead><tr><th data-fit="196">Tunnel${srt("name")}</th><th data-min="176">Type${srt("type")}</th><th class="bwh" data-prio="1" data-min="130" title="Shown only when there is something to see: a capacity that dropped, stalled or is very slow (red), a cut, or a repair in progress. The numbers - the capacity, what the users use now, the peak of the day - are in the window of the tunnel (click the row). The lamp before the name is the state of the tunnel."><span class="bwh-in">Bandwidth<em>Mb/s</em>${srt("bw")}</span></th><th class="r" data-fit="190">Iran node${srt("iran")}</th><th class="c" title="Round-trip time / packets lost on the link">ping/loss%${srt("ping")}</th><th data-fit="190">Foreign node${srt("foreign")}</th><th>Ports${srt("ports")}</th><th></th></tr></thead>
       <tbody>${[...rows].sort(tunCmp).map(row).join("")}</tbody></table>` : '<div class="empty">No tunnel.</div>'}</div>`;      // ONE table for every tunnel of every type: a new type only brings its own tag (no header, no table of its own)
   applyQ(); fxFit();
   const openT = list.find(t => t.id === state.open);
