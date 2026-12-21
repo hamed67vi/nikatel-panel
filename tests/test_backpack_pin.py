@@ -91,8 +91,8 @@ def test_a_server_that_has_the_older_release_is_left_alone_an_arm_server_gets_th
     assert files == {} and [c[0] for c in calls] == ["engine_sha"]
 
 
-def _fake_build(monkeypatch, transport):
-    """A BackPack build with every remote call recorded: (calls, the story)."""
+def _fake_build(monkeypatch, transport, release="", opts=None):
+    """A BackPack build with every remote call recorded: (calls, the story). `release` is the build the panel's cache holds ("" = not known)."""
     from nikatel.db import session
     from nikatel.models import Server
 
@@ -108,6 +108,7 @@ def _fake_build(monkeypatch, transport):
     monkeypatch.setattr(bo, "_node", lambda s: s.host)
     monkeypatch.setattr(bo, "_preflight", lambda b, i, f: (dict(facts), dict(facts)))
     monkeypatch.setattr(bo.engines, "ensure_on_node", lambda n, e: False)
+    monkeypatch.setattr(bo.engines, "cached_version", lambda e, arch="amd64": release)
     monkeypatch.setattr(bo.engines, "ensure_pinned_on_node", lambda n, e, pin, say=None: calls.append(("pin", n, pin["version"])) or True)
     monkeypatch.setattr(bo, "_install_sink", lambda b, f, k, bind="": b.created.append(f) or calls.append(("sink", f)))
     monkeypatch.setattr(bo, "run_action", lambda n, a, p=None, timeout=0: calls.append((a, n, dict(p or {}))) or "")
@@ -118,7 +119,7 @@ def _fake_build(monkeypatch, transport):
     monkeypatch.setattr(bo, "_measure", lambda b, i, k: None)
     monkeypatch.setattr(bo, "check_tunnel", lambda tid: None)
     monkeypatch.setattr(bo, "_say", lambda aid, line, done=None, ok=None: story.append(line))
-    b = bo.Build(aid=1, kind="backpack", iran=ir, foreign=fr, ports=bo.parse_ports("8075=8072"), transport=transport, name="")
+    b = bo.Build(aid=1, kind="backpack", iran=ir, foreign=fr, ports=bo.parse_ports("8075=8072"), transport=transport, name="", opts=dict(opts or {}))
     bo._build(b)
     return calls, story
 
@@ -139,3 +140,27 @@ def test_a_build_of_any_other_transport_is_what_it_was(monkeypatch, transport):
     units = [c[3] for c in calls if c[0] == "put" and c[2].startswith("/etc/systemd/system/backpack-")]
     assert len(units) == 2 and all("ExecStart=/usr/local/bin/backpack -c" in t and "backpack-v1" not in t for t in units)
     assert not any("runs on BackPack" in line for line in story)
+
+
+@pytest.mark.parametrize("transport", ["wssmux", "tcpmux", "wsmux"])
+def test_a_mux_build_stays_on_the_older_release_even_when_the_panels_copy_is_v2_1(monkeypatch, transport):
+    """(1.69.363) v2.1.0 fixes the churn of v2.0.0 but costs ~50 % more CPU on the mux engines (measured), and the Iran servers have little CPU to give: the pin stays."""
+    calls, story = _fake_build(monkeypatch, transport, "v2.1.0")
+    assert sorted(c[1:] for c in calls if c[0] == "pin") == [("198.51.100.7", "v1.8.5"), ("203.0.113.7", "v1.8.5")]
+    assert any("runs on BackPack v1.8.5" in line for line in story)
+
+
+def test_a_stripe_build_runs_on_the_newest_release_is_labelled_and_said_and_writes_stripe_on_both_ends(monkeypatch):
+    calls, story = _fake_build(monkeypatch, "tcpmux", "v2.1.0", opts={"speed": "stripe", "stripe_conns": 4})
+    assert not [c for c in calls if c[0] == "pin"]
+    texts = [c[3] for c in calls if c[0] == "put" and c[2].endswith(".toml")]
+    assert len(texts) == 2 and all('speed = "stripe"' in t for t in texts) and sum("stripe_conns = 4" in t for t in texts) == 1
+    units = [c[3] for c in calls if c[0] == "put" and c[2].startswith("/etc/systemd/system/backpack-")]
+    assert len(units) == 2 and all("ExecStart=/usr/local/bin/backpack -c" in t and "backpack-v1" not in t for t in units)
+    assert any("carried over 4 sockets" in line for line in story) and not any("runs on BackPack" in line for line in story)
+
+
+@pytest.mark.parametrize("release", ["v2.0.0", ""])
+def test_a_stripe_build_is_refused_when_the_panels_copy_is_older_or_not_known(monkeypatch, release):
+    with pytest.raises(RuntimeError, match="Stripe needs BackPack v2.1.0 or newer"):
+        _fake_build(monkeypatch, "tcpmux", release, opts={"speed": "stripe"})

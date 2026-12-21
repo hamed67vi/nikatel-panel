@@ -3,6 +3,7 @@ newest GitHub release. Cores never update by themselves; the update copies a ver
 the panel's cache to every server that has the core and restarts its tunnel units."""
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import io
 import os
@@ -45,6 +46,10 @@ ENGINES = {
 # (tcpmux, wsmux, wssmux) badly under many new connections - on a test tunnel with 250 new connections a second it answered ~740 of 15 000 and logged "forwarded port: the queue is full, dropping a client",
 # where v1.8.5 answered all but 1-2 (the same toml, the same two servers, only the binary of the unit changed). The panel keeps the old release beside the new one (`bin`) and writes the unit of such a transport
 # against it; the newest release stays what every other transport runs.
+# (1.69.363, the owner, 2026-12-21: «BackPack 2.1 is out, check it fully») The pin STAYS on v2.1.0. What 2.1.0 fixed: the same test (250 new connections a second over a path of 80 ms in two network namespaces, the
+# v2.0.0 binary as the control) answered 9995 of 9996 on tcpmux and 9994 of 9994 on wssmux with v2.1.0 (v1.8.5: 9983 and 9997), against 495 and 497 with v2.0.0. What it did not fix: with the CPU of the whole test capped
+# the mux engine of v2.1.0 moved 15 to 35 % fewer bytes and used ~50 % more CPU for each (tcpmux 6.7 s of engine CPU per GB against 4.4, wssmux 9.7 against 6.0), and the Iran servers have little CPU to give (the 95th
+# percentile of two of them is near 80 %). A mux tunnel is built on v1.8.5 until that changes; `speed = "stripe"` (BackPack 2.1) is the one build that asks for the newest release (`stripe_on`).
 PINS = {"backpack": {"version": "v1.8.5", "bin": "/usr/local/bin/backpack-v1", "transports": frozenset(('tcpmux', 'wsmux', 'wssmux'))}}
 
 
@@ -52,6 +57,35 @@ def pin_for(engine: str, transport: str) -> dict | None:
     """Pure: the pin that holds this transport of this core on an older release, or None (the transport runs the core the server has)."""
     p = PINS.get(engine)
     return p if p and str(transport) in p["transports"] else None
+
+
+def cached_version(engine: str, arch: str = "amd64") -> str:
+    """(1.69.363) The release of the build in the panel's cache - the file the next build puts on a server: the <engine>-<version> copy that holds the same bytes as <engine>; "" when no copy does (not known)."""
+    f = cache_path(engine, arch)
+
+    try:
+        size = f.stat().st_size
+    except OSError:
+        return ""
+
+    for g in sorted(f.parent.glob(f"{f.name}-v*"), reverse=True):
+        try:
+            if g.stat().st_size == size and filecmp.cmp(f, g, shallow=False):
+                return g.name[len(f.name) + 1:]
+        except OSError:
+            continue
+
+    return ""
+
+
+def release_at_least(release: str, minimum: str) -> bool:
+    """Pure: is the release "v2.1.0" at least "v2.1.0"? An empty or odd release is not (a build that is not known is not trusted with a feature it may lack)."""
+    def key(v: str):
+        m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", str(v or "").strip())
+        return tuple(int(x) for x in m.groups()) if m else None
+
+    a, b = key(release), key(minimum)
+    return a is not None and b is not None and a >= b
 
 
 ARCH_OF = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}      # (`uname -m` -> the build of a core that server runs; the panel's own cache of a core is the amd64 one, the arm64 ones are beside it)
@@ -718,6 +752,25 @@ def auto_due(now: float | None = None) -> bool:
     return t.tm_hour == int(s.get("hour") or 0) and (s.get("last") or {}).get("day") != time.strftime("%Y-%m-%d", t)
 
 
+def not_updated(items: list) -> str:
+    """(1.69.363) Pure: the servers of an update job that did not get the new build, with the reason each gave: "srv1 (ssh: timed out), srv2 (...)"; "" when every one did. The night of 2026-12-20 said «20 of 28 ... stopped - »
+    and nothing else: eight servers had not answered, and nothing told which."""
+    bad = [i for i in items if i.get("state") != "ok"]
+    out = ", ".join(f"{i.get('name', '?')} ({str(i.get('detail') or i.get('state') or '')[:50]})" for i in bad[:5])
+    return ("not updated: " + out + (f" and {len(bad) - 5} more" if len(bad) > 5 else "")) if bad else ""
+
+
+def auto_part(r: dict) -> str:
+    """(1.69.363) Pure: one core's part of the line the nightly run writes: how many servers were updated, and either which were not or why it stopped."""
+    if r.get("ok") and r.get("n") is not None:
+        return f"{r['n']} of {r['of']} servers"
+
+    if r.get("n") is not None and not r.get("stopped") and r.get("text"):
+        return f"{r['n']} of {r['of']} servers, " + r["text"]
+
+    return "stopped - " + str(r.get("text") or "")
+
+
 def auto_run(now: float | None = None) -> dict | None:
     """Once a day at the chosen hour, unless it is paused: look at every server, and for each core that is behind (and whose newest release has not already been put back) run the same update as the button -
     one server at a time, the quietest first, the old build put back when a new one does not hold. It stops at the first core that fails. Returns what it did (None when it was not the time)."""
@@ -749,14 +802,16 @@ def auto_run(now: float | None = None) -> dict | None:
                 break
 
             ok_n = sum(1 for i in job.get("items", []) if i["state"] == "ok")
-            ran.append({"engine": eng, "version": e["latest"], "ok": not job.get("halt") and not job.get("error") and ok_n == len(job.get("items", [])), "n": ok_n, "of": len(job.get("items", [])), "text": str(job.get("halt") or job.get("error") or "")[:200]})
+            stopped = bool(job.get("halt") or job.get("error"))
+            ran.append({"engine": eng, "version": e["latest"], "ok": not stopped and ok_n == len(job.get("items", [])), "n": ok_n, "of": len(job.get("items", [])), "stopped": stopped,
+                        "text": str(job.get("halt") or job.get("error") or not_updated(job.get("items", [])))[:200]})
 
             if job.get("halt") or job.get("error"):
                 break
     except (httpx.HTTPError, RuntimeError, ValueError, OSError) as err:
         ran.append({"engine": "", "version": "", "ok": False, "text": str(err)[:140]})
 
-    text = ", ".join(f"{ENGINES[r['engine']]['title']} {r['version']}: " + (f"{r['n']} of {r['of']} servers" if r.get("n") is not None and r["ok"] else "stopped - " + r["text"]) for r in ran if r["engine"]) or "nothing was behind"
+    text = ", ".join(f"{ENGINES[r['engine']]['title']} {r['version']}: " + auto_part(r) for r in ran if r["engine"]) or "nothing was behind"
     result = {"day": day, "at": int(time.time()), "text": text[:400], "ran": ran}
     cfg.put("engines", {"last": result})
 

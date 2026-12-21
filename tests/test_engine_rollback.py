@@ -324,3 +324,23 @@ def test_the_card_has_no_switch_and_no_button_and_says_tonight_or_held_back():
     for sel in (".tcr-list {", ".tcr-row {", ".tcr-s.ok {"):
         assert "html body #page " + sel in css, sel
     assert "html body #page .eng-auto {" in css          # (the PasarGuard card still uses it)
+
+
+def test_the_nightly_text_says_which_servers_were_not_updated_and_a_stop_says_why(client, monkeypatch, tmp_path):
+    """(1.69.363) The night of 2026-12-20 wrote «BackPack v2.1.0: stopped - » for 20 of 28 servers: nothing told that eight had not answered."""
+    assert engines.not_updated([{"state": "ok", "name": "a"}]) == ""
+    assert engines.not_updated([{"state": "ok", "name": "a"}, {"state": "failed", "name": "b", "detail": "ssh timed out"}]) == "not updated: b (ssh timed out)"
+    many = [{"state": "failed", "name": f"s{i}", "detail": "x"} for i in range(8)]
+    assert engines.not_updated(many).endswith("and 3 more") and engines.not_updated(many).count("(x)") == 5
+    assert engines.auto_part({"ok": True, "n": 3, "of": 3, "text": ""}) == "3 of 3 servers"
+    assert engines.auto_part({"ok": False, "n": 20, "of": 28, "stopped": False, "text": "not updated: b (ssh timed out)"}) == "20 of 28 servers, not updated: b (ssh timed out)"
+    assert engines.auto_part({"ok": False, "n": 1, "of": 3, "stopped": True, "text": "x did not come back"}) == "stopped - x did not come back"
+    assert engines.auto_part({"ok": False, "text": "no route"}) == "stopped - no route"
+    monkeypatch.setattr(engines, "get_settings", lambda: types.SimpleNamespace(data_dir=tmp_path / "data", read_only=False))
+    cfg.put("engines", {"hour": _hour_of(NIGHT)})
+    info = {k: {"title": k, "latest": "v1", "outdated": 1, "held_back": False, "nodes": []} for k in ("backpack",)}
+    monkeypatch.setattr(engines, "check", lambda: {"engines": info})
+    engines._STATE["job"] = None
+    monkeypatch.setattr(engines, "update", lambda eng, only_missing=False: {"items": [{"state": "ok", "name": "a"}, {"state": "failed", "name": "b", "detail": "ssh timed out"}], "version": "v1"})
+    r = engines.auto_run(NIGHT)
+    assert r["ran"][0]["ok"] is False and r["ran"][0]["stopped"] is False and "BackPack v1: 1 of 2 servers, not updated: b (ssh timed out)" in r["text"]

@@ -160,6 +160,25 @@ def _direct_entries(ports: list[PortMap], test_port: int, peer: str) -> list[str
     return [f"{p.listen}={peer}:{p.target}" if p.target else str(p.listen) for p in ports] + [f"127.0.0.1:{test_port}={test_port}"]
 
 
+STRIPE_TRANSPORTS = ("tcp", "tcpmux")          # (BackPack 2.1 docs/speed.md: Stripe runs on TCP and TCP Mux, not on the WebSocket, UDP or ICMP ones)
+STRIPE_FROM = "v2.1.0"
+
+
+def stripe_on(transport: str, opts: dict | None) -> bool:
+    """Pure: does this BackPack build carry every tunnel connection over several sockets (Stripe)? Only on TCP and TCP Mux, and only when asked for."""
+    return str((opts or {}).get("speed") or "").strip().lower() == "stripe" and transport in STRIPE_TRANSPORTS
+
+
+def stripe_conns(opts: dict | None) -> int:
+    """Pure: the sockets the kharej opens for each tunnel connection under Stripe: 2 to 32, 8 when not said (the release's own default)."""
+    try:
+        n = int((opts or {}).get("stripe_conns") or 8)
+    except (TypeError, ValueError):
+        n = 8
+
+    return max(2, min(32, n))
+
+
 def backpack_texts(iran_host: str, port: int, token: str, transport: str, ports: list[PortMap], test_port: int, preset: str = "turbo", opts: dict | None = None) -> tuple[str, str]:
     """(Iran server toml, foreign client toml) of a reverse BackPack tunnel."""
     o = opts or {}
@@ -171,6 +190,9 @@ def backpack_texts(iran_host: str, port: int, token: str, transport: str, ports:
     port_lines = "\n".join(f'    "{p}",' for p in _entries(ports, test_port))
     mux_s = (f"mux_con = {int(o.get('mux_con', 8))}\nmux_version = 2\nmux_framesize = 32768\nmux_recievebuffer = 16777216\nmux_streambuffer = 2097152\n") if mux else ""
     mux_c = ("mux_version = 2\nmux_framesize = 32768\nmux_recievebuffer = 16777216\nmux_streambuffer = 2097152\n") if mux else ""
+    stripe = stripe_on(transport, o)          # (1.69.363: BackPack 2.1 Stripe - every tunnel connection over several sockets; the kharej opens them, Iran takes what comes)
+    speed_s = 'speed = "stripe"\n' if stripe else ""
+    speed_c = f'speed = "stripe"\nstripe_conns = {stripe_conns(o)}\n' if stripe else ""
     server = f"""# Nikatel panel - BackPack server (Iran)
 [server]
 bind_addr = "0.0.0.0:{port}"
@@ -185,7 +207,7 @@ log_level = "warn"
 web_port = 0
 sniffer = false
 accept_udp = {accept_udp}
-{mux_s}
+{speed_s}{mux_s}
 ports = [
 {port_lines}
 ]
@@ -205,7 +227,7 @@ nodelay = {nd}
 log_level = "warn"
 web_port = 0
 sniffer = false
-{mux_c}
+{speed_c}{mux_c}
 """
     return server, client
 
@@ -648,6 +670,19 @@ def start_build(iran_id: int, foreign_id: int, ports_text: str, kind: str, trans
 
         if transport not in BP_TRANSPORTS:
             raise ValueError("unknown BackPack transport")
+
+        speed = str(opts.get("speed") or "").strip().lower()
+
+        if speed not in ("", "none", "stripe"):
+            raise ValueError("the speed option is stripe (or nothing)")
+
+        if speed == "stripe" and transport not in STRIPE_TRANSPORTS:
+            raise ValueError("Stripe runs on BackPack TCP and TCP Mux only")
+
+        opts["speed"] = "stripe" if speed == "stripe" else ""
+
+        if speed == "stripe":
+            opts["stripe_conns"] = stripe_conns(opts)
     elif kind == "backpack_direct":
         transport = transport or "pck"          # (1.69.296: UDP was the old default and is gone with BackPack 2; PCK is the first carrier of the list)
 
@@ -1104,7 +1139,15 @@ def _build(b: Build) -> None:
         if engines.ensure_on_node(node, eng):
             _say(aid, f"{engines.ENGINES[eng]['title']} installed on the {label} server")
 
-    pin = engines.pin_for(eng, b.transport) if b.kind == "backpack" else None          # (1.69.302: a transport that the newest release breaks runs on the older one)
+    pin = engines.pin_for(eng, b.transport) if b.kind == "backpack" else None
+
+    if b.kind == "backpack" and stripe_on(b.transport, b.opts):          # (asked for by hand: it runs on the newest release, the one that has Stripe - and never on a copy that may lack it)
+        have = engines.cached_version(eng)
+
+        if not engines.release_at_least(have, STRIPE_FROM):
+            raise RuntimeError(f"Stripe needs BackPack {STRIPE_FROM} or newer, and the panel's copy is {have or 'not known'}: update BackPack first")
+
+        pin = None          # (1.69.302: a transport that the newest release breaks runs on the older one)
 
     if pin:
         for label, node in (("Iran", iran), ("foreign", foreign)):
@@ -1122,6 +1165,10 @@ def _build(b: Build) -> None:
             _say(aid, f"This transport runs on BackPack {pin['version']}: the newest release answers it badly under many new connections")
 
         server, client = backpack_texts(b.iran.host, b.port, token, b.transport, b.ports, b.test_port, str(b.opts.get("preset") or "turbo"), b.opts)
+
+        if stripe_on(b.transport, b.opts):
+            _say(aid, f"Stripe: every tunnel connection is carried over {stripe_conns(b.opts)} sockets (the foreign server opens them)")
+
         _install_sink(b, foreign, key)
         _put(iran, f"/etc/backpack/{b.name}.toml", server, "0600")
         _put(iran, f"/etc/systemd/system/backpack-{b.name}.service", bp_unit(b.name, f"/etc/backpack/{b.name}.toml", "Iran", binary=(pin or {}).get("bin", "/usr/local/bin/backpack")), "0644")
@@ -1135,7 +1182,7 @@ def _build(b: Build) -> None:
         _start(foreign, "foreign", f"backpack-{b.name}-kharej.service", b)
         _say(aid, "BackPack: services running on both servers")
         _wait_for_data(b, iran, key, f"Is {proto.upper()} port {b.port} open between the servers?", foreign, f"backpack-{b.name}-kharej.service")
-        direction, tlabel = "reverse", f"BackPack · {label}"
+        direction, tlabel = "reverse", f"BackPack · {label}" + (" + Stripe" if stripe_on(b.transport, b.opts) else "")
 
     elif b.kind == "backpack_direct" and b.transport == "pck":
         label = BP_DIRECT["pck"][0]

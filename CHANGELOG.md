@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.363 - BackPack 2.1 checked: the mux transports stay on the older release, Stripe is an option, the nightly update says which servers it could not update
+
+> به زبان ساده: نسخهٔ ۲٫۱ بک‌پک کامل امتحان شد. ایراد قدیمی mux درست شده، ولی CPU بیشتری می‌خورد و server های ایران CPU اضافه ندارند، پس tunnel های mux فعلاً روی نسخهٔ قبلی می‌مانند. گزینهٔ Stripe برای سرعت یک اتصال اضافه شد و خاموش است. پیام شبانهٔ update حالا می‌گوید کدام server ها به‌روز نشدند.
+> In short: BackPack v2.1.0 was measured; its mux fault is gone but it costs about 50 % more CPU, so mux tunnels still run on v1.8.5. Stripe is a build option (off). The nightly update names the servers it could not update.
+
+BackPack v2.1.0 (released 2026-12-19) was already on every server after the nightly update of 2026-12-20; the transports that are not pinned (TCP, WebSocket, WebSocket TLS, Stealth, xDi) have run on it since and stayed up.
+
+- **The mux fault of v2.0.0 is fixed in v2.1.0, and the pin stays anyway.** Two network namespaces on one Iran server, 80 ms between them, 250 new connections a second plus bulk streams, the v2.0.0 binary as the control: tcpmux answered 9995 of 9996 (v1.8.5: 9983 of 9983, v2.0.0: 495 of 9996), wssmux 9994 of 9994 (v1.8.5: 9997 of 9997, v2.0.0: 497 of 9989). But with the CPU of the whole test capped, the mux engines of v2.1.0 moved 15 to 35 % fewer bytes and used about 50 % more engine CPU for each (tcpmux 6.7 s per GB against 4.4, wssmux 9.7 against 6.0), and the 95th percentile of CPU on two of our Iran servers is near 80 %. A mux tunnel is still built on v1.8.5; nothing changes for a tunnel that runs. The comment at `engines.PINS` keeps these numbers for the day the engine gets cheaper.
+- **Stripe** (`speed = "stripe"`, BackPack 2.1): every tunnel connection of a TCP or TCP Mux tunnel is carried over several sockets (8 by default, 2 to 32 with `stripe_conns`), for a route that slows each connection on its own. It is an option of a build (`opts`), off unless asked for, refused on the other transports, refused when the panel's copy of BackPack is older than v2.1.0 or not known, and it runs on the newest release instead of the older one. The row is labelled "+ Stripe". It has not been measured on a real pair yet.
+- **The nightly update names the servers it could not update.** The night of 2026-12-20 wrote «BackPack v2.1.0: 20 of 28 servers updated ... stopped - » and nothing said why eight servers were left; now the line reads «20 of 28 servers, not updated: name (reason), ...» and only a real stop says «stopped».
+- Nothing is limited for customers.
+
 ## 1.69.362 - The Investigate card says "no limit" for a user without a device limit
 
 > به زبان ساده: در صفحهٔ «بررسی» هر اشتراک، جلوی Devices نوشته می‌شد «۳ از ۳» حتی وقتی هیچ سقفی وجود نداشت. حالا برای اشتراکی که سقف device ندارد نوشته می‌شود «بدون سقف». هیچ سقفی روی هیچ مشتری گذاشته یا برداشته نشد.
