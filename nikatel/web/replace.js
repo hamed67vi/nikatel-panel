@@ -6,6 +6,7 @@
   const RP = {run: null, history: [], late: [], at: 0, form: {old: 0, host: "", user: "root", port: 22}, plan: null, view: "", timer: 0, busy: false, told: ""};
   const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/></svg>';
   const isOpen = () => !!document.querySelector("#modal .rp-win");
+  const quick = () => { try { return localStorage.getItem("nk.rpquick") === "1"; } catch (e) { return false; } };      // (the tick "a quarter of an hour" is remembered in this browser)
   const left = r => r.steps.filter(s => s.state === "done").length;
   const servers = () => (state.serversCache || []).filter(s => s.enabled !== false).slice().sort((a, b) => (a.role === b.role ? 0 : a.role === "foreign" ? -1 : 1) || a.name.localeCompare(b.name));
   const win = (title, body) => { state.keepWin = true; state.open = null; state.nodeWin = state.nodeWin || {lab: 1}; showModal(`<b>${title}</b>`, `<div class="rp-win">${body}</div>`, "keep"); const m = document.querySelector("#modal .modal"); if (m) m.style.minHeight = ""; };      // (the next step may be shorter than the one before: the window follows)
@@ -30,11 +31,12 @@
     clearTimeout(RP.timer);
     const watching = isOpen() && RP.view === "run";
     if (watching) drawRun();
-    if (RP.run && RP.run.status === "running") RP.timer = setTimeout(look, watching ? 3000 : 15000);
+    if (RP.run && RP.run.status === "running") RP.timer = setTimeout(look, watching ? 3000 : window.dockHas && dockHas("rp") ? 5000 : 15000);
   }
 
   /* ---- 1: which server, which address */
   window.srvReplace = async id => {
+    if (window.dockDropKey) dockDropKey("rp");      // (its chip at the bottom of the page goes: the window is open again)
     if (RP.at === 0 || (RP.run && RP.run.status === "running")) await look();
     if (RP.run && RP.run.status !== "done") { openRun(); return; }
     if (id) RP.form.old = id;
@@ -85,7 +87,8 @@
       ${p.ok ? `<form class="frm srv-form2 srv-f3 rp-form" onsubmit="return srvReplaceStart(event)">
         ${p.new.needs_password ? `<label class="f3"><span>SSH password of the new server</span><input name="password" type="password" autocomplete="new-password" required><small class="mut">Used once to put the panel's key on it, then forgotten.</small></label>` : ""}
         <label class="chk rp-tick"><input type="checkbox" name="remove_old" checked><span><span>At the end take the old server and its node off the panels</span> <small class="mut">nothing is cancelled at its provider</small></span></label>
-        <p class="f3-note">${n ? (many ? `${many} connections are open now and none of them is cut: new ones go to the new server, the old ones end by themselves. ` : "") + "It takes one to two hours, because open connections are waited for. You can close this window." : "It takes a few minutes. You can close this window."}</p>
+        ${n && !iran ? `<label class="chk rp-tick"><input type="checkbox" name="quick"${quick() ? " checked" : ""}><span><span>Wait a quarter of an hour for open connections, not half an hour</span> <small class="mut">what is still open on an old tunnel then reconnects once, through the new server</small></span></label>` : ""}
+        <p class="f3-note">${n ? (many ? `${many} connections are open now: new ones go to the new server at once, the open ones are given time to end by themselves. ` : "") + (iran ? "It takes one to two hours, because open connections are waited for." : "It takes about three quarters of an hour: the open connections of the old tunnels are waited for, half an hour at the most.") + " You can close this window." : "It takes a few minutes. You can close this window."}</p>
         <div class="f3-foot"><button type="button" onclick="srvReplaceBack()">← Back</button><span class="sp"></span><button class="pri" type="submit">Replace</button></div></form>`
       : `<div class="rp-foot"><button type="button" class="sm" onclick="srvReplaceBack()">← Back</button><span class="sp"></span><button type="button" class="sm" onclick="srvReplaceAgain()">Check again</button></div>`}`);
   }
@@ -93,7 +96,8 @@
   window.srvReplaceAgain = () => makePlan();
   window.srvReplaceStart = e => {
     e.preventDefault();
-    const d = new FormData(e.target), body = {...planBody(), password: String(d.get("password") || ""), remove_old: !!d.get("remove_old")};
+    const d = new FormData(e.target), body = {...planBody(), password: String(d.get("password") || ""), remove_old: !!d.get("remove_old"), quick: !!d.get("quick")};
+    try { localStorage.setItem("nk.rpquick", body.quick ? "1" : "0"); } catch (err) { /* private mode */ }
     go(body); return false;
   };
   async function go(body) {
@@ -120,21 +124,39 @@
   function liveHtml(r) {
     const run = r.status === "running", done = r.status === "done";
     const steps = r.steps.map(s => `<li class="${s.state}"><i></i><span>${esc(s.label)}</span></li>`).join("");
-    const tun = r.tunnels.map(t => `<div class="rp-tr ${t.phase === "done" ? "done" : t.phase === "wait" ? "wait" : "now"}"><b>${esc(t.name)}</b><small class="mut">${esc(t.iran)}</small><span>${esc(t.label)}</span>${t.left != null && ["drain", "clean", "undo"].includes(t.phase) ? `<em>${+t.left}</em>` : "<em></em>"}</div>`).join("");
-    const say = done ? `<div class="rp-box ok"><b>Replaced</b><div>${esc(r.old.name)} runs on ${esc(r.new.host)} now.</div><div>The old machine can be cancelled at its provider.</div></div>`
+    const tun = r.tunnels.map(t => `<div class="rp-tr ${t.phase === "done" ? "done" : t.phase === "wait" ? "wait" : "now"}"><b>${esc(t.name)}</b><small class="mut">${esc(t.iran)}</small><span>${esc(t.label)}</span>${t.left != null && (t.helper || ["drain", "clean", "undo"].includes(t.phase)) ? `<em>${+t.left}</em>` : "<em></em>"}</div>`).join("");
+    const say = done ? `<div class="rp-box ok"><b>Replaced</b><div>${esc(r.old.name)} runs on ${esc(r.new.host)} now.</div><div>The old machine can be cancelled at its provider.</div>${r.tunnels.some(t => t.helper) ? "<div>The helper tunnels leave by themselves when the connections that are open on them have ended, half an hour at the most.</div>" : ""}</div>`
       : !run ? `<div class="rp-box bad"><b>${r.status === "stopped" ? "Stopped by you" : "It stopped"}</b>${r.status === "stopped" ? "" : `<div>${esc(r.why)}</div>`}<div>${r.past ? "Some users ride a temporary tunnel to the new server: press Continue soon." : "The replacement cut nobody. Continue goes on from here."}</div></div>`
       : r.stopping ? `<div class="rp-box warn"><b>Stopping at the next safe place…</b><div>The tunnel in hand is put back or finished first, so no user is cut.</div></div>` : "";
     const btn = (fn, t, c = "") => `<button type="button" class="sm ${c}" onclick="${fn}">${t}</button>`;
     return `<div class="rp-head"><span><small>${esc(r.old.name)}</small><b class="mono">${esc(r.old.host)}</b></span><i>${ICON}</i><span><small>New server</small><b class="mono">${esc(r.new.host)}</b></span></div>
       ${say}<ol class="rp-steps">${steps}</ol>${tun ? `<div class="rp-tuns">${tun}</div>` : ""}
-      <div class="rp-foot">${run ? '<small class="mut">You can close this window: the work goes on by itself.</small>' : ""}<span class="sp"></span>${run && !r.stopping ? btn("srvReplaceStop()", "Stop", "danger") : ""}${!run && !done ? (r.past ? "" : btn("srvReplaceClose()", "Give it up")) + btn("srvReplaceContinue()", "Continue", "pri") : ""}${done ? btn("srvReplaceClose()", "OK", "pri") : ""}</div>`;
+      <div class="rp-foot">${run ? '<small class="mut">You can close this window: the work goes on by itself.</small>' : ""}<span class="sp"></span>${run && !r.stopping && r.can_skip ? btn("srvReplaceSkip()", "Skip the wait") : ""}${run && !r.stopping ? btn("srvReplaceStop()", "Stop", "danger") : ""}${!run && !done ? (r.past ? "" : btn("srvReplaceClose()", "Give it up")) + btn("srvReplaceContinue()", "Continue", "pri") : ""}${done ? btn("srvReplaceClose()", "OK", "pri") : ""}</div>`;
   }
   const act = async what => { try { take(await api("/api/replace/" + what, {method: "POST"})); return true; } catch (e) { toast(e.message, "bad"); return false; } };
   window.srvReplaceStop = async () => { if (await gconfirm("Stop the replacement? The tunnel in hand is put back or finished first; nobody is cut, and Continue goes on later.") && await act("stop")) drawRun(); };
+  window.srvReplaceSkip = async () => {      // (the owner, 2026-12-22: an optional skip - the tunnel changes at once, the open connections are not waited for)
+    const r = RP.run, n = r ? r.tunnels.filter(t => ["drain", "undo"].includes(t.phase)).reduce((a, t) => a + (+t.left || 0), 0) : 0;
+    if (await gconfirm(`Skip the wait? ${n ? `${n} connection(s) that are` : "The connections that are"} still open are cut now and reconnect through the new server. A tunnel whose turn comes later waits as always.`) && await act("skip")) drawRun();
+  };
   window.srvReplaceContinue = async () => { if (await act("continue")) { openRun(); look(); } };
   window.srvReplaceClose = async () => {
     const r = RP.run, done = !r || r.status === "done";
     if (!done && !(await gconfirm("Give the replacement up? What has moved stays on the new server, the rest stays on the old one, and both servers stay in the list."))) return;
     if (await act("close")) { closeModal(); refresh(); }
+  };
+  /* ---- the chip at the bottom of the page (1.69.365; the owner, 2026-12-22, with a picture of three "Replacing TR2" chips: every minimise made one more, because the button of the bar opens a NEW window).
+     The window of a replacement has ONE chip (app.js `minModal` keeps one per kind); the chip says how far the replacement is NOW - from what the panel says, not from the copy of the window that was put away -
+     and a click opens the window as it is now. A form or a plan that was put away comes back as it was. */
+  (window.DOCK_LIVE = window.DOCK_LIVE || {}).rp = {
+    status() {
+      const r = RP.run; if (!r || RP.view !== "run") return null;
+      const run = r.status === "running", done = r.status === "done", t = r.tunnels.find(x => !["done", "wait"].includes(x.phase)), s = r.steps.find(x => x.state === "now" || x.state === "bad");
+      const now = t ? `${t.name}: ${t.left != null && ["drain", "undo"].includes(t.phase) ? `${+t.left} open · ` : ""}${t.label}` : s ? s.label : "";
+      const text = done ? `${r.old.name} runs on ${r.new.host} now` : run ? `${left(r)}/${r.steps.length} · ${now}` : r.status === "stopped" ? "Stopped by you" : `It stopped: ${r.why || ""}`;
+      return {run, bad: !run && !done, text: text.slice(0, 90)};
+    },
+    open() { if (!RP.run || RP.view !== "run") return false; openRun(); look(); return true; },
+    back() { if (RP.view === "wait") { if (RP.form.old && RP.form.host) makePlan(); else drawForm(); } else if (RP.view === "run") look(); },
   };
 })();

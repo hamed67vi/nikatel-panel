@@ -11,11 +11,12 @@ A FOREIGN server, step by step (`STEPS`):
   tunnels   without a cut; the first one alone until its users have arrived on the new server, then the others, four at a time (`PHASES`):
               build   a TEMPORARY tunnel N, the same Iran server ⇄ the NEW server, on free ports; every port must really carry a connection
               switch  one NAT redirect on the Iran server (the reviewed action `standby_on`), above the one of a standby that carries the users: NEW connections of the users' ports ride N; a connection that is open is never touched
-              drain   wait until the open connections of the old tunnel and of its standby have ended (half an hour at the most), then the standby goes: it leads to the old server
+              drain   wait until the open connections of the old tunnel and of its standby have ended (half an hour at the most; a quarter of an hour when the owner ticked that), then the standby goes: it leads to the old server
               remove  the redirect is put once more (it must stand), the old tunnel goes to the trash
               final   the tunnel is built again under its own name, on its own ports, to the new server - hidden behind the redirect - and proved
               back    the tunnel is looked at once more and the redirect is let go: new connections ride the tunnel itself
-              clean   wait for N's open connections to end (when the tunnel falls meanwhile the redirect comes back and it is built again), then N and its rules are removed; the standby mark goes back as it was
+              clean   nothing is waited for (1.69.365): N is handed to the job (`_helpers_look`), which removes it and its rules when its open connections have ended - half an hour at the most. The standby
+                      mark goes back as it was AT ONCE, the tunnel itself is the Doctor's again, and the replacement goes on with the next step
   dns       the A records of every DNS account, and the hosts of the PasarGuard panels, that name the old address name the new one
   check     every tunnel is up and carries, the node is connected
   finish    the old node and the old server leave the panels, the new server takes the old name
@@ -69,6 +70,7 @@ log = get_logger("replace")
 EVERY = 30
 QUIET = 3                    # at most this many open connections count as nobody (three looks in a row)
 DRAIN_LIMIT = 1800           # the owner, 2026-11-29: half an hour at the most, then the old tunnel goes even when customers are on it
+QUICK_LIMIT = 900            # (1.69.365) ... a quarter of an hour, when the owner ticked that for this replacement (the wait for the OLD tunnel only)
 LOOK_EVERY = 20
 ARRIVE_WAIT = 150            # seconds the users' new connections have to show up on the temporary tunnel
 ARRIVE_MIN = 10              # ... asked only when the old tunnel held at least this many
@@ -87,6 +89,7 @@ LABELS = {"prepare": "Prepare the new server", "node": "PasarGuard node", "secur
 PHASES = ("build", "switch", "drain", "remove", "final", "back", "clean", "done")
 PHASE_LABELS = {"wait": "waiting for its turn", "build": "building beside the old one", "switch": "handing over new connections", "drain": "waiting for open connections to end", "remove": "removing the old tunnel",
                 "final": "building it on its own ports", "back": "giving the ports back", "clean": "removing the helper tunnel", "done": "done", "undo": "putting everything back"}
+HELPER_LABEL = "on the new server; its helper tunnel leaves by itself"
 REDIRECTED = ("drain", "remove", "final")          # the redirect must stand: the reconcile puts it again when it is gone
 TOUCHING = ("switch", "back", "clean", "undo")     # it is being put or taken off: the reconcile leaves it alone
 KNOWN_PROGRAMS = {"sshd", "xray", "docker-proxy", "pg-node", "node", "backhaul", "backpack", "paqet", "chisel", "systemd-resolve", "systemd-resolved", "systemd", "nikatel-gw", "dockerd", "containerd", "python3", "dnsmasq", "unbound", "-"}
@@ -306,6 +309,7 @@ def redirects() -> tuple[dict[int, dict[str, dict]], set[str]]:
         elif it.get("phase") in TOUCHING:
             known.add(it["temp"])
 
+    known |= {h["temp"] for h in st.get("replace").get("helpers") or [] if h.get("temp")}          # (1.69.365: a temporary tunnel that empties in the background keeps its parked rule - taking it off would reset what is still open on it)
     return wanted, known
 
 
@@ -625,7 +629,7 @@ def plan(old_id: int, host: str, ssh_user: str = "root", ssh_port: int = 22) -> 
 
 
 # ------------------------------------------------------------------ start, stop, continue, close
-def start(old_id: int, host: str, password: str = "", ssh_user: str = "root", ssh_port: int = 22, remove_old: bool = True) -> dict:
+def start(old_id: int, host: str, password: str = "", ssh_user: str = "root", ssh_port: int = 22, remove_old: bool = True, quick: bool = False) -> dict:
     """The owner pressed Replace: the plan is made again, the new server is put in the list and logged in to (the password is used once), and the story starts. ValueError / RuntimeError with a sentence when it does not."""
     from ..api import servers as api
     from . import nodes, profiles
@@ -676,7 +680,7 @@ def start(old_id: int, host: str, password: str = "", ssh_user: str = "root", ss
 
         _archive(_load())          # (the last one is done but its window was never closed)
         st.put("replace", {"run": {"id": run_id, "status": "running", "why": "", "role": old["role"], "old": {k: old[k] for k in ("id", "name", "host")}, "new": {"id": new_id, "name": new["name"], "host": host},
-                                   "remove_old": bool(remove_old), "step": "prepare", "items": [], "node": p["node"], "started": int(time.time()), "updated": int(time.time()), "stop": False, "aid": 0}})
+                                   "remove_old": bool(remove_old), "quick": bool(quick), "step": "prepare", "items": [], "node": p["node"], "started": int(time.time()), "updated": int(time.time()), "stop": False, "aid": 0}})
 
     if old["role"] == "foreign":
         _gather()
@@ -716,6 +720,30 @@ def stop() -> dict:
 
     _patch(stop=True)
     return state()
+
+
+WAITING = ("drain", "undo")          # the phases in which open connections are waited for
+
+
+def skip() -> dict:
+    """(1.69.365; the owner, 2026-12-22, with a picture of the window: "an optional skip at this stage - when I skip, the tunnel changes at once and we need not wait until the users' earlier connections have ended")
+    The waits for open connections that are running NOW end at once: what is still open on an old tunnel is cut when it goes, and reconnects through the new server. Nothing else is skipped - the temporary tunnel must
+    be up and the redirect must stand before the old tunnel is removed, as always - and a tunnel whose turn comes later waits as always, until Skip is pressed again."""
+    run = _load()
+
+    if run.get("status") != "running":
+        raise ValueError("no replacement is running")
+
+    if not any(it.get("phase") in WAITING for it in run.get("items") or []):
+        raise ValueError("nothing is waiting for open connections right now")
+
+    _patch(skip=int(time.time()))
+    return state()
+
+
+def _skipped(since: int) -> bool:
+    """Skip was pressed after this wait began (a press of before is about the waits of then)."""
+    return int(_load().get("skip") or 0) > int(since or 0)
 
 
 def resume() -> dict:
@@ -766,18 +794,28 @@ def _archive(run: dict) -> None:
 
 
 def state() -> dict:
-    """What the page shows: the run in hand with its steps and tunnels, and the last ones."""
+    """What the page shows: the run in hand with its steps and tunnels, the last ones, and (1.69.365) the temporary tunnels that still empty in the background."""
     doc = st.get("replace")
     run = dict(doc.get("run") or {})
-    out: dict = {"run": None, "history": list(doc.get("history") or [])[::-1], "late": [{"name": x["name"], "now": x.get("now") or ""} for x in doc.get("late") or []]}
+    helpers = [dict(h) for h in doc.get("helpers") or []]
+    out: dict = {"run": None, "history": list(doc.get("history") or [])[::-1], "late": [{"name": x["name"], "now": x.get("now") or ""} for x in doc.get("late") or []],
+                 "helpers": [{"name": h["name"], "temp": h["temp"], "left": h.get("left")} for h in helpers]}
 
     if run:
         past = run["status"] not in ("running", "done") and bool(_standing(run))          # (it cannot be given up now: `close` says why)
+        mine = {h["temp"]: h for h in helpers}
         out["run"] = {"id": run["id"], "status": run["status"], "why": run.get("why") or "", "old": run["old"], "new": run["new"], "role": run["role"], "aid": run.get("aid") or 0, "started": run.get("started"),
-                      "stopping": bool(run.get("stop")) and run["status"] == "running", "past": past, "steps": progress(run),
-                      "tunnels": [{"name": it["name"], "iran": it["iran"], "phase": it.get("phase"), "label": PHASE_LABELS.get(it.get("phase") or "wait", ""), "left": it.get("left")} for it in run.get("items") or []]}
+                      "stopping": bool(run.get("stop")) and run["status"] == "running", "past": past, "quick": bool(run.get("quick")), "steps": progress(run),
+                      "can_skip": run["status"] == "running" and not run.get("stop") and any(it.get("phase") in WAITING for it in run.get("items") or []),
+                      "tunnels": [_shown(it, mine.get(it.get("temp") or "") if it.get("phase") == "done" else None) for it in run.get("items") or []]}
 
     return out
+
+
+def _shown(it: dict, helper: dict | None) -> dict:
+    """One tunnel of a run for the page. `helper`: it is on the new server and its temporary tunnel still empties in the background."""
+    return {"name": it["name"], "iran": it["iran"], "phase": it.get("phase"), "label": HELPER_LABEL if helper else PHASE_LABELS.get(it.get("phase") or "wait", ""),
+            "left": helper.get("left") if helper else it.get("left"), "helper": bool(helper)}
 
 
 # ------------------------------------------------------------------ marks: the Doctor keeps its hands off
@@ -1171,6 +1209,7 @@ def _one(aid: int, old_id: int, proved: threading.Event | None = None) -> None:
 
             _say(aid, f"{e}: the users go back to the temporary tunnel and it is built again.")
             it = _patch_item(old_id, phase="final")          # (written first: from here on the reconcile puts the redirect too)
+            _helper_drop(it.get("temp") or "")          # (a Continue found it in `clean` with its temporary tunnel already handed to the job: the users ride that tunnel again, the job must not take it away)
             _redirect_on(it)
             continue
         except Exception:
@@ -1415,8 +1454,13 @@ def _redirect_on(it: dict) -> None:
         raise Halt("the Iran server did not take the redirect: " + (out.split("STANDBY_FAIL", 1)[-1].strip() if "STANDBY_FAIL" in out else out.strip())[-160:])
 
 
-def _drain(aid: int, it: dict, ids: list[int], since: int, label: str, watch=None, stoppable: bool = True) -> None:
-    """Wait until the open connections of these tunnels have ended, half an hour from `since` at the most. `watch`: a function that gives the row of the tunnel that carries the users meanwhile - Halt when it goes down."""
+def _limit() -> int:
+    """How long the open connections of an old tunnel are waited for: half an hour (the owner, 2026-11-29), or a quarter of an hour when he ticked that for this replacement (2026-12-22)."""
+    return QUICK_LIMIT if _load().get("quick") else DRAIN_LIMIT
+
+
+def _drain(aid: int, it: dict, ids: list[int], since: int, label: str, watch=None, stoppable: bool = True, limit: int = DRAIN_LIMIT) -> None:
+    """Wait until the open connections of these tunnels have ended, `limit` seconds from `since` at the most (half an hour). `watch`: a function that gives the row of the tunnel that carries the users meanwhile - Halt when it goes down."""
     seen: list[int | None] = []
     sick = 0
 
@@ -1429,8 +1473,12 @@ def _drain(aid: int, it: dict, ids: list[int], since: int, label: str, watch=Non
             _say(aid, f"{it['name']}: {label} is empty.")
             return
 
-        if time.time() - since > DRAIN_LIMIT:
-            _say(aid, f"{it['name']}: {n if n is not None else 'some'} connection(s) are still open on {label} after {DRAIN_LIMIT // 60} minutes; they reconnect through the new one.")
+        if _skipped(since):
+            _say(aid, f"{it['name']}: you skipped the wait; {n if n is not None else 'some'} connection(s) were still open on {label}: they reconnect through the new one.")
+            return
+
+        if time.time() - since > limit:
+            _say(aid, f"{it['name']}: {n if n is not None else 'some'} connection(s) are still open on {label} after {limit // 60} minutes; they reconnect through the new one.")
             return
 
         if watch:
@@ -1443,7 +1491,11 @@ def _drain(aid: int, it: dict, ids: list[int], since: int, label: str, watch=Non
             if sick >= 3:
                 raise Halt(f"{it['name']}: the tunnel to the new server went down")
 
-        _rest(LOOK_EVERY, stoppable=stoppable)
+        for _ in range(max(1, LOOK_EVERY // 5)):          # (a look every twenty seconds; a press of Skip is heard within five)
+            _rest(5, stoppable=stoppable)
+
+            if _skipped(since):
+                break
 
 
 def _ph_drain(aid: int, it: dict) -> None:
@@ -1453,7 +1505,7 @@ def _ph_drain(aid: int, it: dict) -> None:
     ids = [it["old_id"] if _old_row(it) else 0, _standby_id(it["name"])]
 
     if any(ids):
-        _drain(aid, it, ids, it["switched"], "the old tunnel", watch=lambda: _temp_row(it))
+        _drain(aid, it, ids, it["switched"], "the old tunnel", watch=lambda: _temp_row(it), limit=_limit())
 
     if not _carries(it):
         raise Halt(f"{it['name']}: the temporary tunnel is not up, so the old one is not removed")
@@ -1567,21 +1619,25 @@ def _ph_back(aid: int, it: dict) -> None:
 
 
 def _ph_clean(aid: int, it: dict) -> None:
+    """(1.69.365; the owner, 2026-12-22: "see whether the transfer can be made faster") Nothing is waited for here any more. On the first real servers this wait took its whole half hour every time - a busy tunnel always
+    holds a few long connections - while the users had been on the new server for a long time. The temporary tunnel is handed to the job (`_helpers_look`): it leaves when its open connections have ended, half an hour at
+    the most, exactly as before; the replacement goes on with the DNS records, the check and the name. From here on the tunnel under its own name is an ordinary tunnel of the Doctor, and its standby may be built AT
+    ONCE: in the half hour in which nobody of this replacement watches it any more it must not stand without one."""
     row = _temp_row(it)
 
-    if row:
-        try:
-            _drain(aid, it, [row["id"]], int(it.get("backed") or time.time()), "the temporary tunnel", watch=lambda: _row(name=it["name"]), stoppable=False)
-        except Halt as e:
-            raise (Again if _helper_up(it) else Halt)(str(e)) from None
+    if row and not _final_row(it):          # (one more look before it is let go: it fell in the very minute in which it got its ports back)
+        raise (Again if _helper_up(it) else Halt)(f"{it['name']}: the tunnel on its own ports does not carry")
 
-        if not _final_row(it):          # (it fell in the very minute in which the last user left the temporary one)
-            raise (Again if _helper_up(it) else Halt)(f"{it['name']}: the tunnel on its own ports does not carry")
-
-    _remove_temp(it)
     _give_standby_back(it)
+
+    if row:
+        _helper_add(it)
+        _say(aid, f"{it['name']}: done. Its temporary tunnel leaves by itself when the connections that are open on it have ended, half an hour at the most.")
+    else:
+        _remove_temp(it)
+        _say(aid, f"{it['name']}: done.")
+
     _patch_item(it["old_id"], left=None)
-    _say(aid, f"{it['name']}: done.")
 
 
 def _remove_temp(it: dict) -> None:
@@ -1837,6 +1893,127 @@ def _rename(s: dict, name: str) -> None:
 _RUN = {"prepare": _prepare, "node": _make_node, "secure": _secure, "ports": _ports, "tunnels": _tunnels, "move": _move, "dns": _dns, "check": _check, "finish": _finish}
 
 
+# ------------------------------------------------------------------ the temporary tunnels that empty in the background (1.69.365)
+_CLEANING = threading.Lock()
+
+
+def _helper_add(it: dict) -> None:
+    """The temporary tunnel of a tunnel that stands on its own ports again: written down for the job, with what it needs to take it away."""
+    keep = {k: it.get(k) for k in ("name", "iran", "iran_id", "temp", "map", "protos", "redirect")}
+    keep.update(backed=int(it.get("backed") or time.time()), seen=[], left=None, fails=0, unruled=False)
+
+    with _LOCK:
+        rows = [dict(h) for h in st.get("replace").get("helpers") or [] if h.get("temp") != keep["temp"]]
+        st.put("replace", {"helpers": [*rows, keep]})
+
+
+def _helper_patch(temp: str, **changes) -> None:
+    with _LOCK:
+        rows = [dict(h) for h in st.get("replace").get("helpers") or []]
+
+        for h in rows:
+            if h.get("temp") == temp:
+                h.update(changes)
+
+        st.put("replace", {"helpers": rows})
+
+
+def _helper_drop(temp: str) -> None:
+    with _LOCK:
+        rows = [dict(h) for h in st.get("replace").get("helpers") or []]
+
+        if any(h.get("temp") == temp for h in rows):
+            st.put("replace", {"helpers": [h for h in rows if h.get("temp") != temp]})
+
+
+def _helper_one(h: dict) -> None:
+    """One look at one temporary tunnel. It goes when nobody is on it (three looks in a row) or when half an hour has passed since it lost the users' ports.
+      - One that a run has in hand again (a Continue found the tunnel down and put the users back on it) is not touched.
+      - An Iran server that is off says nothing: that is not "nobody", so the half hour is waited for. Then the tunnel goes, and its parked rule - which `standby.reconcile` cannot see - is taken off when the server is
+        back; until then the entry stays (a week at the most)."""
+    temp = h["temp"]
+
+    if any(it.get("temp") == temp and it.get("phase") != "done" for it in _load().get("items") or []):
+        return
+
+    srv, row = _server(h["iran_id"]), _temp_row(h)
+    off = bool(srv) and srv.get("online") is False
+    age = time.time() - int(h.get("backed") or 0)
+    n = failover._open_conns(row["id"]) if row and srv and not off else None
+    seen = [*(h.get("seen") or []), n][-3:]
+
+    if row and srv and age <= DRAIN_LIMIT and not settled(seen):
+        _helper_patch(temp, seen=seen, left=n)
+        return
+
+    ruled = bool(h.get("redirect")) and not h.get("unruled") and bool(srv)
+
+    if ruled and not off:          # (first the rules, then the tunnel - as always)
+        standby._rules_off(_node_of(srv), temp)
+        _helper_patch(temp, unruled=True)
+        ruled = False
+
+    if row:
+        _drop(h, row["id"])
+        why = ("nobody is on it any more" if settled(seen) else "its Iran server is not in the list any more" if not srv else "its Iran server is off" if off
+               else f"{n if n is not None else 'some'} connection(s) were still open on it after {DRAIN_LIMIT // 60} minutes; they reconnect through the tunnel itself")
+
+        with session() as db:
+            emit(db, "info", "tunnels", f"{h['name']}: the temporary tunnel {temp} of the replacement of its server is removed ({why}).", h["name"])
+
+    standby.clear_optout(temp)
+
+    if ruled and age < 7 * 86400:          # (its Iran server is off: the rule comes off when it is back)
+        _helper_patch(temp, seen=[], left=None)
+        return
+
+    _helper_drop(temp)
+
+
+def _helpers_look() -> None:
+    """One look at every temporary tunnel that was left to empty by itself. What cannot be taken away now (a server that does not answer) is tried again at the next look; the trouble of one does not hold up the others."""
+    for h in [dict(x) for x in st.get("replace").get("helpers") or []]:
+        if jobs.stopping():
+            return
+
+        try:
+            _helper_one(h)
+        except Interrupted:
+            return
+        except Exception as e:          # (one temporary tunnel's trouble: the next one is looked at all the same)
+            fails = int(h.get("fails") or 0) + 1
+            _helper_patch(h["temp"], fails=fails)
+
+            if isinstance(e, (SSHError, ValueError, RuntimeError, OSError)):
+                log.info("replace: the temporary tunnel %s could not be removed yet: %s", h["temp"], str(e)[:160])
+            else:
+                log.exception("replace: the look at the temporary tunnel %s crashed", h["temp"])
+
+            if fails == 10:
+                with session() as db:
+                    emit(db, "warn", "tunnels", f"The temporary tunnel {h['temp']} of a replacement could not be removed for five minutes ({str(e)[:120] or type(e).__name__}); it is tried again every half minute.", h["temp"])
+
+
+def _helpers_kick() -> None:
+    """The job's part: a look in a thread of its own (taking a tunnel away needs a minute, and the job does not wait for it); never two at a time."""
+    if not st.get("replace").get("helpers") or not _CLEANING.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            _helpers_look()
+        except Exception:          # (the boundary of the thread)
+            log.exception("replace: the look at the temporary tunnels crashed")
+        finally:
+            _CLEANING.release()
+
+    try:
+        threading.Thread(target=work, name="replace-helpers", daemon=True).start()
+    except RuntimeError:          # ("can't start new thread" on a host that is out of memory: the lock must not stay taken for ever)
+        _CLEANING.release()
+        log.warning("replace: the look at the temporary tunnels could not start; tried again in half a minute")
+
+
 # ------------------------------------------------------------------ the job
 def _late_names(now: float) -> None:
     """The nodes that wait for the night to get their name back."""
@@ -1876,10 +2053,11 @@ def _let_go() -> None:
 
 
 def run() -> None:
-    """Job (every 30 s): take up a replacement that a restart of the panel cut short; give nodes their names back at night; take off marks nobody holds any more."""
+    """Job (every 30 s): take away the temporary tunnels whose open connections have ended (1.69.365); take up a replacement that a restart of the panel cut short; give nodes their names back at night; take off marks nobody holds any more."""
     if jobs.stopping() or get_settings().read_only:
         return
 
+    _helpers_kick()
     r = _load()
 
     if r.get("status") == "running":

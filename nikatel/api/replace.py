@@ -20,6 +20,7 @@ class PlanIn(BaseModel):
 class StartIn(PlanIn):
     password: str = Field("", max_length=200)          # the SSH password of the new server: used once to put the panel's key on it, kept nowhere
     remove_old: bool = True
+    quick: bool = False          # (1.69.365) the open connections of an old tunnel are waited for a quarter of an hour, not half an hour
 
 
 def _do(fn, *args, **kw):
@@ -36,7 +37,8 @@ def _do(fn, *args, **kw):
 
 @router.get("/replace")
 def replace_state():
-    """The replacement in hand (`run`: its steps, its tunnels with the phase each is in, why it stopped) or null, the last ten, and the nodes that wait for the night to get their name back."""
+    """The replacement in hand (`run`: its steps, its tunnels with the phase each is in, why it stopped) or null, the last ten, the nodes that wait for the night to get their name back.
+    `helpers` (1.69.365): the temporary tunnels of tunnels that are on the new server already and still wait for their open connections to end (`left`)."""
     return {"ok": True, **replace.state()}
 
 
@@ -53,14 +55,21 @@ def replace_plan(body: PlanIn):
 @router.post("/replace/start")
 def replace_start(body: StartIn):
     """Start the replacement: the plan is made again and refused with its first problem; the new server is added (as "<name>-new") and logged in to; the rest runs in the background (GET /replace). `remove_old`: at the very
-    end the old node and the old server leave the panels and the new one takes the name."""
-    return _do(replace.start, body.old_id, body.host, body.password, body.ssh_user, body.ssh_port, body.remove_old)
+    end the old node and the old server leave the panels and the new one takes the name. `quick`: an old tunnel goes a quarter of an hour after the handover, not half an hour, when connections are still open on it."""
+    return _do(replace.start, body.old_id, body.host, body.password, body.ssh_user, body.ssh_port, body.remove_old, body.quick)
 
 
 @router.post("/replace/stop")
 def replace_stop():
     """Stop at the next safe place: a tunnel whose old one still stands goes back to it; one past that point is finished first."""
     return _do(replace.stop)
+
+
+@router.post("/replace/skip")
+def replace_skip():
+    """(1.69.365) End the waits for open connections that are running now (`run.can_skip`): what is still open on an old tunnel is cut when it goes and reconnects through the new server. A tunnel whose turn comes later
+    waits as always."""
+    return _do(replace.skip)
 
 
 @router.post("/replace/continue")

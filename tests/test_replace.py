@@ -33,6 +33,7 @@ from nikatel.services import settings as st
 
 WEB = Path(replace.__file__).parent.parent / "web"
 OLD, NEW = "203.0.113.50", "203.0.113.60"
+KICK = replace._helpers_kick          # (the real one: the world of these tests looks at the temporary tunnels itself, in its own thread)
 
 
 # ------------------------------------------------------------------ the pure helpers
@@ -91,6 +92,7 @@ class World:
         self.bad_kinds: set[tuple[str, str]] = set()          # (tunnel name, kind) that do not come up
         self.arrive = True
         self.old_conns = 12
+        self.late = 0          # connections that stay open on a temporary tunnel after it lost the users' ports
         self.listen = {OLD: {22, 8072, 1820}, NEW: {22, 8072, 1820}}
         self.res: dict[int, tuple[bool, list[str]]] = {}
         self.dns = [{"account": "a", "account_name": "Arvan", "provider": "arvan", "domain": "example.test", "id": "r1", "name": "x", "fqdn": "x.example.test", "ip": OLD, "ips": [OLD], "ttl": 120, "cloud": False, "port": None}]
@@ -104,6 +106,7 @@ class World:
         m.setattr(replace, "time", self)
         m.setattr(replace, "_pause", self.pause)
         m.setattr(replace, "_launch", lambda source: self.log.append(("launch", source)) or 7)
+        m.setattr(replace, "_helpers_kick", lambda: None)          # (the job starts no thread here: `go` looks at the temporary tunnels itself)
         m.setattr(replace, "run_action", self.action)
         m.setattr(standby, "run_action", self.action)
         m.setattr(replace, "run_script", self.script)
@@ -262,7 +265,7 @@ class World:
             return n
 
         if name.endswith("-rp"):
-            return 5 if self.arrive and nat.get(name) == "on" else 0
+            return 5 if self.arrive and nat.get(name) == "on" else self.late if nat.get(name) == "parked" else 0
 
         if host != OLD or nat.get(f"{name}-rp") != "on":
             return self.old_conns if host == OLD else 4
@@ -284,8 +287,13 @@ class World:
     def at(self, *start):
         return next(i for i, e in enumerate(self.log) if e[:len(start)] == start)
 
-    def go(self):
+    def go(self, helpers=True):
+        """The story, and then - as the job does every half minute - the looks at the temporary tunnels that were left to empty by themselves."""
         replace._work(7, replace._load()["id"])
+
+        for _ in range(4 if helpers else 0):
+            replace._helpers_look()
+
         return replace._load()
 
 
@@ -423,7 +431,7 @@ def test_a_foreign_server_is_replaced_and_its_customers_always_have_a_way(world)
         assert order == sorted(order), world.log          # helper up -> redirect -> old one away -> its own ports again -> redirect let go -> helper away
 
     assert not any(world.nat.values()) and world.cuts == []
-    assert world.at("dns", "x.example.test", NEW) > world.at("delete", "de1-ir2-rp") and ("key", NEW, "ssh-ed25519 " + "B" * 40 + " pc") in world.log
+    assert world.at("park", "de1-ir2-rp") < world.at("dns", "x.example.test", NEW) < world.at("delete", "de1-ir2-rp") and ("key", NEW, "ssh-ed25519 " + "B" * 40 + " pc") in world.log
     assert not any(e[0] == "key" and "P" * 40 in e[2] for e in world.log)          # (the panel's own key is there already)
     assert set(st.get("standby")["optout"]) == {"de1-ir2"}          # what the owner had switched off stays off; the helpers leave no mark
     assert autopilot._BUSY == {} and failover._state()["dns_log"][-1]["new"] == NEW
@@ -694,7 +702,9 @@ def test_the_redirect_is_put_once_more_before_the_old_tunnel_goes(world, monkeyp
     real = replace._ph_remove
 
     def flushed(aid, it):
-        world.nat["203.0.113.5"] = {}          # somebody flushed the firewall of the Iran server
+        if it["name"] == "de1-ir1":          # somebody flushed the firewall of ITS Iran server (the turn of the other tunnel, in another thread, must not flush it in the middle of this removal)
+            world.nat["203.0.113.5"] = {}
+
         real(aid, it)
 
     monkeypatch.setitem(replace._PHASE, "remove", flushed)
@@ -893,16 +903,261 @@ def test_one_replacement_at_a_time_and_marks_nobody_holds_are_taken_off(world):
     assert not _tunnels()["de1-ir1"][2].get("protected")
 
 
+def test_the_replacement_does_not_wait_for_its_temporary_tunnels(world):
+    """1.69.365 (the owner, 2026-12-22: "see whether the transfer can be made faster"): on the real servers the wait for the temporary tunnel took its whole half hour every time, long after the users were on the new
+    server. The story ends without it; the job takes the temporary tunnel away when its open connections have ended."""
+    ids = _rows()
+    world.late = 40
+    replace.start(ids["de1"], NEW)
+    run = world.go(helpers=False)
+    assert run["status"] == "done" and _servers()["DE1"] == NEW and "DE1-new" not in _servers()          # the old server is out and the name is back: nothing was waited for
+    rows = _tunnels()
+    assert {"de1-ir1-rp", "de1-ir2-rp"} <= set(rows) and rows["de1-ir1"][0] == NEW and rows["de1-ir2"][0] == NEW
+    assert world.nat["203.0.113.5"] == {"de1-ir1-rp": "parked"} and not any(e[0] == "delete" and e[1].endswith("-rp") for e in world.log) and world.cuts == []
+    s = replace.state()
+    assert sorted(h["temp"] for h in s["helpers"]) == ["de1-ir1-rp", "de1-ir2-rp"]
+    assert all(t["phase"] == "done" and t["helper"] and t["label"] == replace.HELPER_LABEL for t in s["run"]["tunnels"])
+    assert replace.redirects() == ({}, {"de1-ir1-rp", "de1-ir2-rp"})          # the reconcile of the standbys leaves their parked rules alone
+    assert not replace.holds("de1-ir1") and autopilot._BUSY == {}          # the tunnel itself is an ordinary tunnel of the Doctor again
+    assert set(st.get("standby")["optout"]) == {"de1-ir1-rp", "de1-ir2-rp"}          # its standby may be built at once: nobody of the replacement watches the tunnel any more (only the temporary tunnels get none)
+    replace.close()
+    assert replace.state()["run"] is None and len(replace.state()["helpers"]) == 2          # the window is put away, the next replacement may start; the temporary tunnels are not forgotten
+    world.clock.t = 0
+
+    for _ in range(5):
+        replace._helpers_look()
+
+    assert [h["left"] for h in replace.state()["helpers"]] == [40, 40] and {"de1-ir1-rp", "de1-ir2-rp"} <= set(_tunnels())          # connections are open on them: they stay
+    world.late = 2
+
+    for _ in range(3):          # (nobody: three looks in a row)
+        replace._helpers_look()
+
+    rows = _tunnels()
+    assert replace.state()["helpers"] == [] and set(rows) == {"de1-ir1", "de1-ir2", "fr-ir1"} and not any(world.nat.values()) and world.cuts == []
+    assert not any(k in rec for _, _, rec in rows.values() for k in ("protected", "replace_guard", "replace_temp")) and st.get("standby")["optout"] == {}
+    assert world.at("park", "de1-ir1-rp") < world.at("off", "de1-ir1-rp") < world.at("delete", "de1-ir1-rp")
+
+
+def test_a_busy_temporary_tunnel_goes_after_half_an_hour_and_an_iran_server_that_is_off_is_not_nobody(world):
+    """Review of 1.69.365: an Iran server whose `online` flag fell for one look says nothing - the connections on the temporary tunnel are not reset for it. And a parked rule, which the reconcile of the standbys cannot
+    see, is not forgotten on a server that was off when its tunnel went."""
+    ids = _rows()
+    world.late = 40
+    replace.start(ids["de1"], NEW)
+    assert world.go(helpers=False)["status"] == "done"
+    world.clock.t = 0
+    replace._helpers_look()
+    assert len(replace.state()["helpers"]) == 2
+
+    with session() as db:
+        db.get(Server, ids["ir2"]).online = False
+
+    for _ in range(4):
+        replace._helpers_look()
+
+    assert len(replace.state()["helpers"]) == 2 and "de1-ir2-rp" in _tunnels()          # off is not "nobody": the half hour is waited for
+    world.clock.t = replace.DRAIN_LIMIT + 4000
+    replace._helpers_look()
+    assert [h["temp"] for h in replace.state()["helpers"]] == ["de1-ir2-rp"] and not any(n.endswith("-rp") for n in _tunnels())          # both tunnels are gone ...
+    assert ("off", "de1-ir1-rp") in world.log and not world.nat["203.0.113.5"] and world.nat["203.0.113.9"] == {"de1-ir2-rp": "parked"}          # ... the rule on the server that is off waits
+    replace._helpers_look()
+    assert len(replace.state()["helpers"]) == 1
+
+    with session() as db:
+        db.get(Server, ids["ir2"]).online = True
+
+    replace._helpers_look()
+    assert replace.state()["helpers"] == [] and not any(world.nat.values()) and st.get("standby")["optout"] == {}
+
+
+def test_a_temporary_tunnel_that_a_run_has_in_hand_again_is_not_taken_away(world, monkeypatch):
+    """Review of 1.69.365: the panel died between "handed to the job" and "done"; the Continue finds the tunnel down and puts the users back on the temporary tunnel - which the job would have removed half an hour after
+    the first hand-over, under them."""
+    ids = _rows()
+    world.late = 40
+    replace.start(ids["de1"], NEW)
+    real, once = replace._PHASE["clean"], []
+
+    def dies(aid, it):
+        real(aid, it)
+
+        if it["name"] == "de1-ir1" and not once:
+            once.append(1)
+            raise replace.Interrupted
+
+    monkeypatch.setitem(replace._PHASE, "clean", dies)
+    assert world.go(helpers=False)["status"] == "running" and once
+    assert "de1-ir1-rp" in [h["temp"] for h in replace.state()["helpers"]] and replace._item(ids["a"])["phase"] == "clean"
+    world.clock.t = replace.DRAIN_LIMIT + 4000
+
+    for _ in range(3):
+        replace._helpers_look()
+
+    assert "de1-ir1-rp" in _tunnels() and world.nat["203.0.113.5"] == {"de1-ir1-rp": "parked"}          # the run still has it: not touched, however late it is
+    world.bad_kinds = {("de1-ir1", "*")}          # ... and now the tunnel is down and cannot be built again
+    _state("de1-ir1", "down")
+    run = world.go(helpers=False)
+    assert run["status"] == "failed" and world.nat["203.0.113.5"] == {"de1-ir1-rp": "on"}          # the users ride the temporary tunnel again
+    assert "de1-ir1-rp" not in [h["temp"] for h in replace.state()["helpers"]]
+
+    for _ in range(3):
+        replace._helpers_look()
+
+    assert _tunnels()["de1-ir1-rp"][0] == NEW and world.nat["203.0.113.5"] == {"de1-ir1-rp": "on"} and world.cuts == []
+
+
+def test_the_trouble_of_one_temporary_tunnel_does_not_hold_up_the_others(world, monkeypatch):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    assert world.go(helpers=False)["status"] == "done"
+    world.clock.t = replace.DRAIN_LIMIT + 4000
+    real = replace._helper_one
+
+    def odd(h):
+        if h["temp"] == "de1-ir1-rp":
+            raise KeyError("an odd record")
+
+        real(h)
+
+    monkeypatch.setattr(replace, "_helper_one", odd)
+    replace._helpers_look()
+    assert [(h["temp"], h["fails"]) for h in st.get("replace")["helpers"]] == [("de1-ir1-rp", 1)] and "de1-ir2-rp" not in _tunnels()
+
+
+def test_a_look_that_cannot_start_does_not_keep_the_lock(world, monkeypatch):
+    class NoThread:
+        def __init__(self, *a, **kw):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    st.put("replace", {"helpers": [{"name": "x", "temp": "x-rp"}]})
+    monkeypatch.setattr(replace, "_helpers_kick", KICK)
+    monkeypatch.setattr(replace.threading, "Thread", NoThread)
+    replace.run()
+    assert not replace._CLEANING.locked()
+    st.put("replace", {"helpers": []})
+
+
+def test_what_cannot_be_taken_away_now_is_tried_again(world, monkeypatch):
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    assert world.go(helpers=False)["status"] == "done"
+    world.clock.t = replace.DRAIN_LIMIT + 4000
+    real = standby._rules_off
+
+    def silent(node, name, park=False):
+        raise ssh.SSHError("Connection timed out")
+
+    monkeypatch.setattr(standby, "_rules_off", silent)
+    replace._helpers_look()
+    assert sorted((h["temp"], h["fails"]) for h in st.get("replace")["helpers"]) == [("de1-ir1-rp", 1), ("de1-ir2-rp", 1)] and {"de1-ir1-rp", "de1-ir2-rp"} <= set(_tunnels())
+    monkeypatch.setattr(standby, "_rules_off", real)
+    replace._helpers_look()
+    assert replace.state()["helpers"] == [] and not any(n.endswith("-rp") for n in _tunnels())
+
+
+@pytest.mark.parametrize("quick, minutes", [(False, 30), (True, 15)])
+def test_an_old_tunnel_that_never_empties_goes_after_half_an_hour_or_after_the_quarter_the_owner_ticked(world, monkeypatch, quick, minutes):
+    """The owner's rule of 2026-11-29 is half an hour at the most. A quarter of an hour is his own tick in the window, for one replacement (2026-12-22)."""
+    ids = _rows()
+    said = []
+    monkeypatch.setattr(replace, "_say", lambda aid, line: said.append(line))
+    world.old_conns = 100_000
+    replace.start(ids["de1"], NEW, quick=quick)
+    assert replace.state()["run"]["quick"] is quick and world.go()["status"] == "done"
+    assert sum(f"on the old tunnel after {minutes} minutes" in s for s in said) == 2, said
+    assert world.cuts == [] and _tunnels()["de1-ir1"][0] == NEW
+
+
+def test_skip_ends_the_wait_that_runs_now_and_nothing_else(world, monkeypatch):
+    """The owner (2026-12-22): "an optional skip at this stage: the tunnel changes at once, without waiting until the users' earlier connections have ended"."""
+    ids = _rows()
+
+    with session() as db:          # (one tunnel: what is pressed and what waits is in one thread, on one clock)
+        db.delete(db.get(Tunnel, ids["b"]))
+
+    said, real = [], replace._PHASE["drain"]
+    monkeypatch.setattr(replace, "_say", lambda aid, line: said.append(line))
+    world.old_conns = 100_000          # an old tunnel that never empties
+    replace.start(ids["de1"], NEW)
+
+    with pytest.raises(ValueError, match="nothing is waiting"):
+        replace.skip()          # nothing waits yet
+
+    def press(aid, it):
+        assert replace.state()["run"]["can_skip"]
+        replace.skip()
+        real(aid, it)
+
+    monkeypatch.setitem(replace._PHASE, "drain", press)
+    assert not replace.state()["run"]["can_skip"]
+    run = world.go()
+    assert run["status"] == "done", run["why"]
+    assert sum("you skipped the wait" in s for s in said) == 1 and not any("minutes; they reconnect" in s for s in said), said
+    order = [world.at("on", "de1-ir1-rp"), world.at("delete", "de1-ir1"), world.at("build", "de1-ir1"), world.at("park", "de1-ir1-rp")]
+    assert order == sorted(order) and world.cuts == [] and _tunnels()["de1-ir1"][0] == NEW          # the old one goes only behind the redirect, as always
+    assert not replace.state()["run"]["can_skip"]
+
+    with pytest.raises(ValueError, match="no replacement is running"):
+        replace.skip()
+
+
+def test_a_press_of_skip_is_about_the_waits_of_that_moment(world):
+    st.put("replace", {"run": {"id": "x", "status": "running", "skip": 1_000}})
+    assert replace._skipped(999) and not replace._skipped(1_000) and not replace._skipped(1_001)          # a tunnel that is handed over after the press waits as always
+    st.put("replace", {"run": {}})
+    assert not replace._skipped(0)
+
+
+def test_the_job_looks_at_the_temporary_tunnels_in_a_thread_of_its_own_and_never_twice_at_a_time(world, monkeypatch):
+    calls, gate = [], threading.Event()
+
+    def slow():
+        calls.append(1)
+        gate.wait(5)
+
+    monkeypatch.setattr(replace, "_helpers_kick", KICK)
+    monkeypatch.setattr(replace, "_helpers_look", slow)
+    replace.run()
+    assert calls == []          # nothing waits: no thread
+    st.put("replace", {"helpers": [{"name": "x", "temp": "x-rp"}]})
+    replace.run()
+    replace.run()
+
+    for _ in range(200):
+        if calls:
+            break
+
+        real_time.sleep(0.01)
+
+    real_time.sleep(0.05)
+    assert calls == [1]
+    gate.set()
+
+    for _ in range(500):
+        if not replace._CLEANING.locked():
+            break
+
+        real_time.sleep(0.01)
+
+    assert not replace._CLEANING.locked()
+    st.put("replace", {"helpers": []})
+
+
 # ------------------------------------------------------------------ the API and the page
 def test_the_api(client):
     assert client.get("/api/replace").json()["run"] is None
     assert client.post("/api/replace/plan", json={"old_id": 99, "host": NEW}).status_code == 400
     assert client.post("/api/replace/start", json={"old_id": 99, "host": NEW}).status_code == 403          # the panel is read-only
     assert client.post("/api/replace/plan", json={"old_id": 1, "host": NEW, "ssh_user": "a b"}).status_code == 422
+    assert client.post("/api/replace/start", json={"old_id": 99, "host": NEW, "quick": "perhaps"}).status_code == 422 and client.get("/api/replace").json()["helpers"] == []
     get_settings().read_only = False
 
     try:
-        assert client.post("/api/replace/stop").status_code == 400 and client.post("/api/replace/continue").status_code == 400
+        assert client.post("/api/replace/stop").status_code == 400 and client.post("/api/replace/continue").status_code == 400 and client.post("/api/replace/skip").status_code == 400
     finally:
         get_settings().read_only = True
 
@@ -921,3 +1176,27 @@ def test_the_button_stands_beside_add_server_and_in_the_menu_of_a_server():
     from nikatel import main
 
     assert "replace.js" in main._STAMPED
+
+
+def test_a_minimised_replace_window_has_one_chip_that_says_where_the_replacement_is_now():
+    """The owner (2026-12-22, with a picture of three "Replacing TR2" chips at the bottom of the page): the button of the bar opens a NEW window each time, so every minimise made one more chip."""
+    app, js = ((WEB / n).read_text(encoding="utf-8") for n in ("app.js", "replace.js"))
+    put = app[app.index("window.minModal = () => {"):app.index("window.dockOpen = id => {")]
+    assert 'const key = ov.querySelector(".rp-win") ? "rp" : "";' in put
+    assert put.index("if (key) dock.items = dock.items.filter(x => x.key !== key);") < put.index("dock.items.push({id: ++dock.n, title, ov, key});")          # the chip before it goes, then the new one
+    back = app[app.index("window.dockOpen = id => {"):app.index("window.dockDrop = id =>")]
+    assert back.index("if (live && live.open()) { dockRender(); return; }") < back.index('m.appendChild(it.ov);') and "if (live && live.back) live.back();" in back          # opened from what the panel says now, not from the copy
+    assert "window.dockDropKey = key =>" in back and "window.dockHas = key =>" in back
+    assert "const live = it.key && DOCK_LIVE[it.key], said = live && live.status();\n  if (said) return said;" in app          # the chip says how far it is NOW
+    assert "(window.DOCK_LIVE = window.DOCK_LIVE || {}).rp = {" in js and 'if (window.dockDropKey) dockDropKey("rp");' in js and 'dockHas("rp") ? 5000 : 15000' in js
+    assert "open() { if (!RP.run || RP.view !== \"run\") return false; openRun(); look(); return true; }" in js
+    assert app.index("/* ---- the task dock") < app.index("const DOCK_LIVE = window.DOCK_LIVE = window.DOCK_LIVE || {};")
+
+
+def test_the_window_has_the_tick_for_a_quarter_of_an_hour_and_shows_the_helper_that_still_empties():
+    js = (WEB / "replace.js").read_text(encoding="utf-8")
+    assert '<input type="checkbox" name="quick"${quick() ? " checked" : ""}>' in js and 'quick: !!d.get("quick")' in js and 'localStorage.setItem("nk.rpquick"' in js
+    assert "${n && !iran ? `<label class=\"chk rp-tick\"><input type=\"checkbox\" name=\"quick\"" in js          # only where open connections are waited for: a foreign server with tunnels
+    assert "t.left != null && (t.helper ||" in js and "r.tunnels.some(t => t.helper)" in js and "one to two hours" in js and "three quarters of an hour" in js
+    assert 'r.can_skip ? btn("srvReplaceSkip()", "Skip the wait")' in js and 'await act("skip")' in js and js.index("srvReplaceSkip()") < js.index('btn("srvReplaceStop()", "Stop", "danger")')          # the owner's Skip, beside Stop, only while something waits
+

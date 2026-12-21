@@ -4989,7 +4989,10 @@ navBuild();      // the groups of the left menu: the tabs of Servers, Tunnels an
 
 /* ---- the task dock: a window (a repair, a build, a test) can be minimised to a chip at the bottom; it keeps running and the chip shows how far it is; a click brings the window back */
 const dock = {items: [], n: 0, timer: null};
+const DOCK_LIVE = window.DOCK_LIVE = window.DOCK_LIVE || {};      // (1.69.365) kind of window -> {status(), open(), back()}: a window that is drawn from what the panel says now (replace.js) has ONE chip, which shows the state of now and opens it fresh
 function dockStatus(it) {
+  const live = it.key && DOCK_LIVE[it.key], said = live && live.status();
+  if (said) return said;
   const lines = [...it.ov.querySelectorAll(".fx-line, .tt-log > *")], run = !!it.ov.querySelector(".fx-line.run, .loading"), last = lines.filter(l => !l.classList.contains("run")).pop();
   const bad = !run && !!it.ov.querySelector(".fx-line.bad:last-child, .err");
   const text = last ? ((last.querySelector("span") || last).textContent || "").trim().replace(/\s+/g, " ").slice(0, 90) : run ? "working…" : "open";   // the text only, without the "·" marker
@@ -5021,8 +5024,10 @@ window.minModal = () => {
   const m = $("#modal"), ov = m && m.firstElementChild;
   if (!ov) return;
   const title = ((ov.querySelector(".modal-head b") || {}).textContent || "Task").replace(/^[^\w\u0600-\u06FF]+/, "").trim() || "Task";
+  const key = ov.querySelector(".rp-win") ? "rp" : "";      // (the window of a replacement: its button in the bar opens a NEW window each time, so every minimise made one more chip - the owner, 2026-12-22)
   m.removeChild(ov); ov.classList.add("docked");
-  dock.items.push({id: ++dock.n, title, ov});
+  if (key) dock.items = dock.items.filter(x => x.key !== key);
+  dock.items.push({id: ++dock.n, title, ov, key});
   state.open = null; state.edit = null; state.con = null; state.flt = null; state.wtab = null; state.build = null; cf.open = null; cf.edit = null; cf.subEdit = null; cf.add = null; cf.sub = null;
   dockRender(); refresh();
 };
@@ -5030,8 +5035,13 @@ window.dockOpen = id => {
   const i = dock.items.findIndex(x => x.id === id); if (i < 0) return;
   const it = dock.items.splice(i, 1)[0], m = $("#modal") || (() => { const x = document.createElement("div"); x.id = "modal"; document.body.appendChild(x); return x; })();
   if (m.firstElementChild) minModal();            // what is open now goes into the bar first
+  const live = it.key && DOCK_LIVE[it.key];
+  if (live && live.open()) { dockRender(); return; }      // (it draws itself from what the panel says now: opened fresh, the copy that was put away is dropped)
   m.innerHTML = ""; it.ov.classList.remove("docked"); m.appendChild(it.ov); dockRender();
+  if (live && live.back) live.back();
 };
+window.dockDropKey = key => { if (dock.items.some(x => x.key === key)) { dock.items = dock.items.filter(x => x.key !== key); dockRender(); } };
+window.dockHas = key => dock.items.some(x => x.key === key);
 window.dockDrop = id => { dock.items = dock.items.filter(x => x.id !== id); dockRender(); };
 document.addEventListener("keydown", e => {      // a row of the tunnel list can be reached with Tab and opened with Enter or Space (it was a mouse-only row: the menu of a tunnel has no "Open")
   const r = e.target;

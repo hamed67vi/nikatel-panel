@@ -326,11 +326,14 @@ The steps of a foreign server: prepare → node → secure → ports → tunnels
 1. `build` - a temporary tunnel `<name>-rp` between the same Iran server and the NEW server, on free ports; every users' port must really carry (`ports_carry`), except one that is dead on the old server too.
 2. `switch` - one NAT redirect is put on the Iran server (`standby_on`), above that of a standby that carries the users: new connections ride the temporary tunnel, open ones stay. When the old tunnel (or its standby) was busy,
    the users have to be SEEN on the new one within two and a half minutes, or everything goes back.
-3. `drain` - wait until at most three connections are open on the old tunnel and its standby together, three looks in a row, or half an hour; then the standby goes, because it leads to the old server.
+3. `drain` - wait until at most three connections are open on the old tunnel and its standby together, three looks in a row, or half an hour (a quarter of an hour when the owner ticked *Wait a quarter of an hour for open connections* in the window, 1.69.365); then the standby goes, because it leads to the old server.
 4. `remove` - the redirect is put once more (it has to stand), the old tunnel goes to the trash. What the Iran server did not take away is taken away before the next phase: it would keep the ports.
 5. `final` - the tunnel is built again under its name on its own ports, behind the redirect: its own type first, then the one that has just carried the users, then the others.
 6. `back` - the tunnel is looked at once more, then the redirect is parked (`standby_off`, PARK=1): new connections ride the tunnel itself, open ones stay on the temporary one.
-7. `clean` - wait again, then the temporary tunnel and its rules go and the automatic standby may build a new one. When the tunnel falls meanwhile, the redirect comes back and the tunnel is built again (twice at the most).
+7. `clean` - (1.69.365) nothing is waited for: the temporary tunnel is written into `helpers` of the settings key and the tunnel is done. The job looks at it every 30 seconds (`_helpers_look`) and takes it and its rules
+   away when at most three connections are open on it three looks in a row, or half an hour after `back` (an Iran server that is off says nothing: the half hour is waited for, and the parked rule comes off when the server is back). The standby of the tunnel may be
+   built at once. The DNS
+   records, the check and the name do not wait for it, the window can be closed and the next replacement can start. Until 1.69.364 the replacement waited here, and on a busy tunnel always the whole half hour.
 
 While a tunnel is in hand the Doctor restarts it but does not move it, and the job of the standbys leaves it alone (`replace.holds`). When its Iran server goes off or is cut from abroad the marks come off within 30 seconds
 (`_let_go`) and the failover has it as always; the replacement halts and takes it back with *Continue*.
@@ -338,6 +341,15 @@ While a tunnel is in hand the Doctor restarts it but does not move it, and the j
 Up to `drain` a failure or *Stop* puts everything back - except when the old tunnel is down and the temporary one carries: then the users stay on the new server. After it the users stand on the temporary tunnel, whose redirect survives a reboot (the standby's own unit) and is put again by `standby.reconcile`; *Continue* goes on.
 
 Open connections are counted for TCP only: UDP users are not waited for (their flow goes on as soon as the tunnel stands on its own ports again).
+
+How long it takes (measured on real servers, 2026-12-20 .. 22): the work itself three to five minutes, then the wait for the open connections of the old tunnels (a busy tunnel never empties: 3,177 connections at the
+handover, 387 after 14 minutes, 221 after half an hour), then the time a DNS change needs (the longest TTL plus five minutes). About three quarters of an hour for a busy foreign server, half an hour with the tick.
+
+*Skip the wait* (1.69.365, in the window while a tunnel waits for open connections; `POST /api/replace/skip`): the waits that are running at that moment end within five seconds, the old tunnel goes at once - behind the
+redirect and with the temporary tunnel checked, as always - and what was still open on it reconnects through the new server. A tunnel whose turn comes later waits as always.
+
+The window minimised (1.69.365): ONE chip at the bottom of the page, whatever is done with the button of the bar meanwhile; it shows the step, the tunnel in hand and its open connections as they are now (`DOCK_LIVE.rp`
+in `replace.js`, read by the dock of `app.js`), and a click opens the window fresh.
 
 What is not moved: programs and containers the panel did not put there (the plan names them), switched-off tunnels (trash), the rent on the Finance page (type the new one).
 
