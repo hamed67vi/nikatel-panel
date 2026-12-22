@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.369 - A public status page of the configs
+
+> به زبان ساده: حالا می‌شود یک صفحهٔ «وضعیت سرویس‌ها» برای مشتری داشت. پنل هر دقیقه نتیجهٔ آزمایش کانفیگ‌ها را در یک فایل کوچک می‌نویسد و کنار یک صفحهٔ فارسی شیک روی سرور وب خودتان می‌گذارد. فقط اسم سرویس و درصد در آن است، نه آدرس و نه اسم سرور. تا خودتان روشن نکنید خاموش است.
+> In short: a customer-facing "service status" page. Every minute the panel writes the results of its config tests into one small file and puts it, beside a Persian page, on a web server of yours. Names and percentages only. Off until you switch it on.
+
+The owner, 2026-12-22: "how can we make a live status page for the v2ray configs that shows their uptime, above all for those who say it cuts in and out?" - then, after a sample, "user friendly, very elegant, in the look of a MacBook", "a prettier, more readable font" and "flags of the countries instead of their letters".
+
+- **What it shows.** The probe already tests every config once a minute through the config itself, from inside Iran, and a witness on another network confirms a failure. `services/statuspage.py` turns the last 72 hours into one document: per config its name, whether it is up now, the share of passed tests of the last 24 hours and of the 72, one number per hour, and the cuts of five failed tests in a row and more. No address, no server, no tunnel, no port leaves the panel (a test reads the document for anything else). Configs that are switched off, and those whose name matches `hide` (default `Nikatel-bot*`), stay off the page.
+- **Where it lives.** Never on the panel. `PUT /api/statuspage {"on": true, "server_id": <a server abroad>, "dir": "/var/www/<site>/status", "url": "https://..."}`; the job `statuspage` then writes `data.js` every minute and, when they changed, `index.html` and the two font files, over SSH with the new reviewed action `web_put` (a folder under /var/www and these four file names only; written beside and moved, so a visitor never reads half a file). `GET /api/statuspage` says when it was last written and what failed; `GET /api/statuspage/preview` gives the document as it would be written now. A page that cannot be written is told once in the log, and once more when it is back.
+- **The page** (`nikatel/statuspage.html`): Persian, right to left, in the look of a macOS window - frosted glass over soft colours, light and dark by the visitor's device with a button to switch. A sentence at the top (all healthy / N have trouble), three numbers, a tab for the countries and one for the other configs, 24 hours or 3 days, a strip of hours per config with the hour under the finger, a row that opens to four facts, the list of cuts folded away, and three steps for the customer whose page is green while he is cut. It carries its own font (the two Vazirmatn files the panel already ships) and draws 22 flags itself, so it loads nothing from anywhere else; it reads `data.js` again every minute and stops saying "healthy" when the document is older than 15 minutes.
+- An hour is green from 98 % (one missed test of sixty is the measuring, not the service), amber from 90 %, red below.
+- Off by default; nothing is limited for customers; no new test traffic (three grouped reads of samples the panel already keeps).
+
 ## 1.69.368 - The Applications list of a PasarGuard panel can be saved again
 
 > به زبان ساده: پنل اجازه نمی‌داد فهرست برنامه‌های صفحهٔ اشتراک ذخیره شود و می‌گفت «too long»، چون سقفش ۲۰ هزار حرف بود و هر حرف فارسی را شش حرف می‌شمرد. حالا حرف‌ها درست شمرده می‌شوند و سقف این فهرست ۱۲۰ هزار حرف است.

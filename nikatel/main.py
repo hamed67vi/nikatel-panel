@@ -81,6 +81,7 @@ from .services import (
     sentinel,
     speedcap,
     standby,
+    statuspage,
     trident,
     tunnel_test,
     tunnels,
@@ -312,6 +313,7 @@ def _register_jobs() -> None:
     jobs.register("duel", duel.EVERY, duel.run)                    # the duel (1.69.268): a tunnel and its warm standby tested one after the other, round after round; a standby that is clearly faster in every round becomes the tunnel's type, by the Doctor's own no-cut change and its rails
     jobs.register("movefinish", 60, failover.resume_finish)       # the end of a move that a restart of the panel cut short (wait for the users, remove the old tunnel, give the new one its name) is finished (the next version, services/failover.py)
     jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
+    jobs.register("statuspage", statuspage.EVERY, statuspage.run)         # (1.69.369) the public status page of the configs: one small document a minute to the owner's web server; off until he switches it on
     jobs.register("speedcap", speedcap.EVERY, speedcap.run)               # (1.69.352) an Iran server whose CPU stays full holds every connection of a user to a number of megabits, step by step, and lets go when it is calm: a few heavy downloads must not take the server from everybody
     jobs.register("bigpacket", bigpacket.JOB_EVERY, bigpacket.run)          # (1.69.360) do large packets from abroad reach each Iran server? the config tests run inside Iran and cannot see it; nothing is changed, the owner is told
     jobs.register("googleexit", googleexit.JOB_EVERY, googleexit.run)        # (1.69.358) does Google still accept the address the AI configs use for Flow, Gemini and NotebookLM? asked every three hours; a refused address is changed for the other one of its server

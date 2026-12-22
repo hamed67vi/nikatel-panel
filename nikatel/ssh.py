@@ -1794,6 +1794,11 @@ if [ '@MODE@' = on ]; then systemctl enable --now nikatel-rps.service >/dev/null
     "put_file": (r"""set -e; mkdir -p "$(dirname '@PATH@')"; echo '@B64@' | base64 -d > '@PATH@.nikatel-tmp'; chmod @MODE@ '@PATH@.nikatel-tmp'; mv -f '@PATH@.nikatel-tmp' '@PATH@'; echo "WROTE @PATH@"
 """, {"PATH": _PATH, "B64": _B64, "MODE": r"^0[67][0145][0145]$"}),
 
+    # the public status page of the configs (services/statuspage.py, 1.69.369): ONE of its files (the page, its document, its two font files) into a folder under /var/www of a web server (no dot in a folder name, so no "..";
+    # written beside and moved, so a visitor never reads half a file; readable by the web server). "WROTE <path>".
+    "web_put": (r"""set -e; mkdir -p "$(dirname '@PATH@')"; echo '@B64@' | base64 -d > '@PATH@.nikatel-tmp'; chmod 0644 '@PATH@.nikatel-tmp'; mv -f '@PATH@.nikatel-tmp' '@PATH@'; echo "WROTE @PATH@"
+""", {"PATH": r"^/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}/(index\.html|data\.js|vazirmatn-(arabic|latin)\.woff2)$", "B64": _B64}),
+
     # the exit of the Google AI sites (services/googleexit.py, 1.69.358): it leaves with the other address of its server from now on. The new config is tested before it is used and the old one is put back when the service does not
     # come up. "GEXIT_USE ok <way>" or "GEXIT_USE failed <why>". The same way again = a restart of the service.
     "gexit_use": (r"""C=/etc/nikatel-gexit/config.json; X=/usr/local/bin/nikatel-xray; [ -f $C ] || { echo "GEXIT_USE failed there is no exit on this server"; exit 0; }

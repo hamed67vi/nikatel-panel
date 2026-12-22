@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>وضعیت سرویس‌ها</title>
+<style>
+  /* Vazirmatn (SIL Open Font License), two small files written beside this page: nothing is loaded from anywhere else */
+  @font-face { font-family: "Vazirmatn"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("vazirmatn-arabic.woff2") format("woff2"); unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+200C-200E, U+FB50-FDFF, U+FE70-FEFC; }
+  @font-face { font-family: "Vazirmatn"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("vazirmatn-latin.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212, U+2215; }
+  :root {
+    --bg: #f2f2f7; --ink: #1d1d1f; --soft: #6e6e73; --faint: #8e8e93;
+    --glass: rgba(255, 255, 255, .72); --glass-2: rgba(255, 255, 255, .55); --line: rgba(0, 0, 0, .08); --fill: rgba(120, 120, 128, .14);
+    --ok: #34c759; --ok-ink: #1b7f3b; --ok-bg: rgba(52, 199, 89, .14);
+    --warn: #ff9f0a; --warn-ink: #a05a00; --warn-bg: rgba(255, 159, 10, .16);
+    --bad: #ff3b30; --bad-ink: #c2261d; --bad-bg: rgba(255, 59, 48, .13);
+    --none: rgba(120, 120, 128, .22); --accent: #007aff;
+    --shadow: 0 1px 1px rgba(0, 0, 0, .04), 0 12px 40px rgba(0, 0, 0, .10);
+    --blob-1: #9fd0ff; --blob-2: #c7b8ff; --blob-3: #a8f0d1; --blob-op: .55;
+  }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+    --bg: #000; --ink: #f5f5f7; --soft: #a1a1a6; --faint: #8e8e93;
+    --glass: rgba(30, 30, 32, .72); --glass-2: rgba(44, 44, 46, .6); --line: rgba(255, 255, 255, .10); --fill: rgba(120, 120, 128, .24);
+    --ok: #30d158; --ok-ink: #5fe08a; --ok-bg: rgba(48, 209, 88, .16);
+    --warn: #ff9f0a; --warn-ink: #ffc45c; --warn-bg: rgba(255, 159, 10, .18);
+    --bad: #ff453a; --bad-ink: #ff8078; --bad-bg: rgba(255, 69, 58, .18);
+    --none: rgba(120, 120, 128, .32); --accent: #0a84ff;
+    --shadow: 0 1px 1px rgba(0, 0, 0, .3), 0 16px 48px rgba(0, 0, 0, .55);
+    --blob-1: #0a4fa8; --blob-2: #4a2f9c; --blob-3: #0c6b52; --blob-op: .5;
+  } }
+  :root[data-theme="dark"] {
+    --bg: #000; --ink: #f5f5f7; --soft: #a1a1a6; --faint: #8e8e93;
+    --glass: rgba(30, 30, 32, .72); --glass-2: rgba(44, 44, 46, .6); --line: rgba(255, 255, 255, .10); --fill: rgba(120, 120, 128, .24);
+    --ok: #30d158; --ok-ink: #5fe08a; --ok-bg: rgba(48, 209, 88, .16);
+    --warn: #ff9f0a; --warn-ink: #ffc45c; --warn-bg: rgba(255, 159, 10, .18);
+    --bad: #ff453a; --bad-ink: #ff8078; --bad-bg: rgba(255, 69, 58, .18);
+    --none: rgba(120, 120, 128, .32); --accent: #0a84ff;
+    --shadow: 0 1px 1px rgba(0, 0, 0, .3), 0 16px 48px rgba(0, 0, 0, .55);
+    --blob-1: #0a4fa8; --blob-2: #4a2f9c; --blob-3: #0c6b52; --blob-op: .5;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 15px/1.9 Vazirmatn, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Tahoma, sans-serif; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow-x: hidden; }
+  button, summary { font-family: inherit; }
+  .sky { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+  .sky i { position: absolute; border-radius: 50%; filter: blur(80px); opacity: var(--blob-op); }
+  .sky i:nth-child(1) { width: 46vmax; height: 46vmax; background: var(--blob-1); top: -16vmax; right: -10vmax; animation: drift 26s ease-in-out infinite alternate; }
+  .sky i:nth-child(2) { width: 40vmax; height: 40vmax; background: var(--blob-2); top: 18vmax; left: -14vmax; animation: drift 32s ease-in-out infinite alternate-reverse; }
+  .sky i:nth-child(3) { width: 36vmax; height: 36vmax; background: var(--blob-3); bottom: -14vmax; right: 12vmax; animation: drift 38s ease-in-out infinite alternate; }
+  @keyframes drift { to { transform: translate3d(4vmax, 3vmax, 0) scale(1.08); } }
+
+  .win { position: relative; z-index: 1; max-width: 780px; margin: 28px auto 56px; background: var(--glass); border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow);
+         -webkit-backdrop-filter: blur(30px) saturate(180%); backdrop-filter: blur(30px) saturate(180%); overflow: hidden; }
+  .bar { direction: ltr; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 46px; padding: 0 14px; border-bottom: 1px solid var(--line); background: var(--glass-2); }
+  .lights { display: flex; gap: 8px; }
+  .lights b { width: 12px; height: 12px; border-radius: 50%; box-shadow: inset 0 0 0 .5px rgba(0, 0, 0, .18); }
+  .lights b:nth-child(1) { background: #ff5f57; } .lights b:nth-child(2) { background: #febc2e; } .lights b:nth-child(3) { background: #28c840; }
+  .bar .t { direction: rtl; font-size: 13px; font-weight: 600; color: var(--soft); }
+  .tools { display: flex; justify-content: flex-end; }
+  .ib { width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; color: var(--soft); display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s; }
+  .ib:hover { background: var(--fill); color: var(--ink); }
+  .ib svg { width: 17px; height: 17px; }
+  .body { padding: 26px 22px 24px; }
+
+  .hero { display: flex; align-items: center; gap: 18px; padding: 6px 4px 22px; min-height: 86px; }
+  .pulse { position: relative; width: 58px; height: 58px; flex: none; border-radius: 50%; background: var(--ok-bg); display: grid; place-items: center; color: var(--ok); }
+  .pulse.warn { background: var(--warn-bg); color: var(--warn); }
+  .pulse.idle { background: var(--fill); color: var(--faint); }
+  .pulse::before { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 2px solid currentColor; opacity: 0; animation: ring 2.4s ease-out infinite; }
+  .pulse.idle::before { animation: none; }
+  .pulse svg { width: 28px; height: 28px; }
+  @keyframes ring { 0% { transform: scale(.8); opacity: .55; } 100% { transform: scale(1.55); opacity: 0; } }
+  .hero h1 { margin: 0; font-size: 27px; line-height: 1.5; font-weight: 700; }
+  .hero p { margin: 4px 0 0; color: var(--soft); font-size: 13.5px; }
+  .live { display: inline-block; vertical-align: middle; margin-inline-end: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: live 2s infinite; }
+  .live.off { background: var(--faint); animation: none; }
+  @keyframes live { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tile { background: var(--glass-2); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+  .tile b { display: block; font-size: 26px; line-height: 1.45; font-weight: 700; }
+  .tile span { color: var(--soft); font-size: 12.5px; line-height: 1.6; display: block; }
+
+  .ctl { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 26px 0 12px; }
+  .seg { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--fill); border-radius: 10px; padding: 2px; }
+  .seg button { position: relative; z-index: 1; border: 0; background: none; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 5px 16px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  .seg .thumb { position: absolute; z-index: 0; top: 2px; bottom: 2px; inset-inline-start: 2px; width: calc(50% - 2px); border-radius: 8px; background: var(--glass); box-shadow: 0 1px 3px rgba(0, 0, 0, .14), 0 0 0 .5px var(--line); transition: inset-inline-start .28s cubic-bezier(.3, 1.2, .4, 1); }
+  .seg[data-i="1"] .thumb { inset-inline-start: 50%; }
+
+  .list { display: grid; gap: 8px; }
+  .row { background: var(--glass-2); border: 1px solid var(--line); border-radius: 16px; padding: 13px 15px 11px; cursor: pointer; transition: transform .18s ease, box-shadow .18s ease, background .2s; outline: 0; }
+  .list.first .row { animation: rise .45s both cubic-bezier(.2, .9, .3, 1); }
+  .row:hover { box-shadow: 0 6px 22px rgba(0, 0, 0, .08); transform: translateY(-1px); }
+  .row:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  .top { display: flex; align-items: center; gap: 11px; }
+  .ava { width: 38px; height: 26px; flex: none; border-radius: 6px; overflow: hidden; background: var(--fill); display: grid; place-items: center; box-shadow: 0 0 0 .5px rgba(0, 0, 0, .18), 0 1px 3px rgba(0, 0, 0, .16); }
+  .ava svg { display: block; width: 100%; height: 100%; }
+  .ava.mono { font: 700 10.5px/1 "SF Pro Text", "Segoe UI", sans-serif; color: #fff; background: linear-gradient(140deg, #5e9bff, #7a5cff); letter-spacing: .3px; }
+  .nm { flex: 1; min-width: 0; font-weight: 600; font-size: 16px; }
+  .pc { font-weight: 700; font-size: 15px; }
+  .pc.w { color: var(--warn-ink); } .pc.b { color: var(--bad-ink); }
+  .pill { font-size: 11.5px; font-weight: 650; padding: 2px 9px; border-radius: 99px; background: var(--ok-bg); color: var(--ok-ink); white-space: nowrap; }
+  .pill.b { background: var(--bad-bg); color: var(--bad-ink); }
+  .strip { direction: ltr; display: flex; gap: 2px; margin-top: 11px; height: 28px; align-items: stretch; }
+  .strip u { flex: 1; min-width: 2px; border-radius: 3px; background: var(--ok); text-decoration: none; transform-origin: bottom; transition: filter .15s, transform .15s; }
+  .list.first .strip u { animation: grow .5s both cubic-bezier(.2, .9, .3, 1); }
+  .strip u.w { background: var(--warn); } .strip u.b { background: var(--bad); } .strip u.n { background: var(--none); }
+  .strip u:hover, .strip u.on { filter: brightness(1.12) saturate(1.2); transform: scaleY(1.18); }
+  @keyframes grow { from { transform: scaleY(.2); opacity: 0; } }
+  .axis { direction: ltr; display: flex; justify-content: space-between; color: var(--faint); font-size: 11.5px; margin-top: 5px; }
+  .more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
+  .row.open .more { grid-template-rows: 1fr; }
+  .more > div { overflow: hidden; }
+  .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--line); }
+  .facts div { font-size: 12px; color: var(--soft); line-height: 1.5; }
+  .facts b { display: block; color: var(--ink); font-size: 14.5px; }
+
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--soft); font-size: 12.5px; margin: 12px 4px 0; }
+  .legend u { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-inline-end: 5px; text-decoration: none; }
+  .card { background: var(--glass-2); border: 1px solid var(--line); border-radius: 16px; margin-top: 14px; overflow: hidden; }
+  .card > summary { list-style: none; cursor: pointer; padding: 14px 16px; font-weight: 650; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .card > summary::-webkit-details-marker { display: none; }
+  .card > summary .cnt { color: var(--soft); font-weight: 500; font-size: 13px; display: flex; align-items: center; gap: 8px; }
+  .card > summary svg { width: 14px; height: 14px; transition: transform .25s; color: var(--faint); }
+  .card[open] > summary svg { transform: rotate(-90deg); }
+  .inc { border-top: 1px solid var(--line); }
+  .inc div { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 10px 16px; font-size: 13.5px; border-top: 1px solid var(--line); }
+  .inc div:first-child { border-top: 0; }
+  .inc span { color: var(--soft); white-space: nowrap; }
+  .empty { padding: 14px 16px; color: var(--soft); font-size: 13.5px; border-top: 1px solid var(--line); }
+  .help { padding: 16px; }
+  .help h2 { margin: 0 0 4px; font-size: 16px; }
+  .help p { margin: 0 0 12px; color: var(--soft); font-size: 13.5px; }
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .steps div { background: var(--fill); border-radius: 12px; padding: 11px 12px; font-size: 13px; line-height: 1.65; }
+  .steps b { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 12px; margin-bottom: 6px; }
+  .foot { color: var(--faint); font-size: 12px; text-align: center; margin: 18px 8px 0; line-height: 1.8; }
+  .tip { position: fixed; z-index: 9; pointer-events: none; padding: 6px 11px; border-radius: 10px; font-size: 12.5px; font-weight: 600; color: var(--ink); background: var(--glass); border: 1px solid var(--line); box-shadow: 0 8px 26px rgba(0, 0, 0, .18);
+         -webkit-backdrop-filter: blur(20px) saturate(180%); backdrop-filter: blur(20px) saturate(180%); opacity: 0; transform: translate(-50%, -6px); transition: opacity .15s; white-space: nowrap; }
+  .tip.on { opacity: 1; }
+  @media (max-width: 640px) {
+    .win { margin: 0; border-radius: 0; border-inline: 0; border-top: 0; min-height: 100vh; }
+    .body { padding: 20px 14px 28px; }
+    .hero h1 { font-size: 21px; } .pulse { width: 50px; height: 50px; }
+    .tiles { grid-template-columns: 1fr 1fr; } .tiles .tile:first-child { grid-column: span 2; }
+    .ctl { margin-top: 22px; flex-direction: column; align-items: stretch; } .seg button { padding: 7px 8px; }
+    .facts { grid-template-columns: 1fr 1fr; } .steps { grid-template-columns: 1fr; }
+    .strip { height: 26px; gap: 1.5px; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="sky"><i></i><i></i><i></i></div>
+<main class="win">
+  <div class="bar">
+    <div class="lights" aria-hidden="true"><b></b><b></b><b></b></div>
+    <div class="t">وضعیت سرویس‌ها</div>
+    <div class="tools"><button class="ib" id="theme" title="روشن / تاریک" aria-label="تغییر حالت روشن و تاریک">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg></button></div>
+  </div>
+  <div class="body">
+    <section class="hero" id="hero"><div class="pulse idle"></div><div><h1>در حال دریافت وضعیت…</h1><p>چند لحظه صبر کنید</p></div></section>
+    <section class="tiles" id="tiles"></section>
+    <div class="ctl">
+      <div class="seg" id="seg-group" data-i="0"><span class="thumb"></span><button data-v="land">کشورها</button><button data-v="special">سرویس‌های ویژه</button></div>
+      <div class="seg" id="seg-range" data-i="0"><span class="thumb"></span><button data-v="24">۲۴ ساعت</button><button data-v="72">۳ روز</button></div>
+    </div>
+    <section class="list first" id="list"></section>
+    <div class="legend"><span><u style="background:var(--ok)"></u>سالم</span><span><u style="background:var(--warn)"></u>اختلال کوتاه</span><span><u style="background:var(--bad)"></u>قطعی</span><span><u style="background:var(--none)"></u>بدون داده</span></div>
+    <details class="card" id="inc-card"><summary><span>قطعی‌های ثبت‌شده</span><span class="cnt"><span id="inc-n"></span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></span></summary><div class="inc" id="inc"></div></details>
+    <section class="card help">
+      <h2>اینجا سبز است ولی وصل نمی‌شوید؟</h2>
+      <p>یعنی سرویس از سمت ما سالم است و مشکل از اینترنت یا برنامهٔ شماست. این سه کار را به ترتیب انجام دهید:</p>
+      <div class="steps"><div><b>۱</b>اشتراک را در برنامه به‌روز کنید.</div><div><b>۲</b>یک سرویس دیگر از فهرست را امتحان کنید.</div><div><b>۳</b>اینترنت را بین وای‌فای و سیم‌کارت عوض کنید.</div></div>
+    </section>
+    <p class="foot">هر سرویس هر یک دقیقه از دو نقطهٔ جدا داخل ایران امتحان می‌شود.<br>در هر امتحان از داخل همان سرویس یک صفحهٔ واقعی اینترنت باز می‌شود.</p>
+  </div>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+/* The data is not in this page: the panel writes data.js beside it every minute (window.NK_STATUS = {at, hours, start, configs, incidents}). */
+let DATA = null, all = [];
+const STALE = 15 * 60;          // seconds after which the page stops saying "healthy": a page that is not fed any more must not stay green
+const $ = s => document.querySelector(s);
+const fa = n => String(n).replace(/[0-9]/g, d => "۰۱۲۳۴۵۶۷۸۹"[d]).replace(".", "٫");
+/* The flags are drawn here (a 30 x 20 picture each): Windows has no flag emoji, and nothing may be loaded from elsewhere. */
+const H = (...c) => c.map((x, i) => `<rect y="${i * 20 / c.length}" width="30" height="${20 / c.length + .1}" fill="${x}"/>`).join("");
+const V = (...c) => c.map((x, i) => `<rect x="${i * 30 / c.length}" width="${30 / c.length + .1}" height="20" fill="${x}"/>`).join("");
+const star = (cx, cy, r, f = "#fff") => { let p = ""; for (let i = 0; i < 10; i++) { const a = Math.PI / 5 * i - Math.PI / 2, q = i % 2 ? r * .4 : r; p += (cx + q * Math.cos(a)).toFixed(2) + "," + (cy + q * Math.sin(a)).toFixed(2) + " "; } return `<polygon points="${p}" fill="${f}"/>`; };
+const moon = (cx, cy, r, bg, dx = 1.3, f = "#fff") => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${f}"/><circle cx="${cx + dx}" cy="${cy}" r="${r * .8}" fill="${bg}"/>`;
+const cross = (bg, fg, w = 4) => `<rect width="30" height="20" fill="${bg}"/><rect x="${9.5 - w / 2}" width="${w}" height="20" fill="${fg}"/><rect y="${10 - w / 2}" width="30" height="${w}" fill="${fg}"/>`;
+const dots = (x0, y0, nx, ny, dx, dy, r) => { let s = ""; for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) s += `<circle cx="${x0 + i * dx}" cy="${y0 + j * dy}" r="${r}" fill="#fff"/>`; return s; };
+const FLAG = {
+  Germany: H("#000", "#dd0000", "#ffce00"), Netherlands: H("#ae1c28", "#fff", "#21468b"), France: V("#0055a4", "#fff", "#ef4135"), Italy: V("#009246", "#fff", "#ce2b37"),
+  Austria: H("#ed2939", "#fff", "#ed2939"), Finland: cross("#fff", "#003580"), Sweden: cross("#006aa7", "#fecc00", 3.4),
+  Turkey: `<rect width="30" height="20" fill="#e30a17"/>` + moon(11, 10, 5, "#e30a17") + star(17.4, 10, 2.5),
+  Azerbaijan: H("#00b5e2", "#ef3340", "#509e2f") + moon(14, 10, 2.9, "#ef3340", .8) + star(17.6, 10, 1.6),
+  Canada: `<rect width="30" height="20" fill="#fff"/><rect width="7.5" height="20" fill="#d52b1e"/><rect x="22.5" width="7.5" height="20" fill="#d52b1e"/><path d="M15 3.4l1.3 2.7 1.9-.5-.8 3.5 2.6-.8-.6 1.8 1.3.7-3.6 2.9.4 1.4-2.3-.3v2.4h-.4v-2.4l-2.3 .3 .4-1.4-3.6-2.9 1.3-.7-.6-1.8 2.6.8-.8-3.5 1.9.5z" fill="#d52b1e"/>`,
+  UnitedKingdom: `<rect width="30" height="20" fill="#012169"/><path d="M0 0l30 20M30 0L0 20" stroke="#fff" stroke-width="4"/><path d="M0 0l30 20M30 0L0 20" stroke="#c8102e" stroke-width="1.6"/><path d="M15 0v20M0 10h30" stroke="#fff" stroke-width="6.6"/><path d="M15 0v20M0 10h30" stroke="#c8102e" stroke-width="3.8"/>`,
+  UnitedStates: H(...Array.from({length: 13}, (_, i) => i % 2 ? "#fff" : "#b22234")) + `<rect width="13" height="10.8" fill="#3c3b6e"/>` + dots(1.8, 1.7, 5, 4, 2.35, 2.45, .55),
+  Emirates: H("#00732f", "#fff", "#000") + `<rect width="7.5" height="20" fill="#ff0000"/>`,
+  Singapore: H("#ed2939", "#fff") + moon(6.6, 5, 3.3, "#ed2939", 1.3) + star(10.6, 3, .9) + star(8.9, 4.6, .9) + star(12.3, 4.6, .9) + star(9.6, 6.6, .9) + star(11.6, 6.6, .9),
+  Switzerland: `<rect width="30" height="20" fill="#da291c"/><rect x="13" y="4" width="4" height="12" fill="#fff"/><rect x="9" y="8" width="12" height="4" fill="#fff"/>`,
+  Spain: `<rect width="30" height="20" fill="#aa151b"/><rect y="5" width="30" height="10" fill="#f1bf00"/>`, Poland: H("#fff", "#dc143c"), Ukraine: H("#0057b7", "#ffd700"),
+  Japan: `<rect width="30" height="20" fill="#fff"/><circle cx="15" cy="10" r="6" fill="#bc002d"/>`,
+  India: H("#ff9933", "#fff", "#138808") + `<circle cx="15" cy="10" r="2.6" fill="none" stroke="#000080" stroke-width=".7"/>`, Russia: H("#fff", "#0039a6", "#d52b1e"),
+  Iran: H("#239f40", "#fff", "#da0000") + `<circle cx="15" cy="10" r="2" fill="#da0000"/>`};
+const LAND = {Germany: "آلمان", Turkey: "ترکیه", Netherlands: "هلند", France: "فرانسه", Finland: "فنلاند", Italy: "ایتالیا", Austria: "اتریش", Sweden: "سوئد", Canada: "کانادا",
+  UnitedKingdom: "انگلیس", UnitedStates: "آمریکا", Emirates: "امارات", Azerbaijan: "آذربایجان", Singapore: "سنگاپور", Switzerland: "سوئیس", Spain: "اسپانیا", Poland: "لهستان",
+  Ukraine: "اوکراین", Japan: "ژاپن", India: "هند", Russia: "روسیه", Iran: "ایران"};
+const esc = s => String(s).replace(/[&<>"']/g, ch => "&#" + ch.charCodeAt(0) + ";");
+const parts = name => name.match(/^([A-Za-z]+)(?:-(\d+))?$/) || [name, name, ""];
+const land = c => LAND[parts(c.name)[1]];
+const label = c => land(c) ? land(c) + (parts(c.name)[2] ? " " + fa(parts(c.name)[2]) : "") : esc(c.name);
+const when = (ts, o) => new Intl.DateTimeFormat("fa-IR-u-ca-persian", Object.assign({timeZone: "Asia/Tehran"}, o)).format(new Date(ts * 1000));
+const pct = v => v === null || v === undefined ? "—" : fa(v >= 99.995 ? "100" : v.toFixed(2)) + "٪";
+const tone = v => v === null ? "n" : v >= 98 ? "" : v >= 90 ? "w" : "b";          // one missed test in an hour is noise of the measuring itself: 59 of 60 stays green
+const ICON = {ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v6M12 17h.01"/></svg>'};
+const state = {group: "land", range: 24, open: ""};
+const cuts = name => DATA.incidents.filter(x => x.name === name && x.from >= DATA.at - state.range * 3600);
+
+function hero() {
+  const down = all.filter(c => !c.up), old = Date.now() / 1000 - DATA.at > STALE;
+  const stamp = when(DATA.at, {weekday: "long", hour: "2-digit", minute: "2-digit"});
+  $("#hero").innerHTML = old
+    ? `<div class="pulse idle">${ICON.warn}</div><div><h1>اطلاعات تازه در دسترس نیست</h1><p><span class="live off"></span>آخرین بررسی ${stamp} بوده است</p></div>`
+    : `<div class="pulse ${down.length ? "warn" : ""}">${down.length ? ICON.warn : ICON.ok}</div><div>` +
+      `<h1>${down.length ? fa(down.length) + " سرویس اختلال دارد" : "همهٔ سرویس‌ها سالم هستند"}</h1>` +
+      `<p><span class="live"></span>آخرین بررسی ${stamp}، هر دقیقه به‌روز می‌شود</p></div>`;
+  const known = all.filter(c => c.up24 !== null), avg = known.length ? known.reduce((s, c) => s + c.up24, 0) / known.length : null;
+  $("#tiles").innerHTML = `<div class="tile"><b>${pct(avg)}</b><span>در دسترس بودن همهٔ سرویس‌ها در ۲۴ ساعت اخیر</span></div>` +
+    `<div class="tile"><b>${fa(all.length - down.length)} از ${fa(all.length)}</b><span>سرویس همین الان وصل است</span></div>` +
+    `<div class="tile"><b>${fa(known.filter(c => c.up24 >= 99.9).length)}</b><span>سرویس بدون هیچ قطعی در ۲۴ ساعت اخیر</span></div>`;
+}
+
+function list() {
+  const shown = all.filter(c => !!land(c) === (state.group === "land"));
+  const n = Math.min(state.range, DATA.hours), first = DATA.start + (DATA.hours - n) * 3600;
+  $("#list").innerHTML = shown.map((c, k) => {
+    const v = state.range === 24 ? c.up24 : c.up72, my = cuts(c.name), last = my[0];
+    const cells = c.cells.slice(-n).map((x, i) => `<u class="${tone(x)}" style="animation-delay:${(k * 30 + i * 6)}ms" data-t="${when(first + i * 3600, {weekday: "long"})} ساعت ${when(first + i * 3600, {hour: "numeric", hour12: false})}" data-v="${x === null ? "بدون داده" : pct(x)}"></u>`).join("");
+    const ava = land(c) ? `<div class="ava"><svg viewBox="0 0 30 20" preserveAspectRatio="none" aria-hidden="true">${FLAG[parts(c.name)[1]]}</svg></div>` : `<div class="ava mono">${esc(c.name.split("-")[0].slice(0, 3).toUpperCase())}</div>`;
+    return `<div class="row${state.open === c.name ? " open" : ""}" style="animation-delay:${k * 35}ms" data-name="${esc(c.name)}" tabindex="0" role="button" aria-expanded="${state.open === c.name}">` +
+      `<div class="top">${ava}<div class="nm">${label(c)}</div><div class="pc ${v === null || v >= 99 ? "" : v >= 95 ? "w" : "b"}">${pct(v)}</div><span class="pill ${c.up ? "" : "b"}">${c.up ? "وصل" : "اختلال"}</span></div>` +
+      `<div class="strip">${cells}</div><div class="axis"><span dir="rtl">${state.range === 24 ? "۲۴ ساعت پیش" : "۳ روز پیش"}</span><span dir="rtl">اکنون</span></div>` +
+      `<div class="more"><div><div class="facts"><div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
+      `<div><b>${fa(my.length)}</b>قطعی بالای ۵ دقیقه</div><div><b>${last ? when(last.from, {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "نداشته"}</b>آخرین قطعی</div></div></div></div></div>`;
+  }).join("") || `<div class="empty" style="border:0">در این گروه سرویسی نیست.</div>`;
+  const inc = DATA.incidents.filter(x => x.from >= DATA.at - state.range * 3600 && shown.some(c => c.name === x.name));
+  $("#inc-n").textContent = inc.length ? fa(inc.length) + " مورد" : "هیچ موردی نیست";
+  $("#inc").innerHTML = inc.length ? inc.slice(0, 30).map(x => `<div><b>${label({name: x.name})}</b><span>${when(x.from, {weekday: "long", hour: "2-digit", minute: "2-digit"})}</span><span>${fa(x.min)} دقیقه</span></div>`).join("")
+    : `<div class="empty">در این بازه هیچ قطعی بالای ۵ دقیقه ثبت نشده است.</div>`;
+}
+
+function paint() {
+  if (!DATA) return;
+  all = DATA.configs.slice().sort((a, b) => label(a).localeCompare(label(b), "fa"));
+  hero();
+  list();
+  setTimeout(() => $("#list").classList.remove("first"), 2500);          // the rows rise once; the refresh of every minute does not play it again
+}
+
+function load() {
+  const s = document.createElement("script");
+  s.src = "data.js?_=" + Date.now();
+  s.onload = () => { s.remove(); if (window.NK_STATUS && Array.isArray(window.NK_STATUS.configs)) { DATA = window.NK_STATUS; paint(); } };
+  s.onerror = () => { s.remove(); if (DATA) hero(); else $("#hero").innerHTML = `<div class="pulse idle">${ICON.warn}</div><div><h1>اطلاعات در دسترس نیست</h1><p>چند دقیقهٔ دیگر دوباره سر بزنید</p></div>`; };
+  document.head.appendChild(s);
+}
+
+document.querySelectorAll(".seg").forEach(seg => seg.addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  seg.dataset.i = [...seg.querySelectorAll("button")].indexOf(b);
+  if (seg.id === "seg-group") state.group = b.dataset.v; else state.range = +b.dataset.v;
+  if (DATA) list();
+}));
+const tip = $("#tip");
+const showTip = u => { const r = u.getBoundingClientRect(); tip.textContent = u.dataset.t + " · " + u.dataset.v; tip.style.left = Math.min(innerWidth - 90, Math.max(90, r.left + r.width / 2)) + "px"; tip.style.top = (r.top - 40) + "px"; tip.classList.add("on"); };
+const hideTip = () => { tip.classList.remove("on"); document.querySelectorAll(".strip u.on").forEach(x => x.classList.remove("on")); };
+$("#list").addEventListener("mouseover", e => { if (e.target.matches(".strip u")) showTip(e.target); });
+$("#list").addEventListener("mouseout", e => { if (e.target.matches(".strip u")) hideTip(); });
+$("#list").addEventListener("click", e => {
+  if (e.target.matches(".strip u")) { hideTip(); e.target.classList.add("on"); showTip(e.target); e.stopPropagation(); return; }
+  const row = e.target.closest(".row");
+  if (!row) return;
+  hideTip();
+  state.open = state.open === row.dataset.name ? "" : row.dataset.name;
+  document.querySelectorAll(".row").forEach(r => { const on = r.dataset.name === state.open; r.classList.toggle("open", on); r.setAttribute("aria-expanded", on); });
+});
+$("#list").addEventListener("keydown", e => { if ((e.key === "Enter" || e.key === " ") && e.target.matches(".row")) { e.preventDefault(); e.target.click(); } });
+addEventListener("scroll", hideTip, {passive: true});
+$("#theme").addEventListener("click", () => {
+  const dark = document.documentElement.dataset.theme ? document.documentElement.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+});
+load();
+setInterval(load, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
