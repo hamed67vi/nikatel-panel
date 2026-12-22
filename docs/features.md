@@ -380,6 +380,15 @@ Three things, found with a profiler on the live panel (see the changelog of 1.69
 - **The light channel.** `ssh.run_light` (the polls of every few seconds) uses one open `ssh ... bash -s` per server instead of a process per poll, and falls back to a process of its own whenever the channel is busy, broken or the server is behind a jump. `ssh.light_channels(False)` closes them all; they are only on inside the running panel.
 - **The panel server's own CPU** in the Servers table is its average since the last sample (`facts._own_cpu`), because the sample script runs in the panel's busiest second.
 
+## The gaming DNS (1.69.373)
+
+A DNS service of the owner's own, for sale (menu: Gaming DNS; `services/gamedns.py`, `api/gamedns.py`, `web/gamedns.js`). A customer types two addresses as the DNS of his console, PC or phone; for the names of the games those addresses answer with themselves, the connection arrives on an Iran server and is handed by name to a foreign server over the link the two already have; every other name is answered as it is.
+
+- The program on the servers is `nikatel/gamedns_node.py` (role `node` on an Iran server: DNS on 53, the games on 80 and 443 of its own address, the customer's page on 80; role `exit` abroad: one port on the inner address of a link). Files in `/etc/nikatel-gdns`, services `nikatel-gdns` and `nikatel-gdns-exit`.
+- Who may use it: the registered source addresses only. A customer registers his own on `http://<Iran server>/k/<his key>` (`nikatel/gamedns_page.html`); the node lets him in at once, the panel reads the registration within half a minute (`gdns_look`) and writes it to every node.
+- The owner's side: `POST /api/gamedns/nodes {"server_id": <Iran server>, "exit_server_id": <a foreign server it has a GRE link to>}`, `POST /api/gamedns/customers {"name", "days", "max_ips"}`, `PUT /api/gamedns {"on", "names", "direct"}`. Nothing runs until a node is added; `on: false` lets no customer in.
+- What it is not: a way to lower the ping inside a game, and not an open proxy - only listed names, only ports 80 and 443.
+
 ## The public status page of the configs (1.69.369)
 
 For the customer who says "it keeps cutting". The panel already tests every config once a minute through the config itself, from inside Iran, and a witness on another network confirms a failure. `services/statuspage.py` turns the last 72 hours of those answers into one small document and writes it every minute, with the page that draws it, to a web server of the owner's (never the panel itself):

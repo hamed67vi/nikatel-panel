@@ -1,0 +1,617 @@
+"""THE GAMING DNS (1.69.373): a DNS service of the owner's own, for sale, managed from the panel.
+
+(The owner, 2026-12-22: "how can we build a great gaming DNS service of our own that is managed well and easily?" - "I want it for sale" - and, with two pictures of such a service: "exactly like this";
+then "build it, and build a management page for it in the monitor panel too".)
+
+What is sold: a customer puts two addresses as the DNS of his console, PC or phone - nothing is installed. For the names of the games those addresses answer with themselves, the connection arrives on
+an IRAN server of the panel and is handed, by name, to a server ABROAD over the link the two already have; every other name is answered as it is and goes the customer's own way. Who may use it is the
+source address alone: a customer registers the address of his own line on a small page with his personal link, on the Iran server itself (so it is the address that server sees).
+
+The program that does this on the servers is nikatel/gamedns_node.py (one file, the standard library only); its page is nikatel/gamedns_page.html. This module is the panel's side:
+
+  the document `gamedns` (settings)   the nodes (an Iran server + its exit abroad), the names of the games, the names left alone, the customers (name, key, how many addresses, until when, addresses)
+  add_node / remove_node              the owner's word: put the program on an Iran server and on the foreign server it has a link to, or take it off
+  run()  every 30 seconds             one read of every node (its state, its counters, what customers registered there), the registrations into the document, and the document to every node whose
+                                      copy is not the current one. A node never waits for the panel to let a customer in: it lets him in at once and the panel tells the OTHER nodes.
+
+Nothing happens until the owner adds a node. `on: false` closes the service for every customer at once (the nodes get a document without customers) and changes nothing else.
+The key of a customer is kept here in clear (the panel shows his link); a node only ever gets its SHA-256."""
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import ipaddress
+import json
+import math
+import re
+import secrets
+import threading
+import time
+from pathlib import Path
+
+from .. import jobs
+from ..config import get_settings
+from ..db import session
+from ..log import get_logger
+from ..models import Server
+from ..ssh import Node, SSHError, run_action, run_script
+from . import settings as st
+from .events import emit
+
+log = get_logger("gamedns")
+EVERY = 30
+EXIT_PORT = 7443
+MAX_CUSTOMERS = 1000          # what one document of a node holds comfortably ...
+DOC_MAX = 140_000             # ... bytes: the reviewed action that writes it takes 200,000 letters of base64; a longer document is refused here, in words, instead of failing on the server
+CODE = Path(__file__).resolve().parent.parent / "gamedns_node.py"
+PAGE = Path(__file__).resolve().parent.parent / "gamedns_page.html"
+NAME_RE = r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}"
+_LOCK = threading.RLock()          # the job and the API both read, change and write the document
+_MEM: dict = {"nodes": {}, "failing": set(), "used": {}}
+
+
+# ------------------------------------------------------------------ pure
+def conf(v: dict | None) -> dict:
+    v = v or {}
+    return {"on": bool(v.get("on", True)), "nodes": [dict(n) for n in v.get("nodes") or [] if isinstance(n, dict)], "names": [str(x) for x in v.get("names") or []], "direct": [str(x) for x in v.get("direct") or []],
+            "upstream": [str(x) for x in v.get("upstream") or []], "always": [str(x) for x in v.get("always") or []], "customers": [dict(c) for c in v.get("customers") or [] if isinstance(c, dict)],
+            "next_id": int(v.get("next_id") or 1), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
+
+
+def clean_names(names: list[str], what: str = "names") -> list[str]:
+    """Pure: a list of names as it is kept - lower case, no dot at the ends, each once, in the order given. ValueError for anything that is not a name of at least two parts."""
+    out: list[str] = []
+
+    for raw in names:
+        n = str(raw).strip().lower().strip(".")
+
+        n = n.removeprefix("*.")          # "*.game.com" is what people type: every name under a listed name is on the list anyway
+
+        if not re.fullmatch(NAME_RE, n) or len(n) > 253:
+            raise ValueError(f"{what}: {str(raw)[:60]!r} is not a name (write it like game.com - every name under it is meant too)")
+
+        if n not in out:
+            out.append(n)
+
+    if len(out) > 2000:
+        raise ValueError(f"{what}: at most 2000 names")
+
+    return out
+
+
+def public_v4(ip: str) -> bool:
+    try:
+        a = ipaddress.ip_address(str(ip).strip())
+    except ValueError:
+        return False
+
+    return a.version == 4 and a.is_global
+
+
+def peer_of(cidr: str) -> str:
+    """Pure: the other address of a link of two ("10.1.2.5/30" -> "10.1.2.6"; '' when it is not such a link)."""
+    try:
+        i = ipaddress.ip_interface(cidr)
+    except ValueError:
+        return ""
+
+    hosts = [h for h in (i.network.hosts() if i.network.prefixlen < 31 else i.network) if h != i.ip]
+    return str(hosts[0]) if i.network.prefixlen in (30, 31) and len(hosts) == 1 else ""
+
+
+def parse_look(text: str) -> dict:
+    """Pure: what the read of a server said."""
+    out: dict = {"node": "unknown", "exit": "unknown", "stats": {}, "regs": [], "links": [], "whole": "GDNS_END" in text}
+
+    for ln in text.splitlines():
+        kind, _, rest = ln.partition(" ")
+
+        if kind == "GDNS_ACTIVE":
+            parts = rest.split()
+            out["node"], out["exit"] = (parts + ["unknown", "unknown"])[:2]
+        elif kind in ("GDNS_STATS", "GDNS_REG") and rest.strip():
+            try:
+                d = json.loads(rest)
+            except ValueError:
+                continue
+
+            if kind == "GDNS_STATS" and isinstance(d, dict):
+                out["stats"] = d
+            elif (kind == "GDNS_REG" and isinstance(d, dict) and isinstance(d.get("t"), (int, float)) and math.isfinite(d["t"]) and 0 < d["t"] < _now() + 300 and isinstance(d.get("id"), int)
+                  and public_v4(str(d.get("ip")))):          # (a moment far ahead would hold back every later registration of that node: it is not taken)
+                out["regs"].append({"t": float(d["t"]), "id": d["id"], "ip": str(d["ip"])})
+        elif kind == "GDNS_LINK":
+            parts = rest.split()
+
+            if len(parts) == 3:
+                out["links"].append({"name": parts[0], "addr": parts[1], "peer": parts[2]})
+
+    return out
+
+
+def apply_regs(customers: list[dict], regs: list[dict]) -> bool:
+    """Pure: the registrations of the nodes, oldest first, into the customers (changed in place). An address belongs to ONE customer, and a customer keeps the newest `max` of his - exactly what the node
+    itself did when it let him in. True when something changed."""
+    changed = False
+    by_id = {int(c["id"]): c for c in customers}
+
+    for r in sorted(regs, key=lambda r: r["t"]):
+        c = by_id.get(int(r["id"]))
+
+        if c is None:
+            continue
+
+        mine = c.setdefault("ips", [])
+
+        if mine and mine[-1] == r["ip"] and not any(r["ip"] in (o.get("ips") or []) for o in customers if o is not c):
+            continue          # already his newest one
+
+        for o in customers:
+            if r["ip"] in (o.get("ips") or []):
+                o["ips"].remove(r["ip"])
+
+        mine.append(r["ip"])
+        del mine[:max(0, len(mine) - max(1, int(c.get("max") or 1)))]
+        changed = True
+
+    return changed
+
+
+def node_state(c: dict, node: dict, panel_ip: str = "") -> dict:
+    """Pure: the document of one node. Its `rev` is a hash of everything else in it, so "does the node have the current one" is one compare. A key leaves as its hash only."""
+    customers = [{"id": int(x["id"]), "key": hashlib.sha256(str(x.get("key") or "").encode()).hexdigest()[:32], "max": max(1, int(x.get("max") or 1)), "until": int(x.get("until") or 0),
+                  "ips": [ip for ip in x.get("ips") or [] if public_v4(ip)]} for x in (c["customers"] if c["on"] else []) if not x.get("off")]          # (no name: a node needs none; a customer who is switched off is not in it at all)
+    doc = {"self": node.get("self") or "", "names": c["names"], "direct": c["direct"], "upstream": c["upstream"] or ["8.8.8.8", "1.1.1.1"], "exits": [[node.get("exit_inner") or "", EXIT_PORT]] if node.get("exit_inner") else [],
+           "dns": [n.get("self") for n in c["nodes"] if n.get("self")], "always": sorted({ip for ip in [*c["always"], panel_ip] if ip}), "reg_seen": float(c["seen"].get(str(node.get("server_id")), 0)), "customers": customers}
+    doc["rev"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
+    return doc
+
+
+def exit_conf(c: dict, exit_server_id: int) -> dict:
+    """Pure: what the exit on one foreign server listens on and whom it takes from - one pair for every node that leaves through it."""
+    mine = [n for n in c["nodes"] if int(n.get("exit_server_id") or 0) == int(exit_server_id) and n.get("exit_inner") and n.get("inner")]
+    return {"listen": [[n["exit_inner"], EXIT_PORT] for n in mine], "from": [n["inner"] for n in mine]}
+
+
+def code_rev() -> str:
+    """The revision of the program and its page as they ship with this version of the panel."""
+    h = hashlib.sha256()
+
+    for f in (CODE, PAGE):
+        try:
+            h.update(f.read_bytes())
+        except OSError:
+            pass
+
+    return h.hexdigest()[:16]
+
+
+def link_of(c: dict, key: str) -> str:
+    first = next((n.get("self") for n in c["nodes"] if n.get("self")), "")
+    return f"http://{first}/k/{key}" if first and key else ""
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ------------------------------------------------------------------ the servers
+def _server(server_id: int) -> dict | None:
+    with session() as db:
+        s = db.get(Server, int(server_id)) if server_id else None
+        return None if s is None else {"id": s.id, "name": s.name, "host": s.host, "ssh_user": s.ssh_user, "ssh_port": s.ssh_port, "online": bool(s.online), "role": s.role, "enabled": bool(s.enabled)}
+
+
+def _node(row: dict) -> Node:
+    return Node(row["host"], row["ssh_user"], row["ssh_port"])
+
+
+def _doc(doc: dict) -> bytes:
+    data = json.dumps(doc, separators=(",", ":")).encode()
+
+    if len(data) > DOC_MAX:
+        raise ValueError(f"the document of a node is {len(data)} bytes, more than the {DOC_MAX} that can be written: fewer customers or fewer names")
+
+    return data
+
+
+def _put(row: dict, name: str, data: bytes) -> None:
+    out = run_action(_node(row), "gdns_put", {"FILE": name, "B64": base64.b64encode(data).decode()}, timeout=40)
+
+    if "WROTE " not in out:
+        raise SSHError(f"{name} was not written on {row['name']}: " + out.strip()[-120:])
+
+
+def _unit(row: dict, role: str) -> None:
+    out = run_action(_node(row), "gdns_unit", {"ROLE": role}, timeout=60)
+
+    if f"GDNS_UNIT {role} active" not in out:
+        raise SSHError(f"the gaming DNS ({role}) did not start on {row['name']}: " + out.strip()[-160:])
+
+
+def _look(row: dict) -> dict:
+    return parse_look(run_script(_node(row), "gdns_look", timeout=20))
+
+
+def _panel_ip() -> str:
+    from .facts import _own_address  # (here: facts reads half the panel)
+
+    ip = _own_address()
+    return ip if public_v4(ip) else ""
+
+
+def _say(level: str, text: str, ref: str) -> None:
+    with session() as db:
+        emit(db, level, "servers", text, ref)
+
+
+def _save(c: dict) -> None:
+    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen")})
+
+
+def _write_exit(c: dict, exit_server_id: int) -> None:
+    row = _server(exit_server_id)
+
+    if row is None:
+        raise ValueError("the exit server is not among the servers any more")
+
+    ec = exit_conf(c, exit_server_id)
+
+    if not ec["listen"]:
+        run_action(_node(row), "gdns_remove", {"ROLE": "exit"}, timeout=60)
+        return
+
+    _put(row, "node.py", CODE.read_bytes())
+    _put(row, "exit.json", json.dumps(ec).encode())
+    _unit(row, "exit")
+
+
+# ------------------------------------------------------------------ the owner's word: a node
+def add_node(server_id: int, exit_server_id: int) -> dict:
+    """Put the gaming DNS on an Iran server, leaving through a foreign server it has a link to. ValueError when the two are not such a pair; SSHError when a server did not take it."""
+    if get_settings().read_only:
+        raise ValueError("the panel is read-only")
+
+    row, ex = _server(server_id), _server(exit_server_id)
+
+    if row is None or ex is None:
+        raise ValueError("there is no server with this id")
+
+    if row["role"] != "iran" or ex["role"] == "iran":
+        raise ValueError("a node is an Iran server and its exit is a server abroad")
+
+    if not public_v4(row["host"]):
+        raise ValueError("the Iran server must be known to the panel by its public IPv4 address: that address is what the customers type")
+
+    look = _look(row)
+    link = next((ln for ln in look["links"] if ln["peer"] == ex["host"] and peer_of(ln["addr"])), None)
+
+    if link is None:
+        raise ValueError(f"{row['name']} has no link (GRE) to {ex['name']}: pick a foreign server it has a tunnel with")
+
+    node = {"server_id": row["id"], "exit_server_id": ex["id"], "self": row["host"], "inner": link["addr"].split("/")[0], "exit_inner": peer_of(link["addr"]), "link": link["name"], "code_rev": ""}
+
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        c["nodes"] = [n for n in c["nodes"] if int(n.get("server_id") or 0) != row["id"]] + [node]
+
+        if not c["names"]:
+            c["names"], c["direct"] = list(DEFAULT_NAMES), list(DEFAULT_DIRECT)
+
+        _write_exit(c, ex["id"])
+        _put(row, "node.py", CODE.read_bytes())
+        _put(row, "page.html", PAGE.read_bytes())
+        _put(row, "state.json", _doc(node_state(c, node, _panel_ip())))
+        _unit(row, "node")
+        node["code_rev"] = code_rev()
+        _save(c)
+
+    _say("info", f"The gaming DNS runs on {row['name']} ({row['host']}) and leaves through {ex['name']}.", row["name"])
+    return state()
+
+
+def remove_node(server_id: int) -> dict:
+    if get_settings().read_only:
+        raise ValueError("the panel is read-only")
+
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        node = next((n for n in c["nodes"] if int(n.get("server_id") or 0) == int(server_id)), None)
+
+        if node is None:
+            raise ValueError("this server is not a node of the gaming DNS")
+
+        row = _server(server_id)
+
+        if row is not None:
+            try:
+                run_action(_node(row), "gdns_remove", {"ROLE": "node"}, timeout=60)
+            except SSHError as e:          # a server that is gone for good must still leave the list
+                log.warning("the gaming DNS could not be taken off %s (it leaves the list all the same): %s", row["name"], e)
+
+        c["nodes"] = [n for n in c["nodes"] if n is not node]
+        c["seen"].pop(str(server_id), None)
+
+        try:
+            _write_exit(c, int(node.get("exit_server_id") or 0))
+        except (SSHError, ValueError) as e:
+            log.warning("the exit of a removed node was not tidied: %s", e)
+
+        _save(c)
+
+    _MEM["nodes"].pop(int(server_id), None)
+    _say("info", f"The gaming DNS was taken off {row['name'] if row else server_id}.", row["name"] if row else "gamedns")
+    return state()
+
+
+# ------------------------------------------------------------------ the job
+def run() -> None:
+    """Every 30 seconds: read every node, take in what was registered there, write the document to the nodes that do not have the current one. Nothing without a node."""
+    if jobs.stopping() or get_settings().read_only:
+        return
+
+    c0 = conf(st.peek("gamedns"))
+
+    if not c0["nodes"]:
+        return
+
+    looks: dict = {}
+
+    for n in c0["nodes"]:
+        sid = int(n.get("server_id") or 0)
+        row = _server(sid)
+        mem = _MEM["nodes"].setdefault(sid, {})
+
+        if row is None or not row["enabled"]:
+            mem.update(error="the server is not among the servers any more", at=_now())
+            continue
+
+        try:
+            look = _look(row)
+
+            if not look["whole"]:
+                raise SSHError("the read came back cut")
+
+            looks[sid] = (row, look)
+            mem.update(error="" if look["node"] == "active" else f"the service is {look['node']}", at=_now(), active=look["node"] == "active", stats=look["stats"],
+                       link_ok=any(ln["name"] == n.get("link") and peer_of(ln["addr"]) == n.get("exit_inner") for ln in look["links"]))
+
+            if mem["active"] and not mem["link_ok"]:
+                mem["error"] = "its link to the exit is gone: the games are not carried (add the node again with a foreign server it has a tunnel with)"
+        except (SSHError, ValueError, OSError, TypeError, AttributeError, KeyError) as e:          # (whatever one node sent: the others are still read and written)
+            mem.update(error=str(e)[:200], at=_now(), active=False)
+            looks.pop(sid, None)
+
+        _tell(sid, row["name"], mem.get("error") or "")
+
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        regs, changed = [], False
+
+        for sid, (_row, look) in looks.items():
+            seen = c["seen"].get(str(sid), 0.0)
+            new = [r for r in look["regs"] if r["t"] > seen]
+
+            if new:
+                regs += new
+                c["seen"][str(sid)] = max(r["t"] for r in new)
+                changed = True
+
+            used = look["stats"].get("by_customer")
+            used = {str(k): v for k, v in used.items() if isinstance(v, int) and not isinstance(v, bool) and v >= 0} if isinstance(used, dict) else {}
+            first = sid not in _MEM["used"]          # the first read after a start of the PANEL: what the node counted until now was (mostly) added before - it is the line to count from, not use to add
+            last = _MEM["used"].setdefault(sid, {})
+
+            if first:
+                last.update(used)
+                continue
+
+            for cid, total in used.items():
+                more = total - last.get(cid, 0) if total >= last.get(cid, 0) else total          # (smaller than before: the service started again and counts from zero)
+                last[cid] = total
+                cust = next((x for x in c["customers"] if str(x.get("id")) == str(cid)), None)
+
+                if more > 0 and cust is not None:
+                    cust["used"] = int(cust.get("used") or 0) + more
+                    changed = True
+
+        if apply_regs(c["customers"], regs):
+            changed = True
+
+        if changed:
+            _save(c)
+
+    panel_ip, rev = _panel_ip(), code_rev()
+
+    for n in c["nodes"]:
+        sid = int(n.get("server_id") or 0)
+
+        if sid not in looks:
+            continue
+
+        row, look = looks[sid]
+        want = node_state(c, n, panel_ip)
+
+        try:
+            if n.get("code_rev") != rev:          # a new version of the panel: the program and the page go to the node (and the program to its exit) again
+                with _LOCK:
+                    c2 = conf(st.get("gamedns"))
+                    _write_exit(c2, int(n.get("exit_server_id") or 0))
+                    _put(row, "node.py", CODE.read_bytes())
+                    _put(row, "page.html", PAGE.read_bytes())
+                    _put(row, "state.json", _doc(want))
+                    _unit(row, "node")
+
+                    for x in c2["nodes"]:
+                        if int(x.get("server_id") or 0) == sid:
+                            x["code_rev"] = rev
+
+                    _save(c2)
+            elif look["stats"].get("rev") != want["rev"]:
+                _put(row, "state.json", _doc(want))
+        except (SSHError, ValueError, OSError, TypeError, KeyError) as e:
+            _MEM["nodes"][sid]["error"] = str(e)[:200]
+            _tell(sid, row["name"], str(e))
+
+
+def _tell(sid: int, name: str, error: str) -> None:
+    """Said once when a node starts failing and once when it is well again."""
+    if error and sid not in _MEM["failing"]:
+        _MEM["failing"].add(sid)
+        _say("warn", f"Gaming DNS on {name}: {error[:160]}. Customers who have it as their only DNS cannot open anything until it is back - that is what the second address is for.", name)
+    elif not error and sid in _MEM["failing"]:
+        _MEM["failing"].discard(sid)
+        _say("ok", f"Gaming DNS on {name} is well again.", name)
+
+
+# ------------------------------------------------------------------ the owner's word: the list and the customers
+def configure(on: bool | None = None, names: list[str] | None = None, direct: list[str] | None = None, upstream: list[str] | None = None, always: list[str] | None = None) -> dict:
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+
+        if on is not None:
+            c["on"] = bool(on)
+
+        if names is not None:
+            c["names"] = clean_names(names)
+
+        if direct is not None:
+            c["direct"] = clean_names(direct, "direct")
+
+        for key, value in (("upstream", upstream), ("always", always)):
+            if value is not None:
+                value = [str(x).strip() for x in value if str(x).strip()]
+
+                if len(value) > 8 or any(not public_v4(x) for x in value):
+                    raise ValueError(f"{key}: at most 8 public IPv4 addresses")
+
+                c[key] = value
+
+        _save(c)
+
+    return state()
+
+
+def _customer(c: dict, cid: int) -> dict:
+    cust = next((x for x in c["customers"] if int(x.get("id") or 0) == int(cid)), None)
+
+    if cust is None:
+        raise ValueError("there is no customer with this id")
+
+    return cust
+
+
+def _clean_ips(c: dict, cust: dict, ips: list[str]) -> list[str]:
+    out: list[str] = []
+
+    for raw in ips:
+        ip = str(raw).strip()
+
+        if not public_v4(ip):
+            raise ValueError(f"{ip[:40]!r} is not a public IPv4 address")
+
+        if any(ip in (o.get("ips") or []) for o in c["customers"] if o is not cust):
+            raise ValueError(f"{ip} is registered for another customer")
+
+        if ip not in out:
+            out.append(ip)
+
+    return out[-max(1, int(cust.get("max") or 1)):]
+
+
+def add_customer(name: str, days: int = 30, max_ips: int = 1, note: str = "") -> dict:
+    """A new customer: a key of his own, `days` from now (0 = no end), `max_ips` addresses at a time. Returns the customer with his link."""
+    name = str(name).strip()
+
+    if not name or len(name) > 60:
+        raise ValueError("give the customer a name of at most 60 letters")
+
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+
+        if len(c["customers"]) >= MAX_CUSTOMERS:
+            raise ValueError(f"the gaming DNS holds {MAX_CUSTOMERS} customers at most for now")
+
+        cust = {"id": c["next_id"], "name": name, "key": secrets.token_urlsafe(18), "max": max(1, min(10, int(max_ips))), "until": _now() + int(days) * 86400 if int(days) > 0 else 0, "off": False, "ips": [], "used": 0,
+                "made": _now(), "note": str(note)[:200]}
+        c["customers"].append(cust)
+        c["next_id"] += 1
+        _save(c)
+
+    return {**cust, "link": link_of(c, cust["key"])}
+
+
+def edit_customer(cid: int, name: str | None = None, add_days: int | None = None, until: int | None = None, max_ips: int | None = None, off: bool | None = None, ips: list[str] | None = None, note: str | None = None,
+                  new_key: bool = False) -> dict:
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        cust = _customer(c, cid)
+
+        if name is not None:
+            if not str(name).strip() or len(str(name).strip()) > 60:
+                raise ValueError("give the customer a name of at most 60 letters")
+
+            cust["name"] = str(name).strip()
+
+        if until is not None:
+            cust["until"] = max(0, int(until))
+
+        if add_days:          # a renewal: from the end of what he has, or from now when it has run out
+            cust["until"] = max(int(cust.get("until") or 0), _now()) + int(add_days) * 86400
+
+        if max_ips is not None:
+            cust["max"] = max(1, min(10, int(max_ips)))
+            cust["ips"] = (cust.get("ips") or [])[-cust["max"]:]
+
+        if off is not None:
+            cust["off"] = bool(off)
+
+        if note is not None:
+            cust["note"] = str(note)[:200]
+
+        if ips is not None:
+            cust["ips"] = _clean_ips(c, cust, ips)
+
+        if new_key:
+            cust["key"] = secrets.token_urlsafe(18)
+
+        _save(c)
+
+    return {**cust, "link": link_of(c, cust["key"])}
+
+
+def remove_customer(cid: int) -> dict:
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        cust = _customer(c, cid)
+        c["customers"] = [x for x in c["customers"] if x is not cust]
+        _save(c)
+
+    return state()
+
+
+# ------------------------------------------------------------------ what the API shows
+def state() -> dict:
+    c = conf(st.get("gamedns"))
+    now, nodes = _now(), []
+
+    for n in c["nodes"]:
+        sid = int(n.get("server_id") or 0)
+        row, ex, mem = _server(sid), _server(int(n.get("exit_server_id") or 0)), _MEM["nodes"].get(sid, {})
+        s = mem.get("stats") or {}
+        nodes.append({"server_id": sid, "server": row["name"] if row else "", "address": n.get("self") or "", "exit_server_id": int(n.get("exit_server_id") or 0), "exit": ex["name"] if ex else "", "link": n.get("link") or "",
+                      "active": bool(mem.get("active")), "error": mem.get("error") or "", "looked_at": mem.get("at") or 0, "current": bool(s) and s.get("rev") == node_state(c, n, _panel_ip())["rev"],
+                      "queries": int(s.get("queries") or 0), "game_queries": int(s.get("game_queries") or 0), "refused": int(s.get("refused") or 0), "carried": int(s.get("carried") or 0), "open": int(s.get("open") or 0),
+                      "bytes": int(s.get("bytes") or 0), "exit_failed": int(s.get("exit_failed") or 0), "since": int(s.get("since") or 0)})
+
+    customers = [{**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "live": bool(c["on"]) and not x.get("off") and not (x.get("until") and x["until"] < now)} for x in c["customers"]]
+    return {"on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
+            "every": EVERY, "max_customers": MAX_CUSTOMERS}
+
+
+# the list a first node starts with (the owner changes it on the page). Names whose game talks on ports other than 80 and 443 do NOT belong here: such a name would be answered with our address and the game
+# would find nobody on its own port.
+DEFAULT_NAMES = ["playstation.com", "playstation.net", "sonyentertainmentnetwork.com", "xboxlive.com", "xbox.com", "epicgames.com", "epicgames.dev", "ea.com", "origin.com", "activision.com", "callofduty.com", "battle.net",
+                 "blizzard.com", "riotgames.com", "playvalorant.com", "leagueoflegends.com", "rockstargames.com", "ubisoft.com", "ubi.com"]
+DEFAULT_DIRECT = ["dl.playstation.net", "assets1.xboxlive.com", "assets2.xboxlive.com", "download.epicgames.com"]          # the big downloads: left alone, they go the customer's own way

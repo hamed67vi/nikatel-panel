@@ -899,6 +899,25 @@ I18N.add({
 
 /* ---- Persian audit: the texts of the modals, menus, confirmations, toasts and server messages that had no Persian (found by reading every string of the pages' and of the server's source through this layer; tests/test_persian_audit.py keeps it so) */
 I18N.add({
+/* ---- the gaming DNS (1.69.373) */
+"Gaming DNS": "DNS گیمینگ",
+"Your own DNS service for gamers, for sale: the Iran servers that answer the customers, the customers with their personal links and registered addresses, and the names of the games that are carried abroad.": "سرویس DNS خودتان برای گیمرها، برای فروش: سرورهای ایران که به مشتری‌ها پاسخ می‌دهند، مشتری‌ها با لینک شخصی و آدرس‌های ثبت‌شده، و نام بازی‌هایی که به خارج برده می‌شوند.",
+"the gaming DNS": "DNS گیمینگ",
+"✓ The gaming DNS is on": "✓ سرویس DNS گیمینگ روشن شد",
+"✓ The gaming DNS is off": "✓ سرویس DNS گیمینگ خاموش شد",
+"✓ Saved: the nodes take the lists within half a minute": "✓ ذخیره شد: سرورها تا نیم دقیقه‌ی دیگر فهرست‌ها را می‌گیرند",
+"Installing the gaming DNS…": "در حال نصب DNS گیمینگ…",
+"✓ The gaming DNS is installed on the node": "✓ سرویس DNS گیمینگ روی سرور نصب شد",
+"✓ The node is removed": "✓ سرور حذف شد",
+"✕ There is no link yet: add a node first": "✕ هنوز لینکی نیست: اول یک سرور اضافه کنید",
+"✓ The link is copied": "✓ لینک کپی شد",
+"✓ Thirty days were added": "✓ سی روز اضافه شد",
+"✓ A new link was made": "✓ لینک تازه ساخته شد",
+"✓ The customer is removed": "✓ مشتری حذف شد",
+"Switch the gaming DNS off? No customer is let in until you switch it on again; the nodes keep running.": "سرویس DNS گیمینگ خاموش شود؟ تا وقتی دوباره روشنش نکنید هیچ مشتری‌ای راه داده نمی‌شود؛ سرورها روشن می‌مانند.",
+"Take the gaming DNS off {}? Customers who typed {} as a DNS lose that address.": "سرویس DNS گیمینگ از روی {} برداشته شود؟ مشتری‌هایی که {} را به‌عنوان DNS گذاشته‌اند آن آدرس را از دست می‌دهند.",
+"Give this customer a new link? His old link opens nothing any more; his registered addresses stay.": "به این مشتری لینک تازه داده شود؟ لینک قبلی دیگر چیزی را باز نمی‌کند؛ آدرس‌های ثبت‌شده‌اش می‌مانند.",
+"Remove the customer “{}”? His addresses are not let in any more.": "مشتری «{}» حذف شود؟ آدرس‌هایش دیگر راه داده نمی‌شوند.",
 /* ---- analyst */
 "now {}": "اکنون {}",
 "No data yet.": "هنوز داده‌ای نیست.",

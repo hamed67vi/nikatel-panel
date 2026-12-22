@@ -1,0 +1,335 @@
+"""The gaming DNS, the panel's side (1.69.373; the owner, 2026-12-22: "build it, and build a management page for it in the monitor panel too").
+Tested: the pure pieces (names, the other end of a link, what a read says, registrations into customers, the document of a node), a node put on a pair of servers, what the job takes in and writes,
+the customers, the API, the reviewed actions and the page."""
+import base64
+import hashlib
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from nikatel import ssh
+from nikatel.config import get_settings
+from nikatel.db import session
+from nikatel.models import Event, Server
+from nikatel.services import gamedns as gd
+from nikatel.services import settings as st
+
+WEB = Path(__file__).resolve().parents[1] / "nikatel" / "web"
+NOW = 1_800_000_000
+
+
+# ------------------------------------------------------------------ pure
+def test_names_are_kept_clean_and_a_thing_that_is_no_name_is_refused():
+    assert gd.clean_names([" Game.Example. ", "*.play.example", "game.example"]) == ["game.example", "play.example"]
+
+    for bad in ("example", "192.0.2.1/x", "a b.example", "-x.example", ""):
+        with pytest.raises(ValueError):
+            gd.clean_names([bad])
+
+
+def test_the_other_end_of_a_link_of_two():
+    assert gd.peer_of("10.1.2.5/30") == "10.1.2.6" and gd.peer_of("10.1.2.6/30") == "10.1.2.5" and gd.peer_of("10.1.2.4/31") == "10.1.2.5"
+    assert gd.peer_of("10.1.2.5/24") == "" and gd.peer_of("nonsense") == ""
+
+
+def test_what_a_read_of_a_server_says():
+    lines = ["GDNS_ACTIVE active inactive", 'GDNS_STATS {"rev": "abc", "queries": 12, "by_customer": {"3": 500}}', 'GDNS_REG {"t": 10.5, "id": 3, "ip": "8.8.4.4"}', "GDNS_REG {broken", 'GDNS_REG {"t": 11, "id": 3, "ip": "10.0.0.1"}',
+                      "GDNS_LINK de-ir1 10.1.2.5/30 203.0.113.9", "GDNS_END"]
+    look = gd.parse_look("\n".join(lines))
+    assert look["node"] == "active" and look["exit"] == "inactive" and look["stats"]["queries"] == 12 and look["whole"]
+    assert look["regs"] == [{"t": 10.5, "id": 3, "ip": "8.8.4.4"}]          # a private address or a broken line is never taken in
+    assert look["links"] == [{"name": "de-ir1", "addr": "10.1.2.5/30", "peer": "203.0.113.9"}]
+    assert gd.parse_look("GDNS_ACTIVE active")["whole"] is False
+    far = gd.parse_look('GDNS_REG {"t": 99999999999, "id": 3, "ip": "8.8.4.4"}\nGDNS_REG {"t": Infinity, "id": 3, "ip": "8.8.4.4"}\nGDNS_STATS [1, 2]')
+    assert far["regs"] == [] and far["stats"] == {}          # a moment far ahead would hold back every later registration of that node
+
+
+def test_registrations_go_into_the_customers_as_the_node_itself_let_them_in():
+    cs = [{"id": 1, "max": 2, "ips": ["8.8.4.4"]}, {"id": 2, "max": 1, "ips": ["1.1.1.1"]}]
+    assert gd.apply_regs(cs, [{"t": 2, "id": 1, "ip": "9.9.9.9"}, {"t": 1, "id": 1, "ip": "8.8.8.8"}, {"t": 3, "id": 9, "ip": "4.4.4.4"}]) is True
+    assert cs[0]["ips"] == ["8.8.8.8", "9.9.9.9"]                                                   # oldest first, the newest two kept; an unknown customer is nobody
+    assert gd.apply_regs(cs, [{"t": 4, "id": 2, "ip": "9.9.9.9"}]) is True and cs[0]["ips"] == ["8.8.8.8"] and cs[1]["ips"] == ["9.9.9.9"]          # an address belongs to one customer
+    assert gd.apply_regs(cs, [{"t": 5, "id": 2, "ip": "9.9.9.9"}]) is False                       # the same again changes nothing
+
+
+def test_the_document_of_a_node_carries_hashes_not_keys_and_its_revision_follows_its_content():
+    c = gd.conf({"on": True, "nodes": [{"server_id": 5, "self": "198.51.100.1", "exit_inner": "10.1.2.6"}, {"server_id": 6, "self": "198.51.100.2"}], "names": ["game.example"], "direct": ["dl.game.example"],
+                 "customers": [{"id": 1, "name": "A", "key": "secret-key", "max": 2, "until": 0, "ips": ["8.8.8.8", "10.0.0.1"]}], "seen": {"5": 7.5}})
+    doc = gd.node_state(c, c["nodes"][0], "8.8.4.4")
+    assert "secret-key" not in json.dumps(doc) and doc["customers"][0]["key"] == hashlib.sha256(b"secret-key").hexdigest()[:32] and set(doc["customers"][0]) == {"id", "key", "max", "until", "ips"}
+    assert doc["customers"][0]["ips"] == ["8.8.8.8"] and doc["dns"] == ["198.51.100.1", "198.51.100.2"] and doc["exits"] == [["10.1.2.6", gd.EXIT_PORT]] and doc["always"] == ["8.8.4.4"] and doc["reg_seen"] == 7.5
+    assert gd.node_state(c, c["nodes"][0], "8.8.4.4")["rev"] == doc["rev"] and len(doc["rev"]) == 16
+    c["customers"][0]["ips"].append("9.9.9.9")
+    assert gd.node_state(c, c["nodes"][0], "8.8.4.4")["rev"] != doc["rev"]
+    c["on"] = False
+    assert gd.node_state(c, c["nodes"][0], "8.8.4.4")["customers"] == []          # switched off: nobody is let in, the names and the rest stay
+
+
+def test_one_exit_serves_every_node_that_leaves_through_it():
+    c = gd.conf({"nodes": [{"server_id": 5, "exit_server_id": 9, "inner": "10.1.2.5", "exit_inner": "10.1.2.6"}, {"server_id": 6, "exit_server_id": 9, "inner": "10.3.4.1", "exit_inner": "10.3.4.2"},
+                           {"server_id": 7, "exit_server_id": 8, "inner": "10.9.9.1", "exit_inner": "10.9.9.2"}]})
+    assert gd.exit_conf(c, 9) == {"listen": [["10.1.2.6", gd.EXIT_PORT], ["10.3.4.2", gd.EXIT_PORT]], "from": ["10.1.2.5", "10.3.4.1"]}
+    assert gd.exit_conf(c, 4) == {"listen": [], "from": []}
+
+
+# ------------------------------------------------------------------ a world of two servers
+def _world(monkeypatch):
+    """An Iran server with a link to a foreign one; every write and read recorded instead of sent."""
+    from nikatel import jobs
+
+    monkeypatch.setattr(get_settings(), "read_only", False)
+    monkeypatch.setattr(jobs, "stopping", lambda: False)
+    monkeypatch.setattr(gd, "_now", lambda: NOW)
+    monkeypatch.setattr(gd, "public_v4", lambda ip: str(ip).count(".") == 3 and not str(ip).startswith("10."))          # (the documentation addresses of the tests are not "global")
+    monkeypatch.setattr(gd, "_panel_ip", lambda: "203.0.113.200")
+    gd._MEM.update(nodes={}, failing=set(), used={})
+    w: dict = {"wrote": [], "units": [], "removed": [], "stats": {}, "regs": [], "links": ["GDNS_LINK de-ir1 10.1.2.5/30 203.0.113.9"], "active": "active", "fail": []}
+
+    def run_action(node, name, params=None, timeout=90):
+        if w["fail"]:
+            raise ssh.SSHError(w["fail"][0])
+
+        for key, rule in ssh.ACTIONS[name][1].items():
+            assert re.fullmatch(rule, params[key]), (name, key)
+
+        if name == "gdns_put":
+            w["wrote"].append((node.host, params["FILE"], base64.b64decode(params["B64"])))
+
+            if params["FILE"] == "state.json":
+                w["stats"]["rev"] = json.loads(w["wrote"][-1][2])["rev"]          # the node reads its document within two seconds
+
+            return f"WROTE {params['FILE']}\n"
+
+        if name == "gdns_unit":
+            w["units"].append((node.host, params["ROLE"]))
+            return f"GDNS_UNIT {params['ROLE']} active\n"
+
+        assert name == "gdns_remove"
+        w["removed"].append((node.host, params["ROLE"]))
+        return f"GDNS_REMOVED {params['ROLE']}\n"
+
+    def run_script(node, name, params=None, timeout=40):
+        assert name == "gdns_look" and name in ssh.SCRIPTS
+
+        if w["fail"]:
+            raise ssh.SSHError(w["fail"][0])
+
+        return "\n".join([f"GDNS_ACTIVE {w['active']} unknown", "GDNS_STATS " + json.dumps(w["stats"]), *("GDNS_REG " + json.dumps(r) for r in w["regs"]), *w["links"], "GDNS_END"])
+
+    monkeypatch.setattr(gd, "run_action", run_action)
+    monkeypatch.setattr(gd, "run_script", run_script)
+
+    with session() as db:
+        ir, ex = Server(name="ir1", host="203.0.113.5", role="iran", online=True, enabled=True), Server(name="de1", host="203.0.113.9", role="foreign", online=True, enabled=True)
+        db.add_all([ir, ex])
+        db.flush()
+        w.update(ir=ir.id, ex=ex.id)
+
+    return w
+
+
+def test_nothing_runs_until_a_node_is_added(monkeypatch):
+    w = _world(monkeypatch)
+    gd.run()
+    assert w["wrote"] == [] and gd.state()["nodes"] == [] and gd.state()["on"] is True
+
+
+def test_a_node_is_an_iran_server_and_a_foreign_server_it_has_a_link_to(monkeypatch):
+    w = _world(monkeypatch)
+
+    with pytest.raises(ValueError, match="Iran server"):
+        gd.add_node(w["ex"], w["ir"])
+
+    w["links"] = ["GDNS_LINK fr-ir1 10.7.7.1/30 203.0.113.77"]
+
+    with pytest.raises(ValueError, match="no link"):
+        gd.add_node(w["ir"], w["ex"])
+
+    assert w["wrote"] == [] and st.get("gamedns")["nodes"] == []
+    w["links"] = ["GDNS_LINK de-ir1 10.1.2.5/30 203.0.113.9"]
+    s = gd.add_node(w["ir"], w["ex"])
+    assert [(h, f) for h, f, _ in w["wrote"]] == [("203.0.113.9", "node.py"), ("203.0.113.9", "exit.json"), ("203.0.113.5", "node.py"), ("203.0.113.5", "page.html"), ("203.0.113.5", "state.json")]
+    assert w["units"] == [("203.0.113.9", "exit"), ("203.0.113.5", "node")]          # the exit first: a node never points at nothing
+    assert json.loads(w["wrote"][1][2]) == {"listen": [["10.1.2.6", gd.EXIT_PORT]], "from": ["10.1.2.5"]}
+    doc = json.loads(w["wrote"][4][2])
+    assert doc["self"] == "203.0.113.5" and doc["exits"] == [["10.1.2.6", gd.EXIT_PORT]] and doc["names"] == gd.DEFAULT_NAMES and doc["direct"] == gd.DEFAULT_DIRECT and doc["always"] == ["203.0.113.200"]
+    assert w["wrote"][0][2] == gd.CODE.read_bytes() and w["wrote"][3][2] == gd.PAGE.read_bytes()
+    assert s["dns"] == ["203.0.113.5"] and s["nodes"][0]["server"] == "ir1" and s["nodes"][0]["exit"] == "de1"
+
+    with session() as db:
+        assert any("gaming DNS runs on ir1" in e.text for e in db.query(Event))
+
+
+def test_the_job_takes_in_what_was_registered_and_writes_only_a_changed_document(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    cust = gd.add_customer("Ali", days=30, max_ips=2)
+    assert cust["link"] == "http://203.0.113.5/k/" + cust["key"] and cust["until"] == NOW + 30 * 86400 and len(cust["key"]) >= 20
+    del w["wrote"][:]
+    gd.run()
+    assert [(h, f) for h, f, _ in w["wrote"]] == [("203.0.113.5", "state.json")]          # the new customer goes to the node
+    del w["wrote"][:]
+    gd.run()
+    assert w["wrote"] == []                                                              # the node has the current document: nothing is written
+    w["regs"] = [{"t": NOW + 1.5, "id": cust["id"], "ip": "198.51.100.40"}]
+    w["stats"]["by_customer"] = {str(cust["id"]): 4000}
+    gd.run()
+    c = st.get("gamedns")
+    assert c["customers"][0]["ips"] == ["198.51.100.40"] and c["seen"][str(w["ir"])] == NOW + 1.5 and c["customers"][0]["used"] == 4000
+    doc = json.loads(w["wrote"][-1][2])
+    assert doc["customers"][0]["ips"] == ["198.51.100.40"] and doc["reg_seen"] == NOW + 1.5          # the node may forget what the panel has taken in
+    del w["wrote"][:]
+    w["stats"]["by_customer"] = {str(cust["id"]): 1000}                                  # the service started again and counts from zero
+    gd.run()
+    assert st.get("gamedns")["customers"][0]["used"] == 5000 and st.get("gamedns")["customers"][0]["ips"] == ["198.51.100.40"]          # (the same registration is not taken in twice)
+
+
+def test_a_node_that_fails_is_told_once_and_once_when_it_is_well(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    w["active"] = "failed"
+    gd.run()
+    gd.run()
+    w["active"] = "active"
+    gd.run()
+
+    with session() as db:
+        texts = [e.text for e in db.query(Event) if "Gaming DNS on ir1" in e.text]
+
+    assert len(texts) == 2 and "the service is failed" in texts[0] and "well again" in texts[1]
+    w["links"] = []
+    gd.run()
+    assert "link to the exit is gone" in gd.state()["nodes"][0]["error"]
+
+
+def test_a_new_version_of_the_panel_puts_the_program_on_the_node_again(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    del w["wrote"][:], w["units"][:]
+    gd.run()
+    assert not [f for _, f, _ in w["wrote"] if f == "node.py"]
+    monkeypatch.setattr(gd, "code_rev", lambda: "another-revision")
+    gd.run()
+    assert [f for _, f, _ in w["wrote"]] == ["node.py", "exit.json", "node.py", "page.html", "state.json"] and w["units"] == [("203.0.113.9", "exit"), ("203.0.113.5", "node")]
+    del w["wrote"][:]
+    gd.run()
+    assert w["wrote"] == []
+
+
+def test_a_customer_is_renewed_switched_off_given_a_new_link_and_removed(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    a, b = gd.add_customer("A", days=10), gd.add_customer("B", days=0, max_ips=3)
+    assert b["until"] == 0 and b["id"] == a["id"] + 1
+    assert gd.edit_customer(a["id"], add_days=30)["until"] == NOW + 40 * 86400          # a renewal counts from the end of what he has
+    gd.edit_customer(a["id"], until=NOW - 5)
+    assert gd.edit_customer(a["id"], add_days=30)["until"] == NOW + 30 * 86400          # ... or from now when it ran out
+    assert gd.edit_customer(b["id"], ips=["198.51.100.1", "198.51.100.2"])["ips"] == ["198.51.100.1", "198.51.100.2"]
+
+    with pytest.raises(ValueError, match="another customer"):
+        gd.edit_customer(a["id"], ips=["198.51.100.1"])
+
+    with pytest.raises(ValueError, match="not a public"):
+        gd.edit_customer(a["id"], ips=["10.0.0.1"])
+
+    assert gd.edit_customer(b["id"], max_ips=1)["ips"] == ["198.51.100.2"]              # fewer addresses: the newest stay
+    new = gd.edit_customer(a["id"], new_key=True)
+    assert new["key"] != a["key"] and new["link"].endswith(new["key"])
+    assert [c["live"] for c in gd.state()["customers"]] == [True, True]
+    gd.edit_customer(a["id"], off=True)
+    gd.configure(on=True)
+    assert [c["live"] for c in gd.state()["customers"]] == [False, True]
+    gd.configure(on=False)
+    assert [c["live"] for c in gd.state()["customers"]] == [False, False]
+    assert [c["name"] for c in gd.remove_customer(a["id"])["customers"]] == ["B"]
+
+    with pytest.raises(ValueError):
+        gd.remove_customer(a["id"])
+
+
+def test_one_odd_node_does_not_stop_the_job_and_use_is_not_counted_twice_after_a_restart(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    cust = gd.add_customer("Ali")
+    w["stats"]["by_customer"] = {str(cust["id"]): 9000}
+    gd._MEM["used"].clear()                                                              # the panel has just started: what the node counted until now is the line to count from
+    gd.run()
+    assert st.get("gamedns")["customers"][0]["used"] == 0
+    w["stats"]["by_customer"] = {str(cust["id"]): 9500, "x": "nonsense", "7": None}
+    gd.run()
+    assert st.get("gamedns")["customers"][0]["used"] == 500
+    w["stats"]["by_customer"] = ["not", "a", "dict"]
+    gd.run()                                                                             # (nothing thrown)
+    assert gd.state()["nodes"][0]["active"] is True
+
+
+def test_a_document_that_is_too_long_is_refused_in_words_and_a_dead_node_can_still_be_removed(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+
+    with pytest.raises(ValueError, match="more than"):
+        gd._doc({"names": ["x" * 60 + ".example"] * 3000})
+
+    w["fail"].append("the server is gone")
+    assert gd.remove_node(w["ir"])["nodes"] == []
+
+
+def test_removing_a_node_takes_it_off_both_servers(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    s = gd.remove_node(w["ir"])
+    assert w["removed"] == [("203.0.113.5", "node"), ("203.0.113.9", "exit")] and s["nodes"] == [] and s["dns"] == []
+
+    with pytest.raises(ValueError):
+        gd.remove_node(w["ir"])
+
+
+# ------------------------------------------------------------------ the API, the actions, the page
+def test_the_api_adds_a_node_and_a_customer_and_says_no_in_plain_words(client, monkeypatch):
+    w = _world(monkeypatch)
+    assert client.get("/api/gamedns").json()["nodes"] == []
+    assert client.post("/api/gamedns/nodes", json={"server_id": w["ex"], "exit_server_id": w["ir"]}).status_code == 400
+    r = client.post("/api/gamedns/nodes", json={"server_id": w["ir"], "exit_server_id": w["ex"]}).json()
+    assert r["ok"] and r["dns"] == ["203.0.113.5"]
+    cu = client.post("/api/gamedns/customers", json={"name": "Sara", "days": 30, "max_ips": 2}).json()["customer"]
+    assert cu["link"].startswith("http://203.0.113.5/k/") and cu["max"] == 2
+    assert client.put(f"/api/gamedns/customers/{cu['id']}", json={"add_days": 30}).json()["customer"]["until"] == NOW + 60 * 86400
+    assert client.put("/api/gamedns/customers/999", json={"off": True}).status_code == 400
+    assert client.put("/api/gamedns", json={"names": ["not a name"]}).status_code == 400
+    r = client.put("/api/gamedns", json={"names": ["Game.Example", "*.play.example"], "direct": ["dl.game.example"], "on": False}).json()
+    assert r["names"] == ["game.example", "play.example"] and r["direct"] == ["dl.game.example"] and r["on"] is False
+    w["fail"].append("the server does not answer")
+    assert client.post("/api/gamedns/nodes", json={"server_id": w["ir"], "exit_server_id": w["ex"]}).status_code == 502
+    del w["fail"][:]
+    assert client.delete(f"/api/gamedns/customers/{cu['id']}").json()["customers"] == []
+    assert client.delete(f"/api/gamedns/nodes/{w['ir']}").json()["nodes"] == []
+    monkeypatch.setattr(get_settings(), "read_only", True)
+    assert client.put("/api/gamedns", json={"on": True}).status_code == 403
+
+
+def test_the_actions_write_four_files_only_and_the_read_changes_nothing():
+    rule = ssh.ACTIONS["gdns_put"][1]["FILE"]
+    assert all(re.fullmatch(rule, f) for f in ("node.py", "page.html", "state.json", "exit.json"))
+    assert not any(re.fullmatch(rule, f) for f in ("../node.py", "authorized_keys", "node.py;x", "a/state.json", ""))
+    assert {"gdns_put", "gdns_unit", "gdns_remove"} <= set(ssh.ACTIONS) and "gdns_look" in ssh.SCRIPTS and "gdns_look" not in ssh.ACTIONS
+    look = ssh.SCRIPTS["gdns_look"][0]
+    assert not re.search(r"\b(rm|mv|systemctl (restart|stop|start|enable|disable)|tee)\b", look)
+    unit = ssh.ACTIONS["gdns_unit"][0]
+    assert "ProtectSystem=strict" in unit and "NoNewPrivileges=yes" in unit and re.fullmatch(ssh.ACTIONS["gdns_unit"][1]["ROLE"], "exit") and not re.fullmatch(ssh.ACTIONS["gdns_unit"][1]["ROLE"], "node; id")
+    assert "umask 077" in ssh.ACTIONS["gdns_put"][0]          # the document holds the hashes of the keys: root only
+
+
+def test_the_page_is_in_the_menu_and_the_program_ships_with_the_panel():
+    index, app, js, main = (WEB / "index.html").read_text(encoding="utf-8"), (WEB / "app.js").read_text(encoding="utf-8"), (WEB / "gamedns.js").read_text(encoding="utf-8"), (WEB.parent / "main.py").read_text(encoding="utf-8")
+    assert 'data-page="gamedns"' in index and "/static/gamedns.js" in index and '"gamedns.js"' in main and 'INFO.gamedns = ["Gaming DNS"' in app
+    assert index.index('data-page="bot"') < index.index('data-page="gamedns"') < index.index('data-page="settings"')
+    assert "window.gdPage = async" in js and "PAGES.gamedns = async () => { if (!window.gdPage" in app and 'jobs.register("gamedns", gamedns.EVERY, gamedns.run)' in main
+    for route in ("/api/gamedns/nodes", "/api/gamedns/customers"):
+        assert route in js
+
+    assert gd.CODE.is_file() and gd.PAGE.is_file() and len(gd.code_rev()) == 16
+    page = gd.PAGE.read_text(encoding="utf-8")
+    assert "/gdns/me" in page and "/gdns/register" in page and "http://" not in page.replace("http://www.w3.org", "") and "https://" not in page          # the customer's page loads nothing from anywhere else
+    compile(gd.CODE.read_text(encoding="utf-8"), "gamedns_node.py", "exec")

@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>DNS گیمینگ</title>
+<style>
+:root{--bg:#0e1420;--card:#172033;--line:#26324a;--ink:#eef2f8;--mut:#93a0b8;--acc:#5b8cff;--acc2:#7c5cff;--ok:#2fbf8a;--bad:#ff6b6b;--warn:#f0b455}
+@media (prefers-color-scheme:light){:root{--bg:#f2f4f9;--card:#fff;--line:#dfe4ee;--ink:#141b2b;--mut:#66728a;--acc:#2f66f5;--acc2:#6a45f0;--ok:#12996a;--bad:#d64545;--warn:#b77a12}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 Vazirmatn,"Segoe UI",Tahoma,sans-serif}
+main{max-width:760px;margin:0 auto;padding:22px 16px 60px}
+h1{font-size:22px;margin:8px 0 2px}
+.sub{color:var(--mut);margin:0 0 18px;font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:16px}
+.ipbox{text-align:center;padding:10px 0 4px}
+.ipbox small{color:var(--mut);display:block}
+.ip{font:700 30px/1.4 ui-monospace,Consolas,monospace;direction:ltr;letter-spacing:1px;color:var(--acc)}
+.state{border-radius:12px;padding:10px 14px;margin:12px 0;font-size:14px;text-align:center;border:1px solid var(--line)}
+.state.ok{color:var(--ok);border-color:var(--ok)}
+.state.bad{color:var(--bad);border-color:var(--bad)}
+.state.warn{color:var(--warn);border-color:var(--warn)}
+button{font:inherit;border:0;border-radius:12px;cursor:pointer;color:#fff;background:linear-gradient(90deg,var(--acc),var(--acc2));padding:12px 18px;font-weight:700}
+button.big{width:100%;font-size:17px;padding:14px}
+button:disabled{opacity:.55;cursor:default}
+.row{display:flex;gap:8px;margin-top:12px}
+input{flex:1;min-width:0;font:15px ui-monospace,Consolas,monospace;direction:ltr;text-align:center;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--ink);padding:11px}
+.hint{color:var(--mut);font-size:13px;margin:8px 2px 0}
+.dns{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media (max-width:560px){.dns{grid-template-columns:1fr}}
+.dns .one{border:1px solid var(--line);border-radius:14px;padding:12px}
+.dns b{display:block;font-size:13px;color:var(--mut);font-weight:500}
+.addr{display:flex;align-items:center;justify-content:space-between;gap:8px;direction:ltr}
+.addr span{font:700 19px ui-monospace,Consolas,monospace}
+.addr button{padding:6px 12px;font-size:13px;font-weight:500;background:transparent;color:var(--acc);border:1px solid var(--line)}
+.locked{opacity:.45;filter:blur(2px);pointer-events:none}
+.list{margin:6px 0 0;padding:0;list-style:none;direction:ltr;text-align:center;font:14px ui-monospace,Consolas,monospace;color:var(--mut)}
+.steps{color:var(--mut);font-size:14px;margin:0;padding-inline-start:20px}
+</style>
+</head>
+<body>
+<main>
+  <h1>DNS گیمینگ</h1>
+  <p class="sub" id="who">برای استفاده، آی‌پی اینترنت خودتان را ثبت کنید و بعد دو آدرس DNS را در دستگاه بگذارید.</p>
+
+  <div class="card">
+    <div class="ipbox"><small>آی‌پی فعلی شما</small><div class="ip" id="ip">…</div></div>
+    <div class="state warn" id="state">در حال بررسی…</div>
+    <button class="big" id="reg" disabled>ثبت آی‌پی فعلی</button>
+    <p class="hint">اگر فیلترشکن روشن است، اول آن را خاموش کنید؛ آی‌پی باید آی‌پی اینترنت خودتان باشد. با عوض‌شدن آی‌پی مودم، دوباره همین صفحه را باز کنید و ثبت را بزنید.</p>
+    <ul class="list" id="ips"></ul>
+  </div>
+
+  <div class="card">
+    <div class="dns locked" id="dns"></div>
+    <p class="hint" id="until"></p>
+  </div>
+
+  <div class="card">
+    <ol class="steps">
+      <li>آی‌پی را ثبت کنید.</li>
+      <li>در تنظیمات شبکهٔ کنسول، کامپیوتر یا مودم، DNS را دستی کنید و دو آدرس بالا را بگذارید.</li>
+      <li>دستگاه را یک بار از شبکه جدا و دوباره وصل کنید.</li>
+    </ol>
+  </div>
+</main>
+<script>
+(function () {
+  var m = location.pathname.match(/^\/k\/([A-Za-z0-9_-]{8,80})$/), key = m ? m[1] : "";
+  var $ = function (id) { return document.getElementById(id); };
+  var busy = false;
+
+  function call(path, body) {
+    return fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(function (r) { return r.json(); });
+  }
+
+  function state(cls, text) { $("state").className = "state " + cls; $("state").textContent = text; }
+
+  var WHY = {key: "این لینک معتبر نیست یا اشتراک تمام شده است.", address: "این آی‌پی درست نیست.", taken: "این آی‌پی برای اشتراک دیگری ثبت شده است.", slow: "چند لحظه صبر کنید و دوباره بزنید.", bad: "درخواست درست نبود."};
+
+  function draw(d) {
+    $("ip").textContent = d.ip || "—";
+
+    if (!d.ok) {
+      state("bad", WHY[d.error] || "خطا");
+      $("reg").disabled = d.error === "key";
+      return;
+    }
+
+    $("reg").disabled = false;
+    $("who").textContent = "اشتراک شما: تا " + d.max + " آی‌پی هم‌زمان";
+    state(d.registered ? "ok" : "warn", d.registered ? "آی‌پی شما ثبت است و DNS برایتان فعال است." : "آی‌پی شما ثبت نشده است؛ برای فعال‌شدن DNS ثبت کنید.");
+    $("ips").innerHTML = "";
+    (d.ips || []).forEach(function (ip) { var li = document.createElement("li"); li.textContent = ip; $("ips").appendChild(li); });
+    $("dns").className = "dns" + (d.registered || (d.ips || []).length ? "" : " locked");
+    $("dns").innerHTML = "";
+    (d.dns || []).forEach(function (ip, i) {
+      var one = document.createElement("div"), b = document.createElement("b"), a = document.createElement("div"), s = document.createElement("span"), c = document.createElement("button");
+      one.className = "one"; a.className = "addr";
+      b.textContent = i === 0 ? "DNS اصلی" : "DNS پشتیبان " + (i > 1 ? i : "");
+      s.textContent = ip; c.textContent = "کپی";
+      c.onclick = function () { if (navigator.clipboard) navigator.clipboard.writeText(ip).then(function () { c.textContent = "کپی شد"; setTimeout(function () { c.textContent = "کپی"; }, 1500); }); };
+      a.appendChild(s); a.appendChild(c); one.appendChild(b); one.appendChild(a); $("dns").appendChild(one);
+    });
+    $("until").textContent = d.until ? "اعتبار اشتراک تا " + new Date(d.until * 1000).toLocaleDateString("fa-IR") : "";
+  }
+
+  function fail() { state("bad", "ارتباط با سرور برقرار نشد؛ دوباره تلاش کنید."); }
+
+  function register() {
+    if (busy) return;
+    busy = true;
+    state("warn", "در حال ثبت آی‌پی…");
+    call("/gdns/register", {key: key}).then(draw, fail).then(function () { busy = false; });
+  }
+
+  $("reg").onclick = register;
+
+  if (!key) { state("bad", "این صفحه را با لینک شخصی خودتان باز کنید."); $("ip").textContent = "—"; return; }
+  call("/gdns/me", {key: key}).then(draw, fail);
+})();
+</script>
+</body>
+</html>

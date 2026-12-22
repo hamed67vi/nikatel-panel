@@ -14,7 +14,7 @@ let navCtl = new AbortController();
 const READ_MS = 60000;      // a read (GET) that is not answered in this time is a failed read (api())
 const KEEP_ALIVE = /^\/api\/(actions\/\d+|tunnel-test\/|replace$)/;
 /* "while loading tunnels" / "while saving settings": what a failed request was doing, from its address */
-const API_NAMES = {tunnels: "tunnels", servers: "servers", configs: "configs", panels: "panels", shopbot: "the shop bot", settings: "settings", actions: "repairs", autopilot: "smart repair", events: "events", overview: "the dashboard", logs: "the logs", jobs: "the jobs", gateway: "the gateway", nodes: "the server tools", subscriptions: "subscriptions", engines: "the core versions", system: "the update", auth: "sign-in", alerts: "alerts", report: "the report", backup: "the backup", datacentres: "the data centres", radar: "the radar", maintenance: "maintenance windows", ai: "the AI"};
+const API_NAMES = {gamedns: "the gaming DNS", tunnels: "tunnels", servers: "servers", configs: "configs", panels: "panels", shopbot: "the shop bot", settings: "settings", actions: "repairs", autopilot: "smart repair", events: "events", overview: "the dashboard", logs: "the logs", jobs: "the jobs", gateway: "the gateway", nodes: "the server tools", subscriptions: "subscriptions", engines: "the core versions", system: "the update", auth: "sign-in", alerts: "alerts", report: "the report", backup: "the backup", datacentres: "the data centres", radar: "the radar", maintenance: "maintenance windows", ai: "the AI"};
 function apiWhat(path, opts) {
   const seg = String(path).split("?")[0].replace(/^\/api\//, "").split("/").filter(Boolean), name = API_NAMES[seg[0]] || ("/" + seg.join("/")), m = String((opts && opts.method) || "GET").toUpperCase();
   return m === "GET" ? "while loading " + name : m === "DELETE" ? "while deleting in " + name : "while saving in " + name;
@@ -4390,6 +4390,8 @@ window.sbCommands = async () => { const m = $("#tool-menu"); if (m) m.open = fal
 window.sbImport = async () => { if (!await gconfirm("Import the real database over the live one?\n\nThe live database is dumped first. Users, orders, payments, plans, panels and settings are replaced; broadcast queues are not copied. The bot then serves the real customers.")) return; toast("Dumping and importing… (1–3 minutes)"); try { const r = await api("/api/shopbot/import-stage", {method: "POST"}); toast(`✓ Imported: ${r.tables.users} users, ${r.tables.orders_list} orders · backup ${r.backup.split("/").pop()}`, "ok"); sb.infoAt = 0; refresh(); } catch (e) { toast("✕ " + e.message, "bad"); } };
 
 /* ---- gateway (Xray on an Iran server, borrowed configs for internet cuts) */
+INFO.gamedns = ["Gaming DNS", "Your own DNS service for gamers, for sale: the Iran servers that answer the customers, the customers with their personal links and registered addresses, and the names of the games that are carried abroad."];
+PAGES.gamedns = async () => { if (!window.gdPage && document.readyState !== "complete") await new Promise(r => addEventListener("load", r, {once: true})); if (window.gdPage) return gdPage(); };      // (a reload on this page draws it as soon as app.js has been read, before gamedns.js: it waits for the page to be whole)
 INFO.gateway = ["Outbound", INFO_GW];
 PAGES.gateway = async () => {
   for (let i = 0; i < 100 && typeof obRender !== "function"; i++) await new Promise(r => setTimeout(r, 40));       // outbound.js is the last script of the page: on a hard reload the first render can come before it has run
