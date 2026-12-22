@@ -1528,3 +1528,24 @@ def test_every_route_of_this_tab_has_a_one_sentence_description(client):
     for key, op in mine.items():
         desc = (op.get("description") or "").strip()
         assert desc and len(desc.split("\n")[0]) <= 300 and "\n" not in desc, key
+
+
+def test_the_applications_list_of_a_real_panel_is_not_too_long_and_a_runaway_one_still_is():
+    """(1.69.368) The live list - 37 applications, each with a Persian description and a small inline icon - was refused as "too long": the limit of 20,000 was for any JSON field, and Persian letters
+    were counted as six characters each. The panel could not save its own list."""
+    field = next(f for f in pa.BY_KEY["subscription"]["fields"] if f["key"] == "applications")
+    app = {"name": "App", "icon_url": "data:image/svg+xml," + "x" * 268, "import_url": "app://add?u={url}", "description": {"fa": "برنامه‌ی رایگان و ساده؛ لینک اشتراک را کپی کنید و داخل برنامه اضافه کنید."},
+           "recommended": False, "show_when_hwid_enabled": False, "platform": "android", "download_links": [{"name": "Store", "url": "https://store.example.test/app", "language": "fa"}]}
+    apps = [{**app, "name": f"App {i}"} for i in range(37)]
+    assert len(json.dumps(apps)) > 30000 > len(json.dumps(apps, ensure_ascii=False)) > 20000                                # (too long by the old count, and over the general limit by the true one)
+    assert pa._json_value(field, apps, "Applications") is apps
+    assert pa.merge_fields(pa.BY_KEY["subscription"]["fields"], {"applications": []}, {"applications": apps}, frozenset())["applications"] == apps
+    pa.check_section("subscription", {"rules": [], "applications": apps})
+
+    with pytest.raises(ValueError, match=r"Applications: too long \(1[0-9]{2},[0-9]{3} characters, at most 120,000\)"):
+        pa._json_value(field, apps * 6, "Applications")
+
+    with pytest.raises(ValueError, match=r"Headers: too long \(2[0-9],[0-9]{3} characters, at most 20,000\)"):               # every other JSON field keeps the general limit
+        pa._json_value({"key": "response_headers", "kind": "json", "type": "object"}, {"k": "v" * 21000}, "Headers")
+
+    assert pa._json_value({"key": "response_headers", "kind": "json", "type": "object"}, {"k": "ف" * 9000}, "Headers")       # 9,000 Persian letters are 9,000 characters, not 54,000

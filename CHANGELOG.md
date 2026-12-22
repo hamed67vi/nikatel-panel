@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.368 - The Applications list of a PasarGuard panel can be saved again
+
+> به زبان ساده: پنل اجازه نمی‌داد فهرست برنامه‌های صفحهٔ اشتراک ذخیره شود و می‌گفت «too long»، چون سقفش ۲۰ هزار حرف بود و هر حرف فارسی را شش حرف می‌شمرد. حالا حرف‌ها درست شمرده می‌شوند و سقف این فهرست ۱۲۰ هزار حرف است.
+> In short: the panel refused to save the list of applications of the subscription page ("too long"). The characters are now counted as they are, and this list may be 120,000 characters long.
+
+- **What went wrong.** Every JSON field of the PasarGuard settings was limited to 20,000 characters of `json.dumps`, which writes each Persian letter as six characters. The live list (37 applications, each with a Persian description and a small inline icon) is 25,448 characters, 35,868 as that check counted them - so PasarGuard held a list the panel itself could not write, and any change of it had to be made outside the panel (found 2026-12-22 while one application was moved to the top of its list).
+- **Now.** The characters are counted as they are (`ensure_ascii=False`). The general limit stays 20,000 (`pg_admin.JSON_MAX`); the Applications list has its own, 120,000 (`APPS_MAX`, field key `max_chars`). Every entry keeps its own limits (name 32, icon 512, import link 256, one recommended application per platform). A refusal now says the size and the limit: «Applications: too long (131,000 characters, at most 120,000)».
+- Nothing else of the settings changes; nothing is limited for customers.
+
 ## 1.69.367 - A lighter panel: big settings documents are parsed once, the polls of every few seconds share one open ssh per server, the panel server's own CPU reads its average
 
 > به زبان ساده: panel سبک‌تر شد. سه چیز عوض شده است: سندهای بزرگ settings دیگر هر چند ثانیه از نو خوانده نمی‌شوند و فقط وقتی واقعاً عوض شوند دوباره خوانده می‌شوند؛ برای سرکشی‌های هر پنج ثانیه دیگر هر بار یک ssh تازه ساخته نمی‌شود و برای هر server یک ssh باز می‌ماند؛ و عدد CPU ردیف خودِ server پنل حالا میانگین دو دقیقهٔ گذشته است، نه شلوغ‌ترین ثانیهٔ آن. هیچ زمان‌بندی و هیچ رفتار دیگری عوض نشده است.

@@ -710,6 +710,12 @@ _LANGS = ("fa", "en", "ru", "zh")
 _PROXY = re.compile(r"(?:http|https|socks4|socks5)://(?:[^\s:@]+:[^\s:@]+@)?[A-Za-z0-9.\-]+:\d{1,5}")
 
 
+JSON_MAX = 20000             # characters of one JSON field of the settings ...
+APPS_MAX = 120000            # ... and of the Applications list (1.69.368; the owner, 2026-12-22, "yes, fix it"): the live list of 37 applications with a Persian description and a small inline icon each is 25,448 characters -
+                             # 35,868 as the old check counted them - so the panel refused to save its own list ("Applications: too long") and one could only be changed outside the panel. Every entry has its own limits
+                             # (`_check_applications`: name 32, icon 512, import link 256), this one only stops a runaway document.
+
+
 def _f(key: str, kind: str, label: str, **kw) -> dict:
     return {"key": key, "kind": kind, "label": label, **kw}
 
@@ -794,7 +800,7 @@ SECTIONS: list[dict] = [
         _t("announce_url", "Announcement address", url=True), _j("response_headers", "Extra response headers", "object", help='JSON, like {"profile-web-page-url": "https://example.test"}'),
         _r("rules", "Rules by client (first match wins)", [_t("pattern", "Client matches (regular expression)", required=True), _o("target", "Answer with", list(_TARGETS), required=True), _j("response_headers", "Headers", "object")], max_rows=60),
         _g("manual_sub_request", "Formats a user may ask for", [_b(k, k) for k in _FORMATS]),
-        _j("applications", "Applications", "array", help="JSON list for the download page: name, platform, download_links, ..."),
+        _j("applications", "Applications", "array", max_chars=APPS_MAX, help="JSON list for the download page: name, platform, download_links, ..."),
         _b("allow_browser_config", "Show the page in a browser"), _b("disable_sub_template", "Plain answer (no page template)"), _b("randomize_order", "Random order of configs")]},
     {"key": "hwid", "label": "HWID", "help": "Device limits for subscriptions.", "confirm": "This changes the device rules for EVERY user of the panel.", "fields": [
         _b("enabled", "HWID on"), _b("forced", "Required"), _b("require_hwid_for_manual_sub", "Required for manual subscriptions"),
@@ -898,8 +904,10 @@ def _json_value(f: dict, v, label: str):
     if not isinstance(v, want):
         raise BadInput(f"{label}: must be a JSON {'object' if want is dict else 'list'}")
 
-    if len(json.dumps(v)) > 20000:
-        raise ValueError(f"{label}: too long")
+    size, most = len(json.dumps(v, ensure_ascii=False)), int(f.get("max_chars", JSON_MAX))          # (1.69.368: the characters as they are - with the default `json.dumps` every Persian letter counted as six)
+
+    if size > most:
+        raise ValueError(f"{label}: too long ({size:,} characters, at most {most:,})")
 
     return v
 
