@@ -10,6 +10,9 @@
             as one healthy Iran server is left; the storm guard of the repair never holds a move back.
           * an Iran server whose resources are exhausted (CPU or RAM >= 90 % for 15 minutes): its busiest tunnel goes to a server
             with room - one per hour per server.
+          * (1.69.366) ... and BEFORE that: a server that is crowded (CPU 80 % on average over 30 minutes while it carries real traffic) or that will
+            be full at its busiest hour ahead (its CPU now, times the growth of its own traffic towards that hour over the last week, reaches 85 %)
+            gives its busiest tunnel away while it still has the room to do it without a cut (`is_crowded`, `will_fill`).
           * a config that is DOWN while its tunnel is up and listens, whose DNS name points at no Iran server that forwards its port: the record is pointed at the Iran server of that tunnel
             (services/dnsheal.py, 1.69.196; one name once in 6 hours, never a CDN name or a wildcard).
           * NEVER for packet loss or a poor route: those climb the ladder, and when no tunnel type works a move is suggested.
@@ -19,7 +22,7 @@ Rails: one tunnel moves at most MAX_PER_DAY times a day with COOLDOWN between tw
 tunnel is built and checked FIRST, then the DNS, and the old tunnel lives on for the TTL + 5 minutes before it is removed
 (make before break); nothing moves while the panel is read-only. Every move is in the ledger (the Moves tab) with Return.
 
-The pure helpers (`is_saturated`, `may_move`, `pick_busiest`, `ready_to_return`) carry the decisions and are tested."""
+The pure helpers (`is_saturated`, `is_crowded`, `will_fill`, `may_move`, `pick_busiest`, `ready_to_return`) carry the decisions and are tested."""
 from __future__ import annotations
 
 import time
@@ -48,6 +51,16 @@ SATURATED = 90.0            # % CPU or RAM ...
 SATURATED_FOR = 900         # ... over this many seconds of samples (one every 2 minutes)
 SATURATED_MIN_SAMPLES = 5
 RESOURCE_GAP = 3600         # one resource move per server per hour
+CROWDED = 80.0              # (1.69.366, the owner, 2026-12-22: "the Doctor itself should have moved it when it saw the server get heavy - it must foresee it and move") % CPU ON AVERAGE ...
+CROWDED_FOR = 1800          # ... over this many seconds of samples (the old rule wants EVERY sample of 15 minutes at 90 %: a two-core server that swings between 70 and 100 % all evening never met it) ...
+CROWDED_MIN_SAMPLES = 10
+CROWDED_MBPS = 50.0         # ... while the server carries at least this much (rx + tx, Mb/s): a CPU that is full with no traffic is a test, a build or the host's other guests - no tunnel move cures that
+FORECAST = 85.0             # the CPU a server is expected to reach at its busiest hour ahead, from which its busiest tunnel leaves NOW ...
+FORECAST_FROM = 55.0        # ... when its CPU is at least this much already (on average over CROWDED_FOR, with CROWDED_MBPS of traffic)
+FORECAST_AHEAD = 8          # hours looked ahead for the busiest hour
+FORECAST_DAYS = 7           # the days of samples the shape of a server's day is read from
+FORECAST_MOST = 1.6         # the growth is never taken as more than this (one odd day must not promise a doubling)
+FORECAST_GAP = 6 * 3600     # one move for a forecast per server in this time (the forecast is made again from what the server carries after the move)
 TARGET_MIN_RESOURCES = 60   # a target for a resource move must have this much room
 TARGET_MIN_QUALITY = 50
 _SLOW = [0.0]
@@ -283,6 +296,63 @@ def is_saturated(samples: list[tuple[float, float]], min_n: int = SATURATED_MIN_
         return f"RAM at or above {limit:g} % for {SATURATED_FOR // 60} minutes"
 
     return ""
+
+
+def _means(samples: list[tuple[float, float]]) -> tuple[float, float]:
+    n = max(1, len(samples))
+    return sum(float(a or 0) for a, _ in samples) / n, sum(float(b or 0) for _, b in samples) / n
+
+
+def is_crowded(samples: list[tuple[float, float]], min_n: int = CROWDED_MIN_SAMPLES, limit: float = CROWDED, mbps: float = CROWDED_MBPS) -> str:
+    """Pure (1.69.366): the sentence that says why a server counts as crowded ('' when it does not). `samples` are (cpu %, rx + tx Mb/s) over CROWDED_FOR. The AVERAGE counts, and only with real traffic."""
+    if len(samples) < min_n:
+        return ""
+
+    cpu, bw = _means(samples)
+
+    if cpu >= limit and bw >= mbps:
+        return f"CPU {cpu:.0f} % on average for {CROWDED_FOR // 60} minutes while it carries {bw:.0f} Mb/s"
+
+    return ""
+
+
+def growth_ahead(shape: dict[int, float], hour: int, ahead: int = FORECAST_AHEAD, most: float = FORECAST_MOST) -> float:
+    """Pure (1.69.366): how many times the traffic of this hour the server carries at the busiest of the next `ahead` hours, read from the shape of its own day (`shape`: hour of the day 0-23 -> mean Mb/s
+    over the last week). 1.0 when the peak is behind, when the shape is not known (fewer than 12 hours of it) or when this hour carries next to nothing (a ratio over 5 Mb/s says nothing)."""
+    here = float(shape.get(hour % 24) or 0.0)
+
+    if len(shape) < 12 or here < 10.0:
+        return 1.0
+
+    peak = max(float(shape.get((hour + i) % 24) or 0.0) for i in range(1, ahead + 1))
+    return max(1.0, min(most, peak / here))
+
+
+def will_fill(samples: list[tuple[float, float]], growth: float, min_n: int = CROWDED_MIN_SAMPLES, start: float = FORECAST_FROM, limit: float = FORECAST, mbps: float = CROWDED_MBPS) -> str:
+    """Pure (1.69.366): the sentence that says why a server will be full at its busiest hour ahead ('' when it will not, or nothing says so). The CPU of a server that forwards tunnels grows with what it
+    carries (measured: 61 % at 339 Mb/s and 73 % at 406 Mb/s on a two-core server), so its CPU now times the growth of its traffic is what it will need then."""
+    if len(samples) < min_n or growth <= 1.0:
+        return ""
+
+    cpu, bw = _means(samples)
+    then = cpu * growth
+
+    if cpu >= start and bw >= mbps and then >= limit:
+        return f"CPU {cpu:.0f} % now with {bw:.0f} Mb/s, and its traffic grows about {growth:.1f} times by its busiest hour ahead: about {min(100.0, then):.0f} % then"
+
+    return ""
+
+
+def day_shape(rows: list[tuple[int, float]]) -> dict[int, float]:
+    """Pure (1.69.366): hour of the day (0-23, of the clock the timestamps are in) -> the mean Mb/s of the samples of that hour. `rows` are (ts, rx + tx)."""
+    acc: dict[int, list[float]] = {}
+
+    for ts, bw in rows:
+        a = acc.setdefault(int(ts) % 86400 // 3600, [0.0, 0.0])
+        a[0] += float(bw or 0)
+        a[1] += 1
+
+    return {h: a[0] / a[1] for h, a in acc.items() if a[1]}
 
 
 def left_lately(name: str, moves: list[dict], now: int, lately: int = LEFT_FOR) -> set[int]:
@@ -750,11 +820,20 @@ def saturated_servers(now: int | None = None) -> list[dict]:
 
     with session() as db:
         for srv in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True), Server.online.is_(True))):
-            rows = [(float(x.cpu or 0), float(x.ram or 0)) for x in db.scalars(select(ServerSample).where(ServerSample.server_id == srv.id, ServerSample.ts >= now - SATURATED_FOR))]
-            why = is_saturated(rows)
+            got = list(db.scalars(select(ServerSample).where(ServerSample.server_id == srv.id, ServerSample.ts >= now - CROWDED_FOR)))
+            rows = [(float(x.cpu or 0), float(x.ram or 0)) for x in got if x.ts >= now - SATURATED_FOR]
+            why, kind = is_saturated(rows), "full"
+
+            if not why:          # (1.69.366: before it is full - crowded on average, or on its way to full at the busiest hour ahead)
+                load = [(float(x.cpu or 0), float(x.rx_mbps or 0) + float(x.tx_mbps or 0)) for x in got]
+                why, kind = is_crowded(load), "crowded"
+
+                if not why and len(load) >= CROWDED_MIN_SAMPLES and _means(load)[0] >= FORECAST_FROM and _means(load)[1] >= CROWDED_MBPS:          # (the week of samples is read only for a server that is half full already)
+                    week = db.execute(select(ServerSample.ts, ServerSample.rx_mbps, ServerSample.tx_mbps).where(ServerSample.server_id == srv.id, ServerSample.ts >= now - FORECAST_DAYS * 86400)).all()
+                    why, kind = will_fill(load, growth_ahead(day_shape([(t, float(r or 0) + float(x or 0)) for t, r, x in week]), now % 86400 // 3600)), "forecast"
 
             if why:
-                out.append({"id": srv.id, "name": srv.name, "why": why})
+                out.append({"id": srv.id, "name": srv.name, "why": why, "kind": kind})
 
     return out
 
@@ -793,7 +872,9 @@ def resources() -> None:
     sat_ids = {x["id"] for x in sat}
 
     for srv in sat:
-        if now - int(s["res_at"].get(str(srv["id"]), 0)) < RESOURCE_GAP:
+        early = srv.get("kind") in ("crowded", "forecast")          # (1.69.366: not full yet - the move is made ahead of it)
+
+        if now - int(s["res_at"].get(str(srv["id"]), 0)) < (FORECAST_GAP if srv.get("kind") == "forecast" else RESOURCE_GAP):
             continue
 
         names = _all_names()
@@ -841,7 +922,10 @@ def resources() -> None:
             _mark_res(srv["id"], now)
 
             with session() as db:
-                emit(db, "warn", "actions", f"Doctor: {srv['name']} is exhausted ({srv['why']}); {busiest['name']} moves to {target['name']}.", srv["name"])
+                if early:
+                    emit(db, "warn", "actions", f"Doctor: {srv['name']} is filling up ({srv['why']}); {busiest['name']} moves to {target['name']} before it is full.", srv["name"])
+                else:
+                    emit(db, "warn", "actions", f"Doctor: {srv['name']} is exhausted ({srv['why']}); {busiest['name']} moves to {target['name']}.", srv["name"])
 
             return                                          # one move at a time
         except ValueError as e:

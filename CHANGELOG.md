@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.366 - The Doctor relieves an Iran server before it is full
+
+> به زبان ساده: تا حالا Doctor فقط وقتی tunnel را از یک server ایران برمی‌داشت که CPU آن ۱۵ دقیقهٔ کامل روی ۹۰ درصد می‌ماند، و این تقریباً هیچ‌وقت پیش نمی‌آمد. حالا زودتر عمل می‌کند: اگر server نیم ساعت به‌طور میانگین شلوغ باشد، یا از روی ترافیک روزهای قبل معلوم باشد که در ساعت شلوغ پر می‌شود، شلوغ‌ترین tunnel را بدون قطعی به server خلوت‌تر می‌برد.
+> In short: the Doctor used to move a tunnel off an Iran server only after 15 full minutes at 90 % CPU, which almost never happened. Now it acts earlier: a server that is crowded on average, or that will be full at its busiest hour ahead, gives its busiest tunnel to a server with room.
+
+The owner, 2026-12-22, about a two-core Iran server whose three tunnels were cut together: "the Doctor itself should have moved it when it saw the server get heavy - it must foresee it and move."
+
+- **Why the old rule never fired.** It wanted EVERY sample of 15 minutes at or above 90 % CPU. A small server that swings between 70 and 100 % all evening has one calmer sample in every window. The old rule stays as it is (it is the one for a server that is really exhausted).
+- **Crowded** (`doctor.is_crowded`): the AVERAGE CPU of the last 30 minutes is 80 % or more while the server carries at least 50 Mb/s. A CPU that is full with next to no traffic (a test, a build, the host's other guests) is not counted: no tunnel move cures that.
+- **Will be full** (`doctor.will_fill`, `growth_ahead`, `day_shape`): for a server that is at least 55 % busy now, the shape of its own day is read from its samples of the last week (mean traffic per hour of the day); its CPU now, times the growth of its traffic towards the busiest of the next 8 hours (never taken as more than 1.6 times), is what it will need then. From 85 % the busiest tunnel leaves now, while the server still has the room for a move without a cut. Measured on the server in question: 61 % CPU at 339 Mb/s and 73 % at 406 Mb/s - the CPU of a server that forwards tunnels follows what it carries.
+- The rails are the ones of every resource move: mode "move" does it, mode "fix" only suggests it; the busiest tunnel, one at a time, to a server with room and a good route that is not full, crowded or filling itself, never beside the other server of its location; at most one move per hour for a crowded server and one per six hours for a forecast; the limits of a tunnel's moves per day hold. The line in the log says «is filling up ... moves to ... before it is full».
+- Nothing is limited for customers, and no new test traffic: only the samples the panel already keeps are read.
+
 ## 1.69.365 - Replace server: one chip when its window is minimised, and the replacement does not wait for its helper tunnels any more
 
 > به زبان ساده: وقتی پنجرهٔ Replace را کوچک می‌کنید، دیگر چند chip تکراری پایین صفحه ساخته نمی‌شود و همان یک chip وضعیت لحظه‌ای کار را نشان می‌دهد. جابه‌جایی هم حدود نیم ساعت زودتر تمام می‌شود، چون دیگر منتظر خالی شدن tunnel کمکی نمی‌ماند و آن tunnel در پس‌زمینه خودش جمع می‌شود. یک تیک تازه هم در پنجره هست که انتظار برای اتصال‌های باز را از نیم ساعت به یک ربع می‌رساند؛ این تیک خاموش است مگر خودتان آن را بزنید. یک دکمهٔ Skip هم کنار Stop هست: هر وقت بزنید، دیگر برای اتصال‌های باز صبر نمی‌شود و tunnel همان موقع عوض می‌شود.
