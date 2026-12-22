@@ -49,6 +49,9 @@ PING_OVER = 3600             # (1.69.371; the owner, 2026-12-22: "show the ping 
 LOW_PCT = 85.0               # ... unless fewer than this share of the tests of the hour passed, however they were spread: that many misses he does feel.
                              # (1.69.369 counted failed tests by their distance in TIME - "five within 150 seconds of each other". The samples are not that regular: two of one round lie seconds apart, the
                              # next round up to two minutes later; every second test failing read as one long cut, and a real one was missed. A run is now what it is: failed tests with no passed one between.)
+OPEN_SLACK = 180             # (1.69.374; the owner, 2026-12-22: "once its problem is solved do not show this red any more - yellow when its server is connected again; red only when the whole of that hour
+                             # was cut, or when it is cut right now") a cut that is over colours its hours amber, one that still lasts red. It still lasts when no test passed after its last failed one;
+                             # when the newest test of a config is not known, a last failed test this near to now is taken as "still failing".
 PAGE = Path(__file__).resolve().parent.parent / "statuspage.html"
 FONTS = {"vazirmatn-arabic.woff2": PAGE.parent / "web" / "fonts" / "vazirmatn-arabic-400-700.woff2", "vazirmatn-latin.woff2": PAGE.parent / "web" / "fonts" / "vazirmatn-latin-400-700.woff2"}          # the name beside the page -> the file of the panel
 DIR_RE = r"/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}"
@@ -79,8 +82,9 @@ def _pct(n: int, up: int) -> float | None:
     return round(100.0 * up / n, 2) if n else None
 
 
-def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict, runs: dict, hide: list[str], hours: int = HOURS, ms: dict | None = None) -> dict:
-    """Pure: the document of the page (`cells`: the share of passed tests of each hour; `marks`: what a customer would have felt in it - 0 nothing, 1 a short disturbance, 2 a cut). `configs`: (id, name,
+def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict, runs: dict, hide: list[str], hours: int = HOURS, ms: dict | None = None, latest: dict | None = None) -> dict:
+    """Pure: the document of the page (`cells`: the share of passed tests of each hour; `marks`: the colour of the hour - 0 healthy, 1 amber: a short disturbance, or a cut that is over, 2 red: not one test
+    of the hour passed, or a cut that still lasts. `latest`: config id -> the time of its newest test (to know whether a cut is over). `configs`: (id, name,
     status); `hourly`: config id -> {start of the hour -> (tests, passed)}; `day`: config id -> (tests, passed) of the last 24 hours; `runs`: config id -> [(first, last)], the times of the first and the
     last test of every run of failed tests (no passed test between them); `ms`: config id -> the delay of its route in milliseconds (None or missing: not known). Only names and numbers leave this function."""
     start = (now // 3600 - hours + 1) * 3600
@@ -100,13 +104,17 @@ def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict
             if not level or b < start:
                 continue
 
+            newest = (latest or {}).get(cid)
+            going = level == 2 and b >= (int(newest) if newest else now - OPEN_SLACK)          # no test passed since its last failed one: the cut is still on
+            paint = 2 if going else 1                                                          # (1.69.374) over = amber, however long it was; the list of cuts still tells it
+
             for h in range(max(a, start) // 3600 * 3600, b // 3600 * 3600 + 1, 3600):
-                hit[h] = max(hit.get(h, 0), level)
+                hit[h] = max(hit.get(h, 0), paint)
 
             if level == 2:
                 incidents.append({"name": name, "from": int(a), "to": int(b) + EVERY, "min": max(1, round((b - a + EVERY) / 60))})
 
-        marks = [None if c is None else max(hit.get(h, 0), 1 if c < LOW_PCT else 0) for h, c in zip(range(start, start + hours * 3600, 3600), cells)]
+        marks = [None if c is None else 2 if c <= 0 else max(hit.get(h, 0), 1 if c < LOW_PCT else 0) for h, c in zip(range(start, start + hours * 3600, 3600), cells)]          # (an hour without one passed test is red for good)
         n72 = sum(v[0] for h, v in mine.items() if h >= start)
         u72 = sum(v[1] for h, v in mine.items() if h >= start)
         items.append({"name": name, "up": status != "down", "up24": _pct(*(day.get(cid) or (0, 0))), "up72": _pct(n72, u72), "cells": [None if c is None else round(c, 1) for c in cells], "marks": marks,
@@ -173,6 +181,8 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
         for cid, a, b in db.execute(select(seen.c.c, func.min(seen.c.ts), func.max(seen.c.ts)).where(seen.c.up.is_(False)).group_by(seen.c.c, seen.c.g)):
             runs.setdefault(cid, []).append((int(a), int(b)))
 
+        latest = {cid: int(t) for cid, t in db.execute(select(seen.c.c, func.max(seen.c.ts)).group_by(seen.c.c))}          # the newest test of each config: a run that ends there is a cut that still lasts
+
         # the delay of the route: which tunnel each config rides (the placement the Doctor itself uses; a config that cannot be placed for sure has no number) and the mean round trip of that tunnel
         from . import userq  # (here, not at the top: userq reads half the panel)
 
@@ -181,7 +191,7 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
                                                                                                                  TunnelCheck.rtt_ms.is_not(None)).group_by(TunnelCheck.tunnel_id)) if v}
         ms = {c.id: rtt.get(place[c.name]["tunnel"]) for c in cfgs if c.name in place}
 
-    doc = build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide, ms=ms)
+    doc = build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide, ms=ms, latest=latest)
     doc["rev"] = page_rev()
     return doc
 

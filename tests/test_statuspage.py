@@ -202,9 +202,54 @@ def test_an_hour_is_marked_by_what_a_customer_would_feel_not_by_every_missed_tes
                + [(h[4] + 58 * 60, h[5] + 60)]}                                     # four minutes across the turn of an hour: both hours
     doc = sp.build(NOW, [(1, "Germany-1", "up")], hourly, {1: (420, 390)}, runs, [])
     c = doc["configs"][0]
-    assert c["marks"][:8] == [0, 1, 2, 1, 1, 1, 0, None] and c["cells"][:4] == [90.0, 95.0, 91.7, 83.3]
+    assert c["marks"][:8] == [0, 1, 1, 1, 1, 1, 0, None] and c["cells"][:4] == [90.0, 95.0, 91.7, 83.3]          # (1.69.374: the five-minute cut of the third hour is over - amber, not red)
     assert [(i["from"], i["to"], i["min"]) for i in doc["incidents"]] == [(h[2] + 20 * 60, h[2] + 25 * 60, 5)]          # only the cut is listed; the short ones colour their hour and nothing more
     assert sp.LOW_PCT == 85.0
+
+
+def test_an_hour_is_red_only_when_it_was_cut_all_through_or_while_the_cut_still_lasts(monkeypatch):
+    """(1.69.374; the owner, 2026-12-22, a picture of a last hour at 81.6 % drawn red: "once its problem is solved do not show this red any more - yellow when its server is connected; red only when the
+    whole of that hour was cut, or when it is cut right now".)"""
+    start = (NOW // 3600 - sp.HOURS + 1) * 3600
+    h = [start + i * 3600 for i in range(sp.HOURS)]
+    last = h[-1]                                                                             # the running hour (NOW is half past it)
+    hourly = {1: {h[0]: (60, 49), h[1]: (60, 20), h[2]: (60, 0), h[3]: (60, 30), last: (30, 19)}}
+    runs = {1: [(h[0] + 600, h[0] + 600 + 10 * 60),                                          # ten minutes, long over
+                (h[1] + 2400, h[3] + 1800),                                                  # a cut over three hours: the middle one without one passed test
+                (last + 60, last + 11 * 60)]}                                                # eleven minutes in the running hour ...
+    over = sp.build(NOW, [(1, "Germany-1", "up")], hourly, {1: (270, 118)}, runs, [], latest={1: NOW - 30})          # ... and a test passed after it
+    assert over["configs"][0]["marks"][:4] == [1, 1, 2, 1] and over["configs"][0]["marks"][-1] == 1                  # amber everywhere, red only where the whole hour was cut
+    assert len(over["incidents"]) == 3                                                                               # the cuts are still told in the list
+    going = sp.build(NOW, [(1, "Germany-1", "down")], hourly, {1: (270, 118)}, runs, [], latest={1: last + 11 * 60})  # the newest test is the last failed one: the cut still lasts
+    assert going["configs"][0]["marks"][-1] == 2 and going["configs"][0]["marks"][:4] == [1, 1, 2, 1]
+    # when the newest test is not known: a last failed test within three minutes of now is "still failing"
+    near = {1: [(NOW - 600, NOW - 60)]}
+    assert sp.build(NOW, [(1, "Germany-1", "down")], {1: {last: (30, 20)}}, {1: (30, 20)}, near, [])["configs"][0]["marks"][-1] == 2
+    assert sp.build(NOW, [(1, "Germany-1", "up")], {1: {last: (30, 20)}}, {1: (30, 20)}, {1: [(NOW - 1500, NOW - 900)]}, [])["configs"][0]["marks"][-1] == 1
+    assert sp.build(NOW, [(1, "Germany-1", "down")], {1: {last: (30, 0)}}, {1: (30, 0)}, {}, [])["configs"][0]["marks"][-1] == 2          # not one test of the running hour passed
+    # a three-minute stop that still lasts is a short disturbance, not a cut: amber
+    assert sp.build(NOW, [(1, "Germany-1", "down")], {1: {last: (30, 27)}}, {1: (30, 27)}, {1: [(NOW - 150, NOW - 30)]}, [], latest={1: NOW - 30})["configs"][0]["marks"][-1] == 1
+
+    # the job itself: a cut that is over is amber, the same cut still going is red
+    _world(monkeypatch)
+    t0 = NOW - 1500
+
+    with session() as db:
+        c = Config(name="Lately", slug="la", port=11010, enabled=True, status="up", meta={})
+        db.add(c)
+        db.flush()
+        cid = c.id
+
+        for off, up in [(0, True), (60, False), (120, False), (180, False), (240, False), (300, False), (360, False), (420, False), (480, False)] + [(540 + i * 60, True) for i in range(16)]:
+            db.add(ConfigSample(config_id=cid, ts=t0 + off, up=up, ping_ms=None if not up else 400.0))
+
+    doc = sp.collect(NOW, hide=["Germany-1", "Nikatel-bot*"])
+    assert doc["configs"][0]["name"] == "Lately" and doc["configs"][0]["marks"][-1] == 1 and len(doc["incidents"]) == 1          # eight minutes without a passed test, then connected again
+
+    with session() as db:
+        db.query(ConfigSample).filter(ConfigSample.config_id == cid, ConfigSample.ts >= t0 + 540).delete()
+
+    assert sp.collect(t0 + 500, hide=["Germany-1", "Nikatel-bot*"])["configs"][0]["marks"][-1] == 2          # the same cut while it lasts
 
 
 def test_a_run_is_failed_tests_with_no_passed_one_between_however_unevenly_they_were_taken(monkeypatch):
@@ -230,14 +275,14 @@ def test_a_run_is_failed_tests_with_no_passed_one_between_however_unevenly_they_
     assert doc["incidents"] == [{"name": "Uneven", "from": t0 + 60, "to": t0 + 480, "min": 7}]
     marks = doc["configs"][0]["marks"]
     i0 = (t0 // 3600 * 3600 - doc["start"]) // 3600
-    assert marks[i0:i0 + 4] == [2, 1, 1, 0] and doc["configs"][0]["cells"][i0 + 1] == 50.0          # (hour two: half of its six tests failed - under 85 %, however they were spread)
+    assert marks[i0:i0 + 4] == [1, 1, 1, 0] and doc["configs"][0]["cells"][i0 + 1] == 50.0          # (hour two: half of its six tests failed - under 85 %, however they were spread)
     assert w["wrote"] == []
 
 
 def test_the_page_colours_by_the_marks_and_knows_a_document_without_them():
     html = sp.PAGE.read_text(encoding="utf-8")
     assert 'Array.isArray(c.marks)' in html and 'tone(c, DATA.hours - n + i)' in html and "const LOW = 85;" in html
-    assert "اختلال کوتاه (۳ تا ۴ دقیقه)" in html and "قطعی (۵ دقیقه یا بیشتر)" in html
+    assert "اختلال، یا قطعی‌ای که برطرف شده" in html and "قطع کامل آن ساعت، یا قطعی فعلی" in html          # (1.69.374)
     assert "c.up24 >= 99.9" not in html                                                     # "without any cut" is counted from the cuts, not from a share of 99.9 %
 
 

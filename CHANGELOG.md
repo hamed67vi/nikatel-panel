@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.374 - Status page: an hour is red only when it was cut all through, or while the cut still lasts
+
+> به زبان ساده: در صفحهٔ وضعیت، ساعتی که قطعی داشته ولی سرویس دوباره وصل شده دیگر قرمز نمی‌ماند و زرد می‌شود. قرمز فقط دو جاست: ساعتی که سرتاسر آن قطع بوده، و قطعی‌ای که همین الان ادامه دارد.
+> In short: on the status page an hour that had a cut but whose service is connected again no longer stays red: it turns amber. Red is left for two things only: an hour that was cut from end to end, and a cut that still lasts right now.
+
+The owner, 2026-12-22, with a picture of a last hour at 81.6 % drawn red: "once its problem is solved do not show this red any more - when its server is connected it becomes yellow; red only when the whole of that hour was cut, or when it is cut right now".
+
+- **The mark of an hour.** 2 (red) when not one test of the hour passed, or when the hour lies in a cut (five minutes and more without one passed test) that still lasts - no test passed after its last failed one. A cut that is over colours its hours amber, like a short disturbance and like an hour under 85 %. The list of cuts and its counts are unchanged: a cut is still told there.
+- The job reads the time of the newest test of each config (from the rows it already reads for the runs) to know whether a cut is over.
+- The legend of the page says the same: amber = a disturbance, or a cut that is over; red = the whole hour cut, or a cut right now.
+- Nothing is limited for customers.
+
 ## 1.69.373 - Gaming DNS: a DNS service of your own for sale, with its page in the panel
 
 > به زبان ساده: یک بخش تازه به اسم «Gaming DNS» به panel اضافه شد. با آن روی سرورهای ایران خودتان یک سرویس DNS گیمینگ راه می‌اندازید: مشتری فقط دو آدرس DNS را در کنسول، کامپیوتر یا گوشی می‌گذارد و چیزی نصب نمی‌کند. هر مشتری یک لینک شخصی دارد که در آن IP اینترنت خودش را ثبت می‌کند. تا وقتی خودتان سروری اضافه نکنید هیچ چیزی روی هیچ سروری نصب نمی‌شود.

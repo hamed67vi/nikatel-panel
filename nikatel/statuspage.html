@@ -180,7 +180,7 @@
       <div class="seg" id="seg-range" data-i="0"><span class="thumb"></span><button data-v="24">۲۴ ساعت</button><button data-v="72">۳ روز</button></div>
     </div>
     <section class="list first" id="list"></section>
-    <div class="legend"><span><u style="background:var(--ok)"></u>سالم</span><span><u style="background:var(--warn)"></u>اختلال کوتاه (۳ تا ۴ دقیقه)</span><span><u style="background:var(--bad)"></u>قطعی (۵ دقیقه یا بیشتر)</span><span><u style="background:var(--none)"></u>بدون داده</span></div>
+    <div class="legend"><span><u style="background:var(--ok)"></u>سالم</span><span><u style="background:var(--warn)"></u>اختلال، یا قطعی‌ای که برطرف شده</span><span><u style="background:var(--bad)"></u>قطع کامل آن ساعت، یا قطعی فعلی</span><span><u style="background:var(--none)"></u>بدون داده</span></div>
     <details class="card" id="inc-card"><summary><span>قطعی‌های ثبت‌شده</span><span class="cnt"><span id="inc-n"></span>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></span></summary><div class="inc" id="inc"></div></details>
     <section class="card help">
@@ -231,7 +231,8 @@ const label = c => land(c) ? land(c) + (parts(c.name)[2] ? " " + fa(parts(c.name
 const when = (ts, o) => new Intl.DateTimeFormat("fa-IR-u-ca-persian", Object.assign({timeZone: "Asia/Tehran"}, o)).format(new Date(ts * 1000));
 const pct = v => v === null || v === undefined ? "—" : fa(v >= 99.995 ? "100" : v.toFixed(2)) + "٪";
 /* The colour of an hour = what a customer would have felt in it, not every missed test (the owner, 2026-12-22: "when it is yellow the customer thinks it is cut - no yellow for the small things he does
-   not notice"). The panel marks every hour: 0 healthy, 1 a short disturbance (no passed test for 3 or 4 minutes, or fewer than 85 % passed), 2 a cut (5 minutes and more). A document of an older panel has
+   not notice"). The panel marks every hour: 0 healthy, 1 amber (no passed test for 3 or 4 minutes, fewer than 85 % passed, or - since 1.69.374, his "once its problem is solved do not show this red" - a cut
+   that is over), 2 red (not one test of the hour passed, or a cut that still lasts). A document of an older panel has
    no marks: then an hour inside a listed cut is red, one under 85 % amber, the rest green. */
 const LOW = 85;
 const tone = (c, j) => {
