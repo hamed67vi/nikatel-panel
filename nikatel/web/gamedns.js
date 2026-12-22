@@ -36,13 +36,13 @@ function gdCustomers(d) {
   const q = gd.q.trim().toLowerCase();
   const list = d.customers.filter(c => !q || c.name.toLowerCase().includes(q) || (c.ips || []).some(ip => ip.includes(q)) || String(c.id) === q);
   const rows = list.map(c => `<tr class="${c.live ? "up" : "down"}">
-    <td><span class="name">${esc(c.name)}</span> <span class="mut">#${c.id}</span></td>
+    <td><span class="name">${esc(c.name)}</span> <span class="mut">#${c.id}</span>${c.bot_uid ? ` <span class="pill" title="Sold by the shop bot: its time, its key and its number of addresses are the bot's - a change made here is put back at the next look">bot</span>` : ""}</td>
     <td>${c.off ? `<span class="pill err">off</span>` : c.live ? `<span class="pill ok">active</span>` : `<span class="pill err">${d.on ? "ran out" : "service off"}</span>`}</td>
     <td>${esc(gdDay(c.until))} <span class="mut">${esc(gdLeft(c))}</span></td>
     <td class="num" title="${esc((c.ips || []).join("  "))}">${(c.ips || []).length} / ${c.max}${(c.ips || []).length ? " · " + esc(c.ips[c.ips.length - 1]) : ""}</td>
     <td class="num">${gdBytes(c.used || 0)}</td>
     <td><button class="sm" onclick="gdCopy(${c.id})" title="Copy his personal link: the page where he registers the address of his line">Copy link</button> <button class="sm" onclick="gdRenew(${c.id})" title="Thirty days more, from the end of what he has">＋30 d</button> <button class="sm" onclick="gdEdit(${c.id})">Edit</button></td></tr>`).join("");
-  return `<div class="card"><h3>Customers <span class="pill">${d.customers.length}</span><span class="sp"></span><input id="gd-q" style="width:230px" placeholder="Search a name or an address" value="${esc(gd.q)}" oninput="gdSearch(this.value)"><button class="sm" onclick="gdEdit(0)">＋ Add customer</button></h3>
+  return `<div class="card"><h3>Customers <span class="pill">${d.customers.length}</span><span class="sp"></span><input id="gd-q" style="width:230px" placeholder="Search a name or an address" value="${esc(gd.q)}" oninput="gdSearch(this.value)"><button class="sm" onclick="gdBot()" title="${d.bot ? (d.bot_error ? esc(d.bot_error) : `Read every half minute: ${d.bot_rows} sold by the bot`) : "Off: what the shop bot sells is not taken in"}">${d.bot ? (d.bot_error ? "Shop bot: not read" : "Shop bot: on") : "Shop bot: off"}</button><button class="sm" onclick="gdEdit(0)">＋ Add customer</button></h3>
     ${list.length ? `<table class="tbl"><colgroup><col style="width:20%"><col style="width:11%"><col style="width:19%"><col style="width:20%"><col style="width:8%"><col style="width:22%"></colgroup><thead><tr><th>Customer</th><th>State</th><th>Until</th><th>Addresses</th><th>Used</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="mut">${d.customers.length ? "Nobody matches." : "No customer yet."}</div>`}</div>`;
 }
 
@@ -65,6 +65,12 @@ window.gdOnOff = async () => {
   const on = !gd.d.on;
   if (!on && !await gconfirm("Switch the gaming DNS off? No customer is let in until you switch it on again; the nodes keep running.")) return;
   try { await gdSend("/api/gamedns", "PUT", {on}); toast(on ? "✓ The gaming DNS is on" : "✓ The gaming DNS is off", "ok"); refresh(); } catch (e) { gdErr(e); }
+};
+
+window.gdBot = async () => {
+  const bot = !gd.d.bot;
+  if (!await gconfirm(bot ? "Take in the customers the shop bot sells? Its table is read every half minute; the time, the key and the number of addresses of such a customer are the bot's." : "Stop taking in what the shop bot sells? The customers it sold so far stay as they are now.")) return;
+  try { await gdSend("/api/gamedns", "PUT", {bot}); toast(bot ? "✓ The shop bot's customers are taken in" : "✓ The shop bot is not read any more", "ok"); refresh(); } catch (e) { gdErr(e); }
 };
 
 window.gdSaveNames = async () => {

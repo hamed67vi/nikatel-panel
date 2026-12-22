@@ -286,6 +286,53 @@ def test_removing_a_node_takes_it_off_both_servers(monkeypatch):
         gd.remove_node(w["ir"])
 
 
+# ------------------------------------------------------------------ what the shop bot sold
+def test_what_the_bot_sold_becomes_customers_and_the_bot_stays_their_master():
+    c = gd.conf({"customers": [{"id": 1, "name": "by hand", "key": "k" * 20, "max": 1, "until": 0, "ips": ["8.8.8.8"]}], "next_id": 2})
+    rows = [{"userid": "5445", "skey": "a" * 24, "until_ts": "1800100000", "max_ips": "2", "off": "0"}, {"userid": "x", "skey": "b" * 24, "until_ts": "1", "max_ips": "1", "off": "0"},
+            {"userid": "777", "skey": "short", "until_ts": "1", "max_ips": "1", "off": "0"}, {"userid": "888", "skey": "c" * 24, "until_ts": "soon", "max_ips": "1", "off": "0"}]
+    assert gd.merge_bot(c, rows, NOW) is True
+    assert [x["name"] for x in c["customers"]] == ["by hand", "bot 5445"] and c["next_id"] == 3          # a row that is not well formed is passed over
+    b = c["customers"][1]
+    assert b["key"] == "a" * 24 and b["until"] == 1800100000 and b["max"] == 2 and b["off"] is False and b["bot_uid"] == "5445" and b["id"] == 2
+    assert gd.merge_bot(c, rows, NOW) is False                                                       # the same again changes nothing
+    b["ips"] = ["9.9.9.9", "1.1.1.1"]
+    b["until"] = 5                                                                                   # a change made in the panel ...
+    rows[0].update(until_ts="1800200000", max_ips="1")
+    assert gd.merge_bot(c, rows, NOW) is True and b["until"] == 1800200000 and b["ips"] == ["1.1.1.1"]          # ... is put back: a renewal in the bot; fewer addresses keep the newest
+    assert gd.merge_bot(c, [], NOW) is True and b["off"] is True and len(c["customers"]) == 2 and c["customers"][0].get("off") is None          # his row is gone: switched off, not removed; a customer made by hand is never touched
+    assert gd.merge_bot(c, rows, NOW) is True and b["off"] is False
+
+
+def test_the_job_reads_the_bot_only_when_switched_on_and_a_failed_read_changes_nothing(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    asked, fail = [], []
+
+    def query(sql):
+        asked.append(sql)
+
+        if fail:
+            raise RuntimeError("ERROR 1146: Table gdns_subs does not exist")
+
+        return [{"userid": "5445", "skey": "a" * 24, "until_ts": str(NOW + 86400), "max_ips": "1", "off": "0"}]
+
+    monkeypatch.setattr(gd.shopbot, "query", query)
+    gd.run()
+    assert asked == [] and gd.state()["bot"] is False                                                # off until the owner switches it on
+    gd.configure(bot=True)
+    del w["wrote"][:]
+    gd.run()
+    assert asked == [gd.BOT_SQL] and asked[0].startswith("SELECT ") and "LIMIT" in asked[0]
+    s = gd.state()
+    assert [x["name"] for x in s["customers"]] == ["bot 5445"] and s["customers"][0]["live"] and s["customers"][0]["link"].endswith("/k/" + "a" * 24) and s["bot_rows"] == 1 and s["bot_error"] == ""
+    assert json.loads(w["wrote"][-1][2])["customers"][0]["key"] == hashlib.sha256(b"a" * 24).hexdigest()[:32]          # and the node has him in the same round
+    fail.append(1)
+    gd.run()
+    s = gd.state()
+    assert "gdns_subs" in s["bot_error"] and [x["off"] for x in s["customers"]] == [False]          # a read that failed switches nobody off
+
+
 # ------------------------------------------------------------------ the API, the actions, the page
 def test_the_api_adds_a_node_and_a_customer_and_says_no_in_plain_words(client, monkeypatch):
     w = _world(monkeypatch)
@@ -300,6 +347,7 @@ def test_the_api_adds_a_node_and_a_customer_and_says_no_in_plain_words(client, m
     assert client.put("/api/gamedns", json={"names": ["not a name"]}).status_code == 400
     r = client.put("/api/gamedns", json={"names": ["Game.Example", "*.play.example"], "direct": ["dl.game.example"], "on": False}).json()
     assert r["names"] == ["game.example", "play.example"] and r["direct"] == ["dl.game.example"] and r["on"] is False
+    assert client.put("/api/gamedns", json={"bot": True}).json()["bot"] is True and client.put("/api/gamedns", json={"on": True}).json()["bot"] is True
     w["fail"].append("the server does not answer")
     assert client.post("/api/gamedns/nodes", json={"server_id": w["ir"], "exit_server_id": w["ex"]}).status_code == 502
     del w["fail"][:]

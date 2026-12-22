@@ -16,6 +16,7 @@ class ConfIn(BaseModel):
     direct: list[str] | None = Field(None, max_length=2000)            # names under a listed name that are left alone (the big downloads)
     upstream: list[str] | None = Field(None, max_length=8)             # the resolvers a node asks for every other name
     always: list[str] | None = Field(None, max_length=8)               # addresses that are always let in (for a test)
+    bot: bool | None = None                                            # true: the customers the shop bot sold (its table gdns_subs) are taken in every half minute
 
 
 class NodeIn(BaseModel):
@@ -62,7 +63,7 @@ def gamedns_state():
 @router.put("/gamedns")
 def gamedns_put(body: ConfIn):
     """The switch, the names of the games, the names left alone, the resolvers. The nodes get it within half a minute."""
-    return {"ok": True, **_do(gamedns.configure, body.on, body.names, body.direct, body.upstream, body.always)}
+    return {"ok": True, **_do(gamedns.configure, body.on, body.names, body.direct, body.upstream, body.always, body.bot)}
 
 
 @router.post("/gamedns/nodes")

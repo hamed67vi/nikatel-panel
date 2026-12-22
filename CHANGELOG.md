@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.376 - Gaming DNS: the customers the shop bot sells are taken in by themselves
+
+> به زبان ساده: حالا DNS گیمینگ در ربات فروش هم فروخته می‌شود. مشتری در ربات از کیف پولش می‌خرد یا تمدید می‌کند و panel هر نیم دقیقه فروش‌های ربات را می‌خواند و همان مشتری را روی سرورهای DNS فعال می‌کند. این خواندن خاموش است تا خودتان در صفحهٔ Gaming DNS دکمهٔ «Shop bot» را روشن کنید.
+> In short: the gaming DNS is now sold in the shop bot too. A customer buys or renews there from his wallet, and the panel reads what the bot sold every half minute and lets that customer in on the DNS servers. The reading is off until you switch on "Shop bot" on the Gaming DNS page.
+
+The owner, 2026-12-22: "can we sell this in the bot too?" - "build it".
+
+- **How the two meet.** The bot never calls the panel and holds no key of it: its module keeps one row per customer in its own table `gdns_subs` (his key, the end of his time, how many addresses, on or off), and a purchase is one transaction in the bot's own database. The job of the gaming DNS reads that table over the connection the panel already has to the bot's server (one `SELECT` every half minute) and `merge_bot` turns the rows into customers. So a sale works while the panel is down, and a panel that is down sells nothing wrong.
+- **The bot is the master of what it sold**: the key, the time, the number of addresses, on or off. A change of those made in the panel is put back at the next look; what the panel learns itself (his addresses, his use) stays. A customer of the bot whose row is gone is switched off, never removed. A read that failed changes nothing, and the page says that the bot could not be read. A customer made by hand is never touched.
+- The page: a button "Shop bot: on / off" over the customers (with what was read last), and a small "bot" mark beside a customer the bot sold.
+- API: `PUT /api/gamedns {"bot": true}`. Off by default.
+- Nothing is limited for customers.
+
 ## 1.69.375 - The far standby: every tunnel keeps a second tunnel on ANOTHER Iran server, and a cut tunnel hands its users to it at once
 
 > به زبان ساده: از این به بعد Doctor برای هر tunnel یک tunnel آمادهٔ دوم روی یک سرور ایران دیگر نگه می‌دارد. اگر tunnel اصلی قطع شود و standby همان سرور هم کمکی نکند، مشتری‌ها در چند ثانیه از داخل ایران به آن tunnel دوم فرستاده می‌شوند، بدون عوض شدن آدرس و بدون انتظار DNS. وقتی tunnel اصلی ده دقیقه سالم ماند، خودشان برمی‌گردند.
