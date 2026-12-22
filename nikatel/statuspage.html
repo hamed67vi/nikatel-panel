@@ -104,6 +104,15 @@
   .pc.w { color: var(--warn-ink); } .pc.b { color: var(--bad-ink); }
   .pill { font-size: 11.5px; font-weight: 650; padding: 2px 9px; border-radius: 99px; background: var(--ok-bg); color: var(--ok-ink); white-space: nowrap; }
   .pill.b { background: var(--bad-bg); color: var(--bad-ink); }
+  .ping { flex: none; font: 600 11.5px/1.6 "SF Pro Text", "Segoe UI", Vazirmatn, sans-serif; letter-spacing: .1px; padding: 2px 9px; border-radius: 8px; white-space: nowrap; color: var(--p-ink); background: var(--p-bg); box-shadow: inset 0 0 0 .5px var(--p-line);
+          --p-ink: #0a63c9; --p-bg: rgba(0, 122, 255, .12); --p-line: rgba(0, 122, 255, .28); }
+  .ping.g { --p-ink: #1b7f3b; --p-bg: rgba(52, 199, 89, .15); --p-line: rgba(52, 199, 89, .35); }
+  .ping.v { --p-ink: #7a3ed6; --p-bg: rgba(175, 82, 222, .13); --p-line: rgba(175, 82, 222, .32); }
+  .ping b { font-weight: 800; font-size: 12.5px; }
+  .ping i { font-style: normal; font-weight: 500; opacity: .75; margin-left: 2px; }
+  .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ping { --p-ink: #6cb4ff; } :root:not([data-theme="light"]) .ping.g { --p-ink: #5fe08a; } :root:not([data-theme="light"]) .ping.v { --p-ink: #cf9bff; } }
+  :root[data-theme="dark"] .ping { --p-ink: #6cb4ff; } :root[data-theme="dark"] .ping.g { --p-ink: #5fe08a; } :root[data-theme="dark"] .ping.v { --p-ink: #cf9bff; }
   .strip { direction: ltr; display: flex; gap: 2px; margin-top: 11px; height: 28px; align-items: stretch; }
   .strip u { flex: 1; min-width: 2px; border-radius: 3px; background: var(--ok); text-decoration: none; transform-origin: bottom; transition: filter .15s, transform .15s; }
   .list.first .strip u { animation: grow .5s both cubic-bezier(.2, .9, .3, 1); }
@@ -117,7 +126,6 @@
   .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--line); }
   .facts div { font-size: 12px; color: var(--soft); line-height: 1.5; }
   .facts b { display: block; color: var(--ink); font-size: 14.5px; }
-  .facts b small { font-size: 11.5px; font-weight: 500; color: var(--soft); }
 
   .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--soft); font-size: 12.5px; margin: 12px 4px 0; }
   .legend u { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-inline-end: 5px; text-decoration: none; }
@@ -148,8 +156,9 @@
     .hero h1 { font-size: 21px; } .pulse { width: 50px; height: 50px; }
     .tiles { grid-template-columns: 1fr 1fr; } .tiles .tile:first-child { grid-column: span 2; }
     .ctl { margin-top: 22px; flex-direction: column; align-items: stretch; } .seg button { padding: 7px 8px; }
-    .facts { grid-template-columns: 1fr 1fr; } .facts .wide { grid-column: span 2; } .steps { grid-template-columns: 1fr; }
+    .facts { grid-template-columns: 1fr 1fr; } .steps { grid-template-columns: 1fr; }
     .strip { height: 26px; gap: 1.5px; }
+    .top { gap: 8px; } .ping { padding: 2px 7px; } .ping i { display: none; } .nm { font-size: 15px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
 </style>
@@ -179,13 +188,14 @@
       <p>یعنی سرویس از سمت ما سالم است و مشکل از اینترنت یا برنامهٔ شماست. این سه کار را به ترتیب انجام دهید:</p>
       <div class="steps"><div><b>۱</b>اشتراک را در برنامه به‌روز کنید.</div><div><b>۲</b>یک سرویس دیگر از فهرست را امتحان کنید.</div><div><b>۳</b>اینترنت را بین وای‌فای و سیم‌کارت عوض کنید.</div></div>
     </section>
-    <p class="foot">هر سرویس هر یک دقیقه از دو نقطهٔ جدا داخل ایران امتحان می‌شود.<br>در هر امتحان از داخل همان سرویس یک صفحهٔ واقعی اینترنت باز می‌شود.<br>«پینگ مسیر» تأخیر واقعی شبکه تا سرور مقصد است. عددی که برنامه‌ها نشان می‌دهند زمان ساختن یک اتصال کامل است و چند برابر این عدد است.</p>
+    <p class="foot">هر سرویس هر یک دقیقه از دو نقطهٔ جدا داخل ایران امتحان می‌شود.<br>در هر امتحان از داخل همان سرویس یک صفحهٔ واقعی اینترنت باز می‌شود.<br>عدد Ping تأخیر واقعی شبکه تا سرور مقصد است. عددی که برنامه‌ها نشان می‌دهند زمان ساختن یک اتصال کامل است و چند برابر این عدد است.</p>
   </div>
 </main>
 <div class="tip" id="tip"></div>
 <script>
 /* The data is not in this page: the panel writes data.js beside it every minute (window.NK_STATUS = {at, hours, start, configs, incidents}). */
 let DATA = null, all = [];
+const PAGE_REV = "__PAGE_REV__";          // the panel writes the revision of this page here; the document says which page is current
 const STALE = 15 * 60;          // seconds after which the page stops saying "healthy": a page that is not fed any more must not stay green
 const $ = s => document.querySelector(s);
 const fa = n => String(n).replace(/[0-9]/g, d => "۰۱۲۳۴۵۶۷۸۹"[d]).replace(".", "٫");
@@ -231,6 +241,8 @@ const tone = (c, j) => {
   const h0 = DATA.start + j * 3600;
   return DATA.incidents.some(i => i.name === c.name && i.from < h0 + 3600 && i.to > h0) ? "b" : x < LOW ? "w" : "";
 };
+/* the delay of the route as a small tag in the top line: green up to 60 ms, blue up to 130, violet above (far away, not a fault: no warning colour) */
+const ping = c => c.ms ? `<span class="ping ${c.ms <= 60 ? "g" : c.ms <= 130 ? "" : "v"}" dir="ltr" title="تأخیر واقعی شبکه تا سرور مقصد">Ping <b>${Math.round(c.ms)}</b><i>ms</i></span>` : "";
 const ICON = {ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v6M12 17h.01"/></svg>'};
 const state = {group: "land", range: 24, open: ""};
@@ -258,9 +270,9 @@ function list() {
     const cells = c.cells.slice(-n).map((x, i) => `<u class="${tone(c, DATA.hours - n + i)}" style="animation-delay:${(k * 30 + i * 6)}ms" data-t="${when(first + i * 3600, {weekday: "long"})} ساعت ${when(first + i * 3600, {hour: "numeric", hour12: false})}" data-v="${x === null ? "بدون داده" : pct(x)}"></u>`).join("");
     const ava = land(c) ? `<div class="ava"><svg viewBox="0 0 30 20" preserveAspectRatio="none" aria-hidden="true">${FLAG[parts(c.name)[1]]}</svg></div>` : `<div class="ava mono">${esc(c.name.split("-")[0].slice(0, 3).toUpperCase())}</div>`;
     return `<div class="row${state.open === c.name ? " open" : ""}" style="animation-delay:${k * 35}ms" data-name="${esc(c.name)}" tabindex="0" role="button" aria-expanded="${state.open === c.name}">` +
-      `<div class="top">${ava}<div class="nm">${label(c)}</div><div class="pc ${v === null || v >= 97 ? "" : v >= 90 ? "w" : "b"}">${pct(v)}</div><span class="pill ${c.up ? "" : "b"}">${c.up ? "وصل" : "اختلال"}</span></div>` +
+      `<div class="top">${ava}<div class="nm">${label(c)}</div>${ping(c)}<div class="pc ${v === null || v >= 97 ? "" : v >= 90 ? "w" : "b"}">${pct(v)}</div><span class="pill ${c.up ? "" : "b"}">${c.up ? "وصل" : "اختلال"}</span></div>` +
       `<div class="strip">${cells}</div><div class="axis"><span dir="rtl">${state.range === 24 ? "۲۴ ساعت پیش" : "۳ روز پیش"}</span><span dir="rtl">اکنون</span></div>` +
-      `<div class="more"><div><div class="facts">${c.ms ? `<div class="wide"><b>${fa(c.ms)} <small>میلی‌ثانیه</small></b>پینگ مسیر</div>` : ""}<div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
+      `<div class="more"><div><div class="facts"><div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
       `<div><b>${fa(my.length)}</b>قطعی بالای ۵ دقیقه</div><div><b>${last ? when(last.from, {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "نداشته"}</b>آخرین قطعی</div></div></div></div></div>`;
   }).join("") || `<div class="empty" style="border:0">در این گروه سرویسی نیست.</div>`;
   const inc = DATA.incidents.filter(x => x.from >= DATA.at - state.range * 3600 && shown.some(c => c.name === x.name));
@@ -280,7 +292,9 @@ function paint() {
 function load() {
   const s = document.createElement("script");
   s.src = "data.js?_=" + Date.now();
-  s.onload = () => { s.remove(); if (window.NK_STATUS && Array.isArray(window.NK_STATUS.configs)) { DATA = window.NK_STATUS; paint(); } };
+  s.onload = () => { s.remove(); if (window.NK_STATUS && Array.isArray(window.NK_STATUS.configs)) { DATA = window.NK_STATUS;
+    if (DATA.rev && PAGE_REV.length === 16 && DATA.rev !== PAGE_REV && location.search.indexOf(DATA.rev) < 0) { location.replace(location.pathname + "?r=" + DATA.rev); return; }          // a newer page was written: load it, once, past the cache
+    paint(); } };
   s.onerror = () => { s.remove(); if (DATA) hero(); else $("#hero").innerHTML = `<div class="pulse idle">${ICON.warn}</div><div><h1>اطلاعات در دسترس نیست</h1><p>چند دقیقهٔ دیگر دوباره سر بزنید</p></div>`; };
   document.head.appendChild(s);
 }

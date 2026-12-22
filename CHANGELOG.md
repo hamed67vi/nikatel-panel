@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.372 - Status page: the ping as a small coloured tag, and a page that renews itself
+
+> به زبان ساده: در صفحهٔ وضعیت، ping هر سرویس حالا یک برچسب رنگی کوچک کنار اسم آن است (مثل «Ping 86»)، نه یک خط در بخش بازشده. صفحه هم از این به بعد وقتی نسخهٔ تازه‌اش نوشته شود خودش آن را می‌گیرد، حتی اگر باز مانده یا در حافظهٔ مرورگر باشد.
+> In short: on the status page the ping of a service is now a small coloured tag beside its name ("Ping 86"), not a line of the opened row. And the page now takes its own new version by itself, also when it was left open or kept by a browser.
+
+The owner, 2026-12-22: "I updated but it does not show the ping", and then, with a picture of the line in the opened row: "instead of this, a small coloured box in the box above: Ping and the number".
+
+- **The tag.** `Ping 86 ms` in the top line of every row that has a delay, beside the share and the «وصل» pill: green up to 60 ms, blue up to 130, violet above (far away is not a fault: no warning colour). On a phone the unit is left out so the line fits. The fact «پینگ مسیر» of the opened row is gone; the line at the foot now explains the number of the tag.
+- **A page that renews itself.** The web server sends no cache rule for the page, and a page that was open through an update of the panel stayed the old one - the new document arrived and the old page did not know what to do with it. The panel now writes the revision of the page into the page (`statuspage.page_bytes`, the mark `__PAGE_REV__`) and into every document (`rev`); a page that reads another revision than its own loads itself again, once, with the revision in its address so the cache is passed.
+- Nothing is limited for customers.
+
 ## 1.69.371 - The status page shows the delay of the route of a service
 
 > به زبان ساده: در صفحهٔ وضعیت، وقتی ردیف یک سرویس را باز می‌کنید «پینگ مسیر» هم دیده می‌شود. این عدد تأخیر واقعی شبکه تا سرور مقصد است، مثلاً آلمان حدود ۸۵ و ترکیه حدود ۳۵ میلی‌ثانیه. سرویس‌هایی که tunnel ندارند این عدد را ندارند.

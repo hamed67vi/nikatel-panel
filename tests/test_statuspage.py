@@ -86,11 +86,13 @@ def test_the_job_writes_the_page_once_and_the_document_every_minute_and_nothing_
     sp.run()
     assert {h for h, _, _ in w["wrote"]} == {"203.0.113.60"}
     assert [p for _, p, _ in w["wrote"]] == ["/var/www/site/status/" + n for n in ("index.html", "vazirmatn-arabic.woff2", "vazirmatn-latin.woff2", "data.js")]
-    assert w["wrote"][0][2] == sp.PAGE.read_bytes() and st.get("statuspage")["page_rev"] == sp.page_rev() != ""
+    assert w["wrote"][0][2] == sp.page_bytes() and st.get("statuspage")["page_rev"] == sp.page_rev() != ""
+    assert f'const PAGE_REV = "{sp.page_rev()}";'.encode() in w["wrote"][0][2] and sp.REV_MARK not in w["wrote"][0][2] and sp.REV_MARK in sp.PAGE.read_bytes()
     assert w["wrote"][1][2][:4] == b"wOF2" and w["wrote"][2][2][:4] == b"wOF2"          # the font of the page: the two files the panel itself ships
     text = w["wrote"][-1][2].decode()
     doc = json.loads(text[len("window.NK_STATUS="):-2])
     assert [c["name"] for c in doc["configs"]] == ["Germany-1"] and doc["configs"][0]["up24"] == round(100 * 112 / 120, 2)
+    assert doc["rev"] == sp.page_rev() and len(doc["rev"]) == 16          # (a page that carries another revision loads itself again)
     assert doc["configs"][0]["cells"][-1] == round(100 * 23 / 31, 1) and doc["configs"][0]["cells"][-2] == 100.0 and doc["configs"][0]["cells"][0] is None
     assert doc["incidents"] == [{"name": "Germany-1", "from": NOW - 420, "to": NOW + 60, "min": 8}]
     assert not re.search(r"example\.test|203\.0\.113|11423|11001|edge|Old|Nikatel-bot", text)                    # no address, no port, no hidden or disabled config
@@ -263,4 +265,12 @@ def test_the_delay_of_a_service_is_the_round_trip_of_the_tunnel_it_rides_and_not
     by = {c["name"]: c for c in doc["configs"]}
     assert by["Germany-1"]["ms"] == 86 and by["Nikatel-bot Germany-2"]["ms"] is None
     html = sp.PAGE.read_text(encoding="utf-8")
-    assert "پینگ مسیر" in html and "c.ms ?" in html and "چند برابر این عدد است" in html
+    assert 'class="ping ' in html and "${ping(c)}" in html and "چند برابر این عدد است" in html and "پینگ مسیر" not in html          # (a small coloured tag in the top line of the row, not a fact of the opened row)
+
+
+def test_an_open_or_cached_page_moves_to_the_page_that_is_current():
+    """(1.69.372; the owner, 2026-12-22: "I updated but it does not show the ping".) The web server sends no cache rule for the page, and a page that was open through an update stays the old one."""
+    html = sp.PAGE.read_text(encoding="utf-8")
+    assert html.count("__PAGE_REV__") == 1 and 'DATA.rev !== PAGE_REV' in html and 'location.replace(location.pathname + "?r=" + DATA.rev)' in html
+    assert "location.search.indexOf(DATA.rev) < 0" in html          # once: the page it lands on carries the revision in its address and does not jump again
+    assert len(sp.page_rev()) == 16 and sp.page_bytes().count(sp.page_rev().encode()) == 1

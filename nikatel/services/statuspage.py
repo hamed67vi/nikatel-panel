@@ -6,7 +6,7 @@ A customer who says "it keeps cutting" cannot be shown the panel. What the panel
 witness on another network confirms a failure, and the answers are in `config_samples`. This module turns them into one small document and puts it on a web server of the owner's, beside a page that
 draws it:
 
-  data.js      window.NK_STATUS = {at, hours, start, configs: [{name, up, up24, up72, cells, marks, ms}], incidents: [{name, from, to, min}]}   - written every minute
+  data.js      window.NK_STATUS = {at, hours, start, rev, configs: [{name, up, up24, up72, cells, marks, ms}], incidents: [{name, from, to, min}]}   - written every minute
   index.html   nikatel/statuspage.html as it is                                                                                      - written when it changed (a new version of the panel)
   vazirmatn-arabic.woff2, vazirmatn-latin.woff2   the font of the page (the two files the panel's own pages use)                   - written with the page; the page loads nothing from anywhere else
 
@@ -136,6 +136,15 @@ def page_rev() -> str:
     return h.hexdigest()[:16]
 
 
+REV_MARK = b"__PAGE_REV__"          # where the page carries its own revision (1.69.372)
+
+
+def page_bytes() -> bytes:
+    """The page as it is written: the template with its own revision in it. The document carries the revision of the page that is current (`rev`); a page that reads another one than its own - one that was
+    open while the panel was updated, or one a browser kept (the web server sends no cache rule; the owner, 2026-12-22: "I updated but it does not show the ping") - loads itself again, once, past the cache."""
+    return PAGE.read_bytes().replace(REV_MARK, page_rev().encode())
+
+
 def _now() -> int:
     return int(time.time())
 
@@ -172,7 +181,9 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
                                                                                                                  TunnelCheck.rtt_ms.is_not(None)).group_by(TunnelCheck.tunnel_id)) if v}
         ms = {c.id: rtt.get(place[c.name]["tunnel"]) for c in cfgs if c.name in place}
 
-    return build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide, ms=ms)
+    doc = build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide, ms=ms)
+    doc["rev"] = page_rev()
+    return doc
 
 
 def _server(server_id: int) -> dict | None:
@@ -224,7 +235,7 @@ def run() -> None:
         rev = page_rev()
 
         if rev and rev != c["page_rev"]:
-            _put(row, c["dir"] + "/index.html", PAGE.read_bytes())
+            _put(row, c["dir"] + "/index.html", page_bytes())
 
             for name, f in sorted(FONTS.items()):
                 if f.is_file():
