@@ -6,7 +6,7 @@ A customer who says "it keeps cutting" cannot be shown the panel. What the panel
 witness on another network confirms a failure, and the answers are in `config_samples`. This module turns them into one small document and puts it on a web server of the owner's, beside a page that
 draws it:
 
-  data.js      window.NK_STATUS = {at, hours, start, configs: [{name, up, up24, up72, cells}], incidents: [{name, from, to, min}]}   - written every minute
+  data.js      window.NK_STATUS = {at, hours, start, configs: [{name, up, up24, up72, cells, marks}], incidents: [{name, from, to, min}]}   - written every minute
   index.html   nikatel/statuspage.html as it is                                                                                      - written when it changed (a new version of the panel)
   vazirmatn-arabic.woff2, vazirmatn-latin.woff2   the font of the page (the two files the panel's own pages use)                   - written with the page; the page loads nothing from anywhere else
 
@@ -39,8 +39,13 @@ from .events import emit
 log = get_logger("statuspage")
 EVERY = 60                   # the job: one document a minute, as the probe tests once a minute
 HOURS = 72                   # the hours the document carries, one cell each
-CUT_SAMPLES = 5              # tests failed in a row from which it is a cut worth a line (a single failed test is the measuring, not the service)
-CUT_GAP = 150                # seconds: two failed tests further apart than this had a test that passed between them (one test a minute)
+CUT_SECONDS = 300            # (1.69.370; the owner, 2026-12-22: "when it is yellow the customer thinks it is cut - no yellow for the small things he does not notice") a time without ONE passed test from
+                             # which it is a cut: its hours red, and a line in the list ...
+SHORT_SECONDS = 180          # ... and from which it is a short disturbance: its hours amber. Anything shorter - one or two missed tests, also several of them spread over an hour - is what a customer
+                             # does not feel (his open connections go on) and leaves the hour healthy ...
+LOW_PCT = 85.0               # ... unless fewer than this share of the tests of the hour passed, however they were spread: that many misses he does feel.
+                             # (1.69.369 counted failed tests by their distance in TIME - "five within 150 seconds of each other". The samples are not that regular: two of one round lie seconds apart, the
+                             # next round up to two minutes later; every second test failing read as one long cut, and a real one was missed. A run is now what it is: failed tests with no passed one between.)
 PAGE = Path(__file__).resolve().parent.parent / "statuspage.html"
 FONTS = {"vazirmatn-arabic.woff2": PAGE.parent / "web" / "fonts" / "vazirmatn-arabic-400-700.woff2", "vazirmatn-latin.woff2": PAGE.parent / "web" / "fonts" / "vazirmatn-latin-400-700.woff2"}          # the name beside the page -> the file of the panel
 DIR_RE = r"/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}"
@@ -60,31 +65,21 @@ def hidden(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(name.lower(), p.lower()) for p in patterns)
 
 
-def cuts(failed: list[int], gap: int = CUT_GAP, least: int = CUT_SAMPLES, step: int = EVERY) -> list[tuple[int, int, int]]:
-    """Pure: the cuts in the times of the failed tests of one config (sorted): (from, to, tests). Tests that failed one after the other are one cut; fewer than `least` in a row are not told."""
-    out: list[tuple[int, int, int]] = []
-    run: list[int] = []
-
-    for ts in list(failed) + [None]:
-        if ts is not None and (not run or ts - run[-1] <= gap):
-            run.append(ts)
-            continue
-
-        if len(run) >= least:
-            out.append((run[0], run[-1] + step, len(run)))
-
-        run = [] if ts is None else [ts]
-
-    return out
+def felt(first: int, last: int, step: int = EVERY) -> int:
+    """Pure: what a customer felt of a run of failed tests - no test passed from the one at `first` to the one at `last`: 0 nothing, 1 a short disturbance, 2 a cut. The run is taken to last from its first
+    failed test to a minute after its last one (the next test passed)."""
+    secs = int(last) - int(first) + step
+    return 2 if secs >= CUT_SECONDS else 1 if secs >= SHORT_SECONDS else 0
 
 
 def _pct(n: int, up: int) -> float | None:
     return round(100.0 * up / n, 2) if n else None
 
 
-def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict, failed: dict, hide: list[str], hours: int = HOURS) -> dict:
-    """Pure: the document of the page. `configs`: (id, name, status); `hourly`: config id -> {start of the hour -> (tests, passed)}; `day`: config id -> (tests, passed) of the last 24 hours;
-    `failed`: config id -> the times of its failed tests. Only names and numbers leave this function."""
+def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict, runs: dict, hide: list[str], hours: int = HOURS) -> dict:
+    """Pure: the document of the page (`cells`: the share of passed tests of each hour; `marks`: what a customer would have felt in it - 0 nothing, 1 a short disturbance, 2 a cut). `configs`: (id, name,
+    status); `hourly`: config id -> {start of the hour -> (tests, passed)}; `day`: config id -> (tests, passed) of the last 24 hours; `runs`: config id -> [(first, last)], the times of the first and the
+    last test of every run of failed tests (no passed test between them). Only names and numbers leave this function."""
     start = (now // 3600 - hours + 1) * 3600
     items, incidents = [], []
 
@@ -94,12 +89,24 @@ def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict
 
         mine = hourly.get(cid) or {}
         cells = [(_pct(*mine[h]) if h in mine else None) for h in range(start, start + hours * 3600, 3600)]
+        hit: dict = {}          # the start of an hour -> 1 a short disturbance, 2 a cut
+
+        for a, b in sorted(runs.get(cid) or []):
+            level = felt(a, b)
+
+            if not level or b < start:
+                continue
+
+            for h in range(max(a, start) // 3600 * 3600, b // 3600 * 3600 + 1, 3600):
+                hit[h] = max(hit.get(h, 0), level)
+
+            if level == 2:
+                incidents.append({"name": name, "from": int(a), "to": int(b) + EVERY, "min": max(1, round((b - a + EVERY) / 60))})
+
+        marks = [None if c is None else max(hit.get(h, 0), 1 if c < LOW_PCT else 0) for h, c in zip(range(start, start + hours * 3600, 3600), cells)]
         n72 = sum(v[0] for h, v in mine.items() if h >= start)
         u72 = sum(v[1] for h, v in mine.items() if h >= start)
-        items.append({"name": name, "up": status != "down", "up24": _pct(*(day.get(cid) or (0, 0))), "up72": _pct(n72, u72), "cells": [None if c is None else round(c, 1) for c in cells]})
-
-        for a, b, _n in cuts(sorted(t for t in (failed.get(cid) or []) if t >= start)):
-            incidents.append({"name": name, "from": a, "to": b, "min": max(1, round((b - a) / 60))})
+        items.append({"name": name, "up": status != "down", "up24": _pct(*(day.get(cid) or (0, 0))), "up72": _pct(n72, u72), "cells": [None if c is None else round(c, 1) for c in cells], "marks": marks})
 
     incidents.sort(key=lambda x: (-x["from"], x["name"]))
     return {"at": int(now), "hours": hours, "start": start, "configs": items, "incidents": incidents[:200]}
@@ -137,7 +144,10 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
     passed = func.sum(case((ConfigSample.up.is_(True), 1), else_=0))
     hour = (ConfigSample.ts - ConfigSample.ts % 3600).label("h")
     hourly: dict = {}
-    failed: dict = {}
+    runs: dict = {}
+    # the runs of failed tests, found by the database: every sample gets the number of PASSED tests of its config up to it; failed tests that share that number had no passed test between them
+    upto = passed.over(partition_by=ConfigSample.config_id, order_by=(ConfigSample.ts, ConfigSample.id)).label("g")
+    seen = select(ConfigSample.config_id.label("c"), ConfigSample.ts.label("ts"), ConfigSample.up.label("up"), upto).where(ConfigSample.ts >= start - 3600, ConfigSample.ts <= now).subquery()          # (an hour more: a run that began before the window)
 
     with session() as db:
         configs = [(c.id, c.name, c.status) for c in db.scalars(select(Config).where(Config.enabled.is_(True)).order_by(Config.name))]
@@ -147,10 +157,10 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
 
         day = {cid: (int(n), int(up or 0)) for cid, n, up in db.execute(select(ConfigSample.config_id, func.count(), passed).where(ConfigSample.ts > now - 86400, ConfigSample.ts <= now).group_by(ConfigSample.config_id))}
 
-        for cid, ts in db.execute(select(ConfigSample.config_id, ConfigSample.ts).where(ConfigSample.ts >= start, ConfigSample.ts <= now, ConfigSample.up.is_(False)).order_by(ConfigSample.config_id, ConfigSample.ts)):
-            failed.setdefault(cid, []).append(int(ts))
+        for cid, a, b in db.execute(select(seen.c.c, func.min(seen.c.ts), func.max(seen.c.ts)).where(seen.c.up.is_(False)).group_by(seen.c.c, seen.c.g)):
+            runs.setdefault(cid, []).append((int(a), int(b)))
 
-    return build(now, configs, hourly, day, failed, conf(st.get("statuspage"))["hide"] if hide is None else hide)
+    return build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide)
 
 
 def _server(server_id: int) -> dict | None:

@@ -170,7 +170,7 @@
       <div class="seg" id="seg-range" data-i="0"><span class="thumb"></span><button data-v="24">۲۴ ساعت</button><button data-v="72">۳ روز</button></div>
     </div>
     <section class="list first" id="list"></section>
-    <div class="legend"><span><u style="background:var(--ok)"></u>سالم</span><span><u style="background:var(--warn)"></u>اختلال کوتاه</span><span><u style="background:var(--bad)"></u>قطعی</span><span><u style="background:var(--none)"></u>بدون داده</span></div>
+    <div class="legend"><span><u style="background:var(--ok)"></u>سالم</span><span><u style="background:var(--warn)"></u>اختلال کوتاه (۳ تا ۴ دقیقه)</span><span><u style="background:var(--bad)"></u>قطعی (۵ دقیقه یا بیشتر)</span><span><u style="background:var(--none)"></u>بدون داده</span></div>
     <details class="card" id="inc-card"><summary><span>قطعی‌های ثبت‌شده</span><span class="cnt"><span id="inc-n"></span>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></span></summary><div class="inc" id="inc"></div></details>
     <section class="card help">
@@ -219,7 +219,17 @@ const land = c => LAND[parts(c.name)[1]];
 const label = c => land(c) ? land(c) + (parts(c.name)[2] ? " " + fa(parts(c.name)[2]) : "") : esc(c.name);
 const when = (ts, o) => new Intl.DateTimeFormat("fa-IR-u-ca-persian", Object.assign({timeZone: "Asia/Tehran"}, o)).format(new Date(ts * 1000));
 const pct = v => v === null || v === undefined ? "—" : fa(v >= 99.995 ? "100" : v.toFixed(2)) + "٪";
-const tone = v => v === null ? "n" : v >= 98 ? "" : v >= 90 ? "w" : "b";          // one missed test in an hour is noise of the measuring itself: 59 of 60 stays green
+/* The colour of an hour = what a customer would have felt in it, not every missed test (the owner, 2026-12-22: "when it is yellow the customer thinks it is cut - no yellow for the small things he does
+   not notice"). The panel marks every hour: 0 healthy, 1 a short disturbance (no passed test for 3 or 4 minutes, or fewer than 85 % passed), 2 a cut (5 minutes and more). A document of an older panel has
+   no marks: then an hour inside a listed cut is red, one under 85 % amber, the rest green. */
+const LOW = 85;
+const tone = (c, j) => {
+  const x = c.cells[j];
+  if (x === null || x === undefined) return "n";
+  if (Array.isArray(c.marks)) return ["", "w", "b"][c.marks[j]] || "";
+  const h0 = DATA.start + j * 3600;
+  return DATA.incidents.some(i => i.name === c.name && i.from < h0 + 3600 && i.to > h0) ? "b" : x < LOW ? "w" : "";
+};
 const ICON = {ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v6M12 17h.01"/></svg>'};
 const state = {group: "land", range: 24, open: ""};
@@ -236,7 +246,7 @@ function hero() {
   const known = all.filter(c => c.up24 !== null), avg = known.length ? known.reduce((s, c) => s + c.up24, 0) / known.length : null;
   $("#tiles").innerHTML = `<div class="tile"><b>${pct(avg)}</b><span>در دسترس بودن همهٔ سرویس‌ها در ۲۴ ساعت اخیر</span></div>` +
     `<div class="tile"><b>${fa(all.length - down.length)} از ${fa(all.length)}</b><span>سرویس همین الان وصل است</span></div>` +
-    `<div class="tile"><b>${fa(known.filter(c => c.up24 >= 99.9).length)}</b><span>سرویس بدون هیچ قطعی در ۲۴ ساعت اخیر</span></div>`;
+    `<div class="tile"><b>${fa(all.filter(c => !DATA.incidents.some(i => i.name === c.name && i.to > DATA.at - 86400)).length)}</b><span>سرویس بدون هیچ قطعی در ۲۴ ساعت اخیر</span></div>`;
 }
 
 function list() {
@@ -244,10 +254,10 @@ function list() {
   const n = Math.min(state.range, DATA.hours), first = DATA.start + (DATA.hours - n) * 3600;
   $("#list").innerHTML = shown.map((c, k) => {
     const v = state.range === 24 ? c.up24 : c.up72, my = cuts(c.name), last = my[0];
-    const cells = c.cells.slice(-n).map((x, i) => `<u class="${tone(x)}" style="animation-delay:${(k * 30 + i * 6)}ms" data-t="${when(first + i * 3600, {weekday: "long"})} ساعت ${when(first + i * 3600, {hour: "numeric", hour12: false})}" data-v="${x === null ? "بدون داده" : pct(x)}"></u>`).join("");
+    const cells = c.cells.slice(-n).map((x, i) => `<u class="${tone(c, DATA.hours - n + i)}" style="animation-delay:${(k * 30 + i * 6)}ms" data-t="${when(first + i * 3600, {weekday: "long"})} ساعت ${when(first + i * 3600, {hour: "numeric", hour12: false})}" data-v="${x === null ? "بدون داده" : pct(x)}"></u>`).join("");
     const ava = land(c) ? `<div class="ava"><svg viewBox="0 0 30 20" preserveAspectRatio="none" aria-hidden="true">${FLAG[parts(c.name)[1]]}</svg></div>` : `<div class="ava mono">${esc(c.name.split("-")[0].slice(0, 3).toUpperCase())}</div>`;
     return `<div class="row${state.open === c.name ? " open" : ""}" style="animation-delay:${k * 35}ms" data-name="${esc(c.name)}" tabindex="0" role="button" aria-expanded="${state.open === c.name}">` +
-      `<div class="top">${ava}<div class="nm">${label(c)}</div><div class="pc ${v === null || v >= 99 ? "" : v >= 95 ? "w" : "b"}">${pct(v)}</div><span class="pill ${c.up ? "" : "b"}">${c.up ? "وصل" : "اختلال"}</span></div>` +
+      `<div class="top">${ava}<div class="nm">${label(c)}</div><div class="pc ${v === null || v >= 97 ? "" : v >= 90 ? "w" : "b"}">${pct(v)}</div><span class="pill ${c.up ? "" : "b"}">${c.up ? "وصل" : "اختلال"}</span></div>` +
       `<div class="strip">${cells}</div><div class="axis"><span dir="rtl">${state.range === 24 ? "۲۴ ساعت پیش" : "۳ روز پیش"}</span><span dir="rtl">اکنون</span></div>` +
       `<div class="more"><div><div class="facts"><div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
       `<div><b>${fa(my.length)}</b>قطعی بالای ۵ دقیقه</div><div><b>${last ? when(last.from, {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "نداشته"}</b>آخرین قطعی</div></div></div></div></div>`;

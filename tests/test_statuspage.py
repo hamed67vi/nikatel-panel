@@ -16,29 +16,28 @@ from nikatel.services import statuspage as sp
 NOW = 1_800_000_000 // 3600 * 3600 + 1800          # half past an hour
 
 
-def test_tests_that_failed_one_after_the_other_are_one_cut_and_a_few_are_not_told():
-    minute = [NOW - 600 + i * 62 for i in range(6)]
-    assert sp.cuts(minute) == [(minute[0], minute[-1] + 60, 6)]
-    assert sp.cuts(minute[:4]) == []                                                    # four failed tests: the measuring, not a cut
-    assert sp.cuts([]) == []
-    two = minute + [minute[-1] + 400 + i * 61 for i in range(5)]                         # a test passed between them: two cuts
-    assert [c[2] for c in sp.cuts(two)] == [6, 5]
-    assert sp.cuts(minute + [minute[-1] + 900]) == [(minute[0], minute[-1] + 60, 6)]     # one late failure alone is nothing
+def test_a_run_of_failed_tests_is_felt_by_how_long_it_lasted_not_by_how_many_tests_it_holds():
+    f = sp.felt
+    assert f(NOW, NOW) == 0 and f(NOW, NOW + 5) == 0                                     # one failed test (or two of the same round): the measuring, not the service
+    assert f(NOW, NOW + 115) == 0                                                        # two rounds: under three minutes, a customer does not feel it
+    assert f(NOW, NOW + 120) == 1 and f(NOW, NOW + 239) == 1                             # three to under five minutes without one passed test: a short disturbance
+    assert f(NOW, NOW + 240) == 2 and f(NOW, NOW + 7200) == 2                            # five minutes and more: a cut
+    assert sp.SHORT_SECONDS == 180 and sp.CUT_SECONDS == 300
 
 
 def test_the_document_holds_names_and_numbers_and_leaves_out_what_is_hidden():
     start = (NOW // 3600 - sp.HOURS + 1) * 3600
     hourly = {1: {start: (60, 60), NOW // 3600 * 3600: (30, 27), start - 3600: (60, 0)}, 2: {NOW // 3600 * 3600: (30, 30)}}
-    failed = {1: [NOW - 900 + i * 60 for i in range(7)]}
-    doc = sp.build(NOW, [(1, "Germany-1", "up"), (2, "Turkey-2", "down"), (3, "Nikatel-bot Germany-2", "up"), (4, "Fresh", "unknown")], hourly, {1: (1400, 1393), 2: (30, 30)}, failed, ["nikatel-bot*"])
+    runs = {1: [(NOW - 900, NOW - 900 + 6 * 60), (start - 7200, start - 7100)], 3: [(NOW - 900, NOW - 300)]}          # (one before the window, one of a hidden config: neither is told)
+    doc = sp.build(NOW, [(1, "Germany-1", "up"), (2, "Turkey-2", "down"), (3, "Nikatel-bot Germany-2", "up"), (4, "Fresh", "unknown")], hourly, {1: (1400, 1393), 2: (30, 30)}, runs, ["nikatel-bot*"])
     assert [c["name"] for c in doc["configs"]] == ["Germany-1", "Turkey-2", "Fresh"]
     g, t, f = doc["configs"]
     assert g["up"] is True and g["up24"] == 99.5 and g["up72"] == round(100 * 87 / 90, 2) and len(g["cells"]) == sp.HOURS          # (the hour before the window is not counted)
     assert g["cells"][0] == 100.0 and g["cells"][-1] == 90.0 and g["cells"][1] is None
-    assert t["up"] is False and t["up24"] == 100.0 and f == {"name": "Fresh", "up": True, "up24": None, "up72": None, "cells": [None] * sp.HOURS}
+    assert t["up"] is False and t["up24"] == 100.0 and f == {"name": "Fresh", "up": True, "up24": None, "up72": None, "cells": [None] * sp.HOURS, "marks": [None] * sp.HOURS}
     assert doc["incidents"] == [{"name": "Germany-1", "from": NOW - 900, "to": NOW - 900 + 6 * 60 + 60, "min": 7}]
     assert doc["at"] == NOW and doc["hours"] == sp.HOURS and doc["start"] == start
-    assert set(doc) == {"at", "hours", "start", "configs", "incidents"} and all(set(c) == {"name", "up", "up24", "up72", "cells"} for c in doc["configs"])
+    assert set(doc) == {"at", "hours", "start", "configs", "incidents"} and all(set(c) == {"name", "up", "up24", "up72", "cells", "marks"} for c in doc["configs"])
     assert sp.text_of(doc).startswith("window.NK_STATUS={") and sp.text_of(doc).endswith(";\n")
     assert sp.hidden("TCP-1", ["tcp-?"]) and not sp.hidden("TCP-10", ["tcp-?"]) and not sp.hidden("Germany-1", [])
 
@@ -184,3 +183,57 @@ def test_the_page_reads_its_document_every_minute_and_does_not_stay_green_when_i
     assert set(re.findall(r'url\("([^"]+)"\)', html)) == set(sp.FONTS) and all(f.is_file() for f in sp.FONTS.values())      # its font: the two files written beside it
     assert "const FLAG = {" in html and "🇩🇪" not in html                                         # the flags are drawn in the page (Windows has no flag emoji)
     assert len(base64.b64encode(html.encode())) < 150_000                                       # it fits the action that writes it
+
+
+def test_an_hour_is_marked_by_what_a_customer_would_feel_not_by_every_missed_test():
+    """(1.69.370; the owner, 2026-12-22: "when it is yellow the customer thinks it is cut - no yellow for the small things he does not notice".) One or two missed tests, also several spread over an
+    hour, leave the hour healthy; three or four minutes without one passed test are a short disturbance; five and more a cut; and an hour in which fewer than 85 % passed is a disturbance however the
+    misses were spread."""
+    start = (NOW // 3600 - sp.HOURS + 1) * 3600
+    h = [start + i * 3600 for i in range(sp.HOURS)]
+    hourly = {1: {h[0]: (60, 54), h[1]: (60, 57), h[2]: (60, 55), h[3]: (60, 50), h[4]: (60, 58), h[5]: (60, 56), h[6]: (60, 60)}}
+    one = lambda t: (t, t)
+    runs = {1: [one(h[0] + m * 60) for m in (3, 9, 15, 21, 27, 33)]                 # six misses spread over the hour: 90 %, nobody felt it
+               + [(h[1] + 10 * 60, h[1] + 12 * 60)]                                 # three minutes without a passed test
+               + [(h[2] + 20 * 60, h[2] + 24 * 60)]                                 # five minutes
+               + [one(h[3] + m * 120) for m in range(10)]                           # every second test for twenty minutes: 83 % of the hour
+               + [(h[4] + 58 * 60, h[5] + 60)]}                                     # four minutes across the turn of an hour: both hours
+    doc = sp.build(NOW, [(1, "Germany-1", "up")], hourly, {1: (420, 390)}, runs, [])
+    c = doc["configs"][0]
+    assert c["marks"][:8] == [0, 1, 2, 1, 1, 1, 0, None] and c["cells"][:4] == [90.0, 95.0, 91.7, 83.3]
+    assert [(i["from"], i["to"], i["min"]) for i in doc["incidents"]] == [(h[2] + 20 * 60, h[2] + 25 * 60, 5)]          # only the cut is listed; the short ones colour their hour and nothing more
+    assert sp.LOW_PCT == 85.0
+
+
+def test_a_run_is_failed_tests_with_no_passed_one_between_however_unevenly_they_were_taken(monkeypatch):
+    """The samples do not come once a minute: two of one round lie seconds apart, the next round up to two minutes later (measured on the live panel). 1.69.369 went by the DISTANCE of failed tests and
+    read every second test failing as one long cut, and missed a real one whose tests lay 115 seconds apart."""
+    w = _world(monkeypatch)
+    t0 = NOW - 20 * 3600
+
+    with session() as db:
+        c = Config(name="Uneven", slug="un", port=11009, enabled=True, status="up", meta={})
+        db.add(c)
+        db.flush()
+        plan = [(0, True), (60, False), (65, False), (180, False), (185, False), (300, False), (305, False), (420, False), (480, True),          # 60 .. 420 with no passed test: 420 s, a cut
+                (3600, False), (3660, True), (3720, False), (3780, True), (3840, False), (3900, True),                                            # every second test: three single misses, nothing
+                (7200, False), (7205, False), (7315, False), (7320, False), (7380, True),                                                         # 7200 .. 7320: 180 s, a short disturbance
+                (10800, False), (10805, False), (10860, True)] + [(10920 + i * 60, True) for i in range(12)]                                      # two of one round in a healthy hour: nothing
+
+        for off, up in plan:
+            db.add(ConfigSample(config_id=c.id, ts=t0 + off, up=up, ping_ms=None if not up else 500.0))
+
+    doc = sp.collect(NOW, hide=["Germany-1", "Nikatel-bot*"])
+    assert [x["name"] for x in doc["configs"]] == ["Uneven"]
+    assert doc["incidents"] == [{"name": "Uneven", "from": t0 + 60, "to": t0 + 480, "min": 7}]
+    marks = doc["configs"][0]["marks"]
+    i0 = (t0 // 3600 * 3600 - doc["start"]) // 3600
+    assert marks[i0:i0 + 4] == [2, 1, 1, 0] and doc["configs"][0]["cells"][i0 + 1] == 50.0          # (hour two: half of its six tests failed - under 85 %, however they were spread)
+    assert w["wrote"] == []
+
+
+def test_the_page_colours_by_the_marks_and_knows_a_document_without_them():
+    html = sp.PAGE.read_text(encoding="utf-8")
+    assert 'Array.isArray(c.marks)' in html and 'tone(c, DATA.hours - n + i)' in html and "const LOW = 85;" in html
+    assert "اختلال کوتاه (۳ تا ۴ دقیقه)" in html and "قطعی (۵ دقیقه یا بیشتر)" in html
+    assert "c.up24 >= 99.9" not in html                                                     # "without any cut" is counted from the cuts, not from a share of 99.9 %

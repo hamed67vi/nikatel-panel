@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.370 - The status page colours an hour by what a customer would feel
+
+> به زبان ساده: در صفحهٔ وضعیت، هر آزمایش ناموفق کوچک یک خانه را زرد می‌کرد و مشتری فکر می‌کرد قطعی بوده. حالا خانه فقط وقتی زرد می‌شود که سه تا چهار دقیقه هیچ آزمایشی موفق نبوده، و قرمز وقتی پنج دقیقه یا بیشتر. اختلال‌های ریزی که مشتری حس نمی‌کند سبز می‌مانند.
+> In short: on the status page every small failed test turned an hour amber, and a customer read that as a cut. An hour is now amber only when no test passed for three to four minutes, red from five; the small things a customer does not feel stay green.
+
+The owner, 2026-12-22, with a picture of a strip full of amber cells: "when it is yellow the customer thinks it is cut - no yellow for the small disturbances he does not notice."
+
+- **The colour of an hour** is no longer the share of its passed tests (green from 98 %, amber from 90 %). The document carries `marks` beside `cells`: 0 healthy, 1 a short disturbance, 2 a cut, from the RUNS of failed tests - the time without one passed test (`statuspage.felt`: amber from 180 seconds, red from 300). One or two missed tests, also several of them spread over an hour, leave the hour green: open connections go on through them. The one exception is an hour in which fewer than 85 % of the tests passed, however they were spread. On the live data of three days: 174 amber hours became 24, 78 red ones 56.
+- **A run is found as what it is** - failed tests with no passed one between them, read by the database in one grouped query - not by the distance of failed tests in time. 1.69.369 took failed tests within 150 seconds of each other for one cut; the samples are not that regular (two of one round lie seconds apart, the next round up to two minutes later), so every second test failing read as one long cut and a real one with its tests 115 seconds apart was missed. The list of cuts is now cuts of five minutes and more, measured the same way.
+- **The page**: colours by `marks` (a document of an older panel, without them, is coloured from its list of cuts and the 85 %), the legend says what the colours mean («اختلال کوتاه (۳ تا ۴ دقیقه)», «قطعی (۵ دقیقه یا بیشتر)»), "services without any cut in 24 hours" is counted from the cuts instead of from a share of 99.9 %, and the percentage of a row turns amber under 97 % (it was 99 %).
+- Nothing is limited for customers; the page still shows every real cut.
+
 ## 1.69.369 - A public status page of the configs
 
 > به زبان ساده: حالا می‌شود یک صفحهٔ «وضعیت سرویس‌ها» برای مشتری داشت. پنل هر دقیقه نتیجهٔ آزمایش کانفیگ‌ها را در یک فایل کوچک می‌نویسد و کنار یک صفحهٔ فارسی شیک روی سرور وب خودتان می‌گذارد. فقط اسم سرویس و درصد در آن است، نه آدرس و نه اسم سرور. تا خودتان روشن نکنید خاموش است.
