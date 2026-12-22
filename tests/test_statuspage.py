@@ -29,15 +29,15 @@ def test_the_document_holds_names_and_numbers_and_leaves_out_what_is_hidden():
     start = (NOW // 3600 - sp.HOURS + 1) * 3600
     hourly = {1: {start: (60, 60), NOW // 3600 * 3600: (30, 27), start - 3600: (60, 0)}, 2: {NOW // 3600 * 3600: (30, 30)}}
     runs = {1: [(NOW - 900, NOW - 900 + 6 * 60), (start - 7200, start - 7100)], 3: [(NOW - 900, NOW - 300)]}          # (one before the window, one of a hidden config: neither is told)
-    doc = sp.build(NOW, [(1, "Germany-1", "up"), (2, "Turkey-2", "down"), (3, "Nikatel-bot Germany-2", "up"), (4, "Fresh", "unknown")], hourly, {1: (1400, 1393), 2: (30, 30)}, runs, ["nikatel-bot*"])
+    doc = sp.build(NOW, [(1, "Germany-1", "up"), (2, "Turkey-2", "down"), (3, "Nikatel-bot Germany-2", "up"), (4, "Fresh", "unknown")], hourly, {1: (1400, 1393), 2: (30, 30)}, runs, ["nikatel-bot*"], ms={1: 84.6, 2: None, 3: 40.0})
     assert [c["name"] for c in doc["configs"]] == ["Germany-1", "Turkey-2", "Fresh"]
     g, t, f = doc["configs"]
     assert g["up"] is True and g["up24"] == 99.5 and g["up72"] == round(100 * 87 / 90, 2) and len(g["cells"]) == sp.HOURS          # (the hour before the window is not counted)
     assert g["cells"][0] == 100.0 and g["cells"][-1] == 90.0 and g["cells"][1] is None
-    assert t["up"] is False and t["up24"] == 100.0 and f == {"name": "Fresh", "up": True, "up24": None, "up72": None, "cells": [None] * sp.HOURS, "marks": [None] * sp.HOURS}
+    assert t["up"] is False and t["up24"] == 100.0 and f == {"name": "Fresh", "up": True, "up24": None, "up72": None, "cells": [None] * sp.HOURS, "marks": [None] * sp.HOURS, "ms": None} and g["ms"] == 85 and t["ms"] is None
     assert doc["incidents"] == [{"name": "Germany-1", "from": NOW - 900, "to": NOW - 900 + 6 * 60 + 60, "min": 7}]
     assert doc["at"] == NOW and doc["hours"] == sp.HOURS and doc["start"] == start
-    assert set(doc) == {"at", "hours", "start", "configs", "incidents"} and all(set(c) == {"name", "up", "up24", "up72", "cells", "marks"} for c in doc["configs"])
+    assert set(doc) == {"at", "hours", "start", "configs", "incidents"} and all(set(c) == {"name", "up", "up24", "up72", "cells", "marks", "ms"} for c in doc["configs"])
     assert sp.text_of(doc).startswith("window.NK_STATUS={") and sp.text_of(doc).endswith(";\n")
     assert sp.hidden("TCP-1", ["tcp-?"]) and not sp.hidden("TCP-10", ["tcp-?"]) and not sp.hidden("Germany-1", [])
 
@@ -237,3 +237,30 @@ def test_the_page_colours_by_the_marks_and_knows_a_document_without_them():
     assert 'Array.isArray(c.marks)' in html and 'tone(c, DATA.hours - n + i)' in html and "const LOW = 85;" in html
     assert "اختلال کوتاه (۳ تا ۴ دقیقه)" in html and "قطعی (۵ دقیقه یا بیشتر)" in html
     assert "c.up24 >= 99.9" not in html                                                     # "without any cut" is counted from the cuts, not from a share of 99.9 %
+
+
+def test_the_delay_of_a_service_is_the_round_trip_of_the_tunnel_it_rides_and_nothing_when_it_rides_none(monkeypatch):
+    """(1.69.371; the owner, 2026-12-22: "show the ping in this part too" - the real delay of the route, not the time of the config test, which is a whole new connection and several times as much.)"""
+    from nikatel.models import Tunnel, TunnelCheck
+
+    w = _world(monkeypatch)
+
+    with session() as db:
+        fx = Server(name="DEX", host="203.0.113.70", role="foreign", online=True, enabled=True)
+        db.add(fx)
+        db.flush()
+        t = Tunnel(name="de-ir1", type="backhaul", transport="tcpmux", iran_server_id=w["ir"], foreign_server_id=fx.id, state="up", enabled=True, forwarded_ports=[11423])
+        db.add(t)
+        db.flush()
+        db.get(Config, 1)          # (the two configs of the world: one is given the label of the tunnel, the other rides nothing the panel knows)
+        g = db.query(Config).filter_by(name="Germany-1").one()
+        g.tunnel = "de-ir1"
+
+        for i, (ok, rtt) in enumerate([(True, 80.0), (True, 90.0), (True, 88.0), (False, None), (True, 5000.0)]):
+            db.add(TunnelCheck(tunnel_id=t.id, ts=NOW - 600 - i * 60 if i < 4 else NOW - 3 * 3600, ok=ok, rtt_ms=rtt, error=""))          # (the last one is older than the hour: not counted)
+
+    doc = sp.collect(NOW, hide=[])
+    by = {c["name"]: c for c in doc["configs"]}
+    assert by["Germany-1"]["ms"] == 86 and by["Nikatel-bot Germany-2"]["ms"] is None
+    html = sp.PAGE.read_text(encoding="utf-8")
+    assert "پینگ مسیر" in html and "c.ms ?" in html and "چند برابر این عدد است" in html

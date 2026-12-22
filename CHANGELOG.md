@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.371 - The status page shows the delay of the route of a service
+
+> به زبان ساده: در صفحهٔ وضعیت، وقتی ردیف یک سرویس را باز می‌کنید «پینگ مسیر» هم دیده می‌شود. این عدد تأخیر واقعی شبکه تا سرور مقصد است، مثلاً آلمان حدود ۸۵ و ترکیه حدود ۳۵ میلی‌ثانیه. سرویس‌هایی که tunnel ندارند این عدد را ندارند.
+> In short: the row of a service on the status page, when opened, also shows the delay of its route - the real network delay to the server abroad (Germany about 85 ms, Turkey about 35). Services that ride no tunnel of ours have none.
+
+The owner, 2026-12-22, with a picture of the four facts of an opened row: "show the ping in this part too" - and of the two numbers that could be shown he picked the real delay of the route.
+
+- **Which number.** Not the time of the config test: that is a whole new connection (three round trips and more, 450 to 900 ms) and is what the apps show. The page shows the mean round trip, over the last hour, of the tunnel the config rides (`ms` in the document; the placement is the Doctor's own, `userq._placement`, so a config that cannot be placed for sure has no number). On the live data 18 of 27 services have one: every country and the two AI services; the services behind a CDN and the direct ones ride no tunnel of ours.
+- **The page**: «پینگ مسیر ۸۵ میلی‌ثانیه» as the first fact of an opened row (full width on a phone), nothing where the number is not known, and one more line at the foot: the delay of the route is the real network delay, the number an app shows is the time of building a whole connection and several times as much.
+- Nothing is limited for customers; no new test traffic (the checks of the tunnels the panel already keeps).
+
 ## 1.69.370 - The status page colours an hour by what a customer would feel
 
 > به زبان ساده: در صفحهٔ وضعیت، هر آزمایش ناموفق کوچک یک خانه را زرد می‌کرد و مشتری فکر می‌کرد قطعی بوده. حالا خانه فقط وقتی زرد می‌شود که سه تا چهار دقیقه هیچ آزمایشی موفق نبوده، و قرمز وقتی پنج دقیقه یا بیشتر. اختلال‌های ریزی که مشتری حس نمی‌کند سبز می‌مانند.

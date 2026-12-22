@@ -114,9 +114,10 @@
   .more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
   .row.open .more { grid-template-rows: 1fr; }
   .more > div { overflow: hidden; }
-  .facts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--line); }
+  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; padding-top: 12px; margin-top: 10px; border-top: 1px solid var(--line); }
   .facts div { font-size: 12px; color: var(--soft); line-height: 1.5; }
   .facts b { display: block; color: var(--ink); font-size: 14.5px; }
+  .facts b small { font-size: 11.5px; font-weight: 500; color: var(--soft); }
 
   .legend { display: flex; gap: 14px; flex-wrap: wrap; color: var(--soft); font-size: 12.5px; margin: 12px 4px 0; }
   .legend u { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-inline-end: 5px; text-decoration: none; }
@@ -147,7 +148,7 @@
     .hero h1 { font-size: 21px; } .pulse { width: 50px; height: 50px; }
     .tiles { grid-template-columns: 1fr 1fr; } .tiles .tile:first-child { grid-column: span 2; }
     .ctl { margin-top: 22px; flex-direction: column; align-items: stretch; } .seg button { padding: 7px 8px; }
-    .facts { grid-template-columns: 1fr 1fr; } .steps { grid-template-columns: 1fr; }
+    .facts { grid-template-columns: 1fr 1fr; } .facts .wide { grid-column: span 2; } .steps { grid-template-columns: 1fr; }
     .strip { height: 26px; gap: 1.5px; }
   }
   @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
@@ -178,7 +179,7 @@
       <p>یعنی سرویس از سمت ما سالم است و مشکل از اینترنت یا برنامهٔ شماست. این سه کار را به ترتیب انجام دهید:</p>
       <div class="steps"><div><b>۱</b>اشتراک را در برنامه به‌روز کنید.</div><div><b>۲</b>یک سرویس دیگر از فهرست را امتحان کنید.</div><div><b>۳</b>اینترنت را بین وای‌فای و سیم‌کارت عوض کنید.</div></div>
     </section>
-    <p class="foot">هر سرویس هر یک دقیقه از دو نقطهٔ جدا داخل ایران امتحان می‌شود.<br>در هر امتحان از داخل همان سرویس یک صفحهٔ واقعی اینترنت باز می‌شود.</p>
+    <p class="foot">هر سرویس هر یک دقیقه از دو نقطهٔ جدا داخل ایران امتحان می‌شود.<br>در هر امتحان از داخل همان سرویس یک صفحهٔ واقعی اینترنت باز می‌شود.<br>«پینگ مسیر» تأخیر واقعی شبکه تا سرور مقصد است. عددی که برنامه‌ها نشان می‌دهند زمان ساختن یک اتصال کامل است و چند برابر این عدد است.</p>
   </div>
 </main>
 <div class="tip" id="tip"></div>
@@ -259,7 +260,7 @@ function list() {
     return `<div class="row${state.open === c.name ? " open" : ""}" style="animation-delay:${k * 35}ms" data-name="${esc(c.name)}" tabindex="0" role="button" aria-expanded="${state.open === c.name}">` +
       `<div class="top">${ava}<div class="nm">${label(c)}</div><div class="pc ${v === null || v >= 97 ? "" : v >= 90 ? "w" : "b"}">${pct(v)}</div><span class="pill ${c.up ? "" : "b"}">${c.up ? "وصل" : "اختلال"}</span></div>` +
       `<div class="strip">${cells}</div><div class="axis"><span dir="rtl">${state.range === 24 ? "۲۴ ساعت پیش" : "۳ روز پیش"}</span><span dir="rtl">اکنون</span></div>` +
-      `<div class="more"><div><div class="facts"><div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
+      `<div class="more"><div><div class="facts">${c.ms ? `<div class="wide"><b>${fa(c.ms)} <small>میلی‌ثانیه</small></b>پینگ مسیر</div>` : ""}<div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
       `<div><b>${fa(my.length)}</b>قطعی بالای ۵ دقیقه</div><div><b>${last ? when(last.from, {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "نداشته"}</b>آخرین قطعی</div></div></div></div></div>`;
   }).join("") || `<div class="empty" style="border:0">در این گروه سرویسی نیست.</div>`;
   const inc = DATA.incidents.filter(x => x.from >= DATA.at - state.range * 3600 && shown.some(c => c.name === x.name));

@@ -6,7 +6,7 @@ A customer who says "it keeps cutting" cannot be shown the panel. What the panel
 witness on another network confirms a failure, and the answers are in `config_samples`. This module turns them into one small document and puts it on a web server of the owner's, beside a page that
 draws it:
 
-  data.js      window.NK_STATUS = {at, hours, start, configs: [{name, up, up24, up72, cells, marks}], incidents: [{name, from, to, min}]}   - written every minute
+  data.js      window.NK_STATUS = {at, hours, start, configs: [{name, up, up24, up72, cells, marks, ms}], incidents: [{name, from, to, min}]}   - written every minute
   index.html   nikatel/statuspage.html as it is                                                                                      - written when it changed (a new version of the panel)
   vazirmatn-arabic.woff2, vazirmatn-latin.woff2   the font of the page (the two files the panel's own pages use)                   - written with the page; the page loads nothing from anywhere else
 
@@ -31,7 +31,7 @@ from .. import jobs
 from ..config import get_settings
 from ..db import session
 from ..log import get_logger
-from ..models import Config, ConfigSample, Server
+from ..models import Config, ConfigSample, Server, TunnelCheck
 from ..ssh import Node, SSHError, run_action
 from . import settings as st
 from .events import emit
@@ -43,6 +43,9 @@ CUT_SECONDS = 300            # (1.69.370; the owner, 2026-12-22: "when it is yel
                              # which it is a cut: its hours red, and a line in the list ...
 SHORT_SECONDS = 180          # ... and from which it is a short disturbance: its hours amber. Anything shorter - one or two missed tests, also several of them spread over an hour - is what a customer
                              # does not feel (his open connections go on) and leaves the hour healthy ...
+PING_OVER = 3600             # (1.69.371; the owner, 2026-12-22: "show the ping in this part too", and of the two numbers he picked "the real delay of the route") the delay of a service = the
+                             # mean round trip over the tunnel it rides, over the checks of this long that answered. It is NOT the time of the config test (a whole new connection: three round trips
+                             # and more) - that number is three to six times this one and is what the apps show; the page says so in a line. A service that rides no tunnel of ours has none.
 LOW_PCT = 85.0               # ... unless fewer than this share of the tests of the hour passed, however they were spread: that many misses he does feel.
                              # (1.69.369 counted failed tests by their distance in TIME - "five within 150 seconds of each other". The samples are not that regular: two of one round lie seconds apart, the
                              # next round up to two minutes later; every second test failing read as one long cut, and a real one was missed. A run is now what it is: failed tests with no passed one between.)
@@ -76,10 +79,10 @@ def _pct(n: int, up: int) -> float | None:
     return round(100.0 * up / n, 2) if n else None
 
 
-def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict, runs: dict, hide: list[str], hours: int = HOURS) -> dict:
+def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict, runs: dict, hide: list[str], hours: int = HOURS, ms: dict | None = None) -> dict:
     """Pure: the document of the page (`cells`: the share of passed tests of each hour; `marks`: what a customer would have felt in it - 0 nothing, 1 a short disturbance, 2 a cut). `configs`: (id, name,
     status); `hourly`: config id -> {start of the hour -> (tests, passed)}; `day`: config id -> (tests, passed) of the last 24 hours; `runs`: config id -> [(first, last)], the times of the first and the
-    last test of every run of failed tests (no passed test between them). Only names and numbers leave this function."""
+    last test of every run of failed tests (no passed test between them); `ms`: config id -> the delay of its route in milliseconds (None or missing: not known). Only names and numbers leave this function."""
     start = (now // 3600 - hours + 1) * 3600
     items, incidents = [], []
 
@@ -106,7 +109,8 @@ def build(now: int, configs: list[tuple[int, str, str]], hourly: dict, day: dict
         marks = [None if c is None else max(hit.get(h, 0), 1 if c < LOW_PCT else 0) for h, c in zip(range(start, start + hours * 3600, 3600), cells)]
         n72 = sum(v[0] for h, v in mine.items() if h >= start)
         u72 = sum(v[1] for h, v in mine.items() if h >= start)
-        items.append({"name": name, "up": status != "down", "up24": _pct(*(day.get(cid) or (0, 0))), "up72": _pct(n72, u72), "cells": [None if c is None else round(c, 1) for c in cells], "marks": marks})
+        items.append({"name": name, "up": status != "down", "up24": _pct(*(day.get(cid) or (0, 0))), "up72": _pct(n72, u72), "cells": [None if c is None else round(c, 1) for c in cells], "marks": marks,
+                      "ms": round(float(ms[cid])) if ms and ms.get(cid) else None})
 
     incidents.sort(key=lambda x: (-x["from"], x["name"]))
     return {"at": int(now), "hours": hours, "start": start, "configs": items, "incidents": incidents[:200]}
@@ -160,7 +164,15 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
         for cid, a, b in db.execute(select(seen.c.c, func.min(seen.c.ts), func.max(seen.c.ts)).where(seen.c.up.is_(False)).group_by(seen.c.c, seen.c.g)):
             runs.setdefault(cid, []).append((int(a), int(b)))
 
-    return build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide)
+        # the delay of the route: which tunnel each config rides (the placement the Doctor itself uses; a config that cannot be placed for sure has no number) and the mean round trip of that tunnel
+        from . import userq  # (here, not at the top: userq reads half the panel)
+
+        cfgs, place = userq._placement(db)
+        rtt = {tid: float(v) for tid, v in db.execute(select(TunnelCheck.tunnel_id, func.avg(TunnelCheck.rtt_ms)).where(TunnelCheck.ts > now - PING_OVER, TunnelCheck.ts <= now, TunnelCheck.ok.is_(True),
+                                                                                                                 TunnelCheck.rtt_ms.is_not(None)).group_by(TunnelCheck.tunnel_id)) if v}
+        ms = {c.id: rtt.get(place[c.name]["tunnel"]) for c in cfgs if c.name in place}
+
+    return build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide, ms=ms)
 
 
 def _server(server_id: int) -> dict | None:
