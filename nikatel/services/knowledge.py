@@ -15,6 +15,7 @@ in all transports; the first priority is uptime and a high speed for every user"
 The pure helpers (`merge`, `verdict`, `ranked`, `blocked`, `poor`, `due_kinds`, `candidates`, `in_window`) carry the decisions and are tested."""
 from __future__ import annotations
 
+import copy
 import threading
 import time
 
@@ -851,8 +852,18 @@ def _doc() -> dict:
     return d
 
 
+def _view() -> dict:
+    """The document for READING (settings.peek: parsed once and shared until it changes - it is 2 MB, 20 ms to parse, and the standby and the weather asked for it for every tunnel, every few seconds:
+    the largest single cost of the panel, py-spy 2026-12-22). Never change what it gives: `pair()` hands out a copy of its slice."""
+    return st.peek("knowledge")
+
+
+def _pairs() -> dict:
+    return _view().get("pairs") or {}
+
+
 def pair(iran_id: int, foreign_id: int) -> dict:
-    return dict(_doc()["pairs"].get(pair_key(iran_id, foreign_id)) or {})
+    return copy.deepcopy(_pairs().get(pair_key(iran_id, foreign_id)) or {})
 
 
 def record(iran_id: int, foreign_id: int, r: dict, measure: str, now: int | None = None) -> None:
@@ -953,7 +964,7 @@ def playbook(iran_id: int, foreign_id: int, cause: str, now: int | None = None) 
     """What healed this pair the last time this cause came up: {"kind", "step", "at", "n" (how many times that kind healed it), "secs"}; {} when nothing did (within PLAYBOOK_DAYS)."""
     now = now or int(time.time())
     key = pair_key(iran_id, foreign_id)
-    rows = [e for e in reversed(list(_doc().get("incidents") or [])) if e.get("pair") == key and e.get("cause") == cause and e.get("healed") and e.get("kind") and now - int(e.get("at") or 0) <= PLAYBOOK_DAYS * 86400]
+    rows = [e for e in reversed(list(_view().get("incidents") or [])) if e.get("pair") == key and e.get("cause") == cause and e.get("healed") and e.get("kind") and now - int(e.get("at") or 0) <= PLAYBOOK_DAYS * 86400]
 
     if not rows:
         return {}
@@ -965,14 +976,14 @@ def cut_before(iran_id: int, foreign_id: int, causes: tuple | list, now: int | N
     """Was this pair cut for one of these causes in the last `days` days? (A pair whose route was filtered a week ago needs no restart tried first: the Doctor goes straight to the type that connected.)"""
     now = now or int(time.time())
     key = pair_key(iran_id, foreign_id)
-    return any(e.get("pair") == key and e.get("cause") in causes and now - int(e.get("at") or 0) <= days * 86400 for e in (_doc().get("incidents") or []))
+    return any(e.get("pair") == key and e.get("cause") in causes and now - int(e.get("at") or 0) <= days * 86400 for e in (_view().get("incidents") or []))
 
 
 def repeats(iran_id: int, foreign_id: int, now: int | None = None, days: int = 7) -> int:
     """How many times this pair was cut in the last `days` days (a tunnel that is cut again and again is the one that gets a standby)."""
     now = now or int(time.time())
     key = pair_key(iran_id, foreign_id)
-    return sum(1 for e in (_doc().get("incidents") or []) if e.get("pair") == key and now - int(e.get("at") or 0) <= days * 86400)
+    return sum(1 for e in (_view().get("incidents") or []) if e.get("pair") == key and now - int(e.get("at") or 0) <= days * 86400)
 
 
 def sibling_kinds(iran_id: int, foreign_id: int, now: int | None = None) -> list[str]:
@@ -980,7 +991,7 @@ def sibling_kinds(iran_id: int, foreign_id: int, now: int | None = None) -> list
     the best guess for a pair nobody tested."""
     count: dict[str, int] = {}
 
-    for key, p in _doc()["pairs"].items():
+    for key, p in _pairs().items():
         i, f = (int(x) for x in key.split(":"))
 
         if f != foreign_id or i == iran_id:
@@ -1255,7 +1266,7 @@ def cousin_worsts(doc_pairs: dict | None, iran_id: int, foreign_id: int, now: in
 
 def cousins(iran_id: int, foreign_id: int, now: int) -> dict[str, dict]:
     """What the other Iran servers' pairs to this foreign server proved of each kind (`cousin_worsts` on the kept memory)."""
-    return cousin_worsts(_doc()["pairs"], iran_id, foreign_id, now)
+    return cousin_worsts(_pairs(), iran_id, foreign_id, now)
 
 
 def _passed_fulls(e: dict | None, now: int) -> list[float]:

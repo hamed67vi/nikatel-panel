@@ -57,7 +57,23 @@ MIGRATIONS: list[tuple[int, str, list[str] | Callable[[Session], None]]] = [
     (23, "commander_runs table (created by create_all)", []),
     (24, "field_runs table (created by create_all)", []),
     (25, "events: outcome / detail / actor / op columns - the permanent log (failed and unfinished operations, errors, who did it)", lambda db: _events_log_columns(db)),
+    (26, "settings_rev: the database counts every change of a settings document (a trigger), so a parsed document can be kept until it really changes", lambda db: _settings_rev(db)),
 ]
+
+
+SETTINGS_REV_SQL = (
+    "CREATE TABLE IF NOT EXISTS settings_rev (key VARCHAR(32) NOT NULL PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TRIGGER IF NOT EXISTS settings_rev_ins AFTER INSERT ON settings BEGIN INSERT OR IGNORE INTO settings_rev (key, rev) VALUES (NEW.key, 0); UPDATE settings_rev SET rev = rev + 1 WHERE key = NEW.key; END",
+    "CREATE TRIGGER IF NOT EXISTS settings_rev_upd AFTER UPDATE ON settings BEGIN INSERT OR IGNORE INTO settings_rev (key, rev) VALUES (NEW.key, 0); UPDATE settings_rev SET rev = rev + 1 WHERE key = NEW.key; END",
+    "CREATE TRIGGER IF NOT EXISTS settings_rev_del AFTER DELETE ON settings BEGIN INSERT OR IGNORE INTO settings_rev (key, rev) VALUES (OLD.key, 0); UPDATE settings_rev SET rev = rev + 1 WHERE key = OLD.key; END",
+)
+
+
+def _settings_rev(db: Session) -> None:
+    """Every write of a row of `settings` - by `settings.put`, by a restore, by another process - raises the number of its key in `settings_rev`. `settings.peek` asks for that number (a few microseconds)
+    instead of parsing a 2 MB document again to learn that nothing changed."""
+    for stmt in SETTINGS_REV_SQL:
+        db.execute(text(stmt))
 
 
 def _events_log_columns(db: Session) -> None:

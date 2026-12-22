@@ -3,6 +3,7 @@ can be tested without a server."""
 from __future__ import annotations
 
 import math
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -30,6 +31,53 @@ def _sample_failed(server_id: int, name: str, host: str, err) -> None:
 
 
 KEEP_SAMPLES_SECONDS = 7 * 86400
+OWN_CPU_MIN = 20          # seconds between two looks at the panel server's own counters before their difference is used
+_OWN: dict = {"ip": None, "stat": None}
+
+
+def _own_address() -> str:
+    """The address this machine goes out with (no packet is sent: a UDP socket is only pointed at a test address)."""
+    if _OWN["ip"] is None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+                sk.connect(("192.0.2.1", 9))
+                _OWN["ip"] = sk.getsockname()[0]
+        except OSError:
+            _OWN["ip"] = ""
+
+    return _OWN["ip"]
+
+
+def _own_counters() -> tuple[float, float] | None:
+    """(all the CPU time, the idle part) of this machine since it started, in ticks."""
+    try:
+        with open("/proc/stat") as f:
+            parts = f.readline().split()
+
+        nums = [float(x) for x in parts[1:9]]
+        return sum(nums), nums[3] + nums[4]
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _own_cpu(host: str, facts: dict) -> None:
+    """The row of the server the panel itself runs on: its CPU is the AVERAGE since the last sample, read from this machine's own counters. The script measures three one-second windows, and it runs at the very
+    moment the panel asks every server at once - for its own server that second is the panel's busiest of the two minutes, and the row read 100 % on a machine that is three quarters idle (2026-12-22)."""
+    if not host or host != _own_address():
+        return
+
+    cur, now = _own_counters(), time.time()
+    prev = _OWN["stat"]
+
+    if cur is None:
+        return
+
+    _OWN["stat"] = (now, cur[0], cur[1])
+
+    if prev is None or now - prev[0] < OWN_CPU_MIN or cur[0] - prev[1] <= 0:
+        return
+
+    facts["cpu"] = round(max(0.0, min(100.0, ((cur[0] - prev[1]) - (cur[1] - prev[2])) * 100.0 / (cur[0] - prev[1]))), 1)
 
 
 def parse_facts(out: str) -> dict:
@@ -221,6 +269,9 @@ def sample_server(server_id: int) -> None:
 
     if failure is None:
         _SAMPLE_FAILING.discard(server_id)
+
+        if facts is not None:
+            _own_cpu(host, facts)
 
     with session() as db:
         srv = db.get(Server, server_id)

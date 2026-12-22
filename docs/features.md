@@ -371,3 +371,11 @@ A reboot of the cut server takes the rules away; the job puts them again while i
 
 `GET /api/detour` shows what stands, `PUT /api/detour` `{"on": false}` ends every detour within a minute, `POST /api/detour/{server_id}/off` ends one by hand. The cost: the bytes cross Iran twice. The
 forwarding switch of the kernel (`net.ipv4.ip_forward`) is turned on when it was off and stays on.
+
+## What keeps the panel light (1.69.367)
+
+Three things, found with a profiler on the live panel (see the changelog of 1.69.367 for the numbers):
+
+- **Settings documents are parsed once.** `settings.peek(key)` is for code that only reads: the parsed document is shared and kept until the row changes. The database counts the writes of every row (`settings_rev`, kept by triggers), so a write by anybody is seen at the next look, one second later at the most; `settings.put` in the same process is seen at once. Never change what `peek` gives - hand on a copy of the slice. `settings.get` still gives a private copy and parses every time: use it to change a document, not in a loop.
+- **The light channel.** `ssh.run_light` (the polls of every few seconds) uses one open `ssh ... bash -s` per server instead of a process per poll, and falls back to a process of its own whenever the channel is busy, broken or the server is behind a jump. `ssh.light_channels(False)` closes them all; they are only on inside the running panel.
+- **The panel server's own CPU** in the Servers table is its average since the last sample (`facts._own_cpu`), because the sample script runs in the panel's busiest second.

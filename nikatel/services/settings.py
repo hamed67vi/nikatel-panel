@@ -8,7 +8,9 @@ import threading
 import time
 from typing import Any
 
-from ..db import generation, session
+from sqlalchemy.exc import SQLAlchemyError
+
+from ..db import engine, generation, session
 from ..models import Setting
 
 DEFAULTS: dict[str, dict[str, Any]] = {
@@ -162,27 +164,54 @@ def get(key: str) -> dict:
         return merged
 
 
-PEEK_TTL = 1.0          # seconds a document read with peek() is kept
-_PEEKED: dict[tuple[int, str], tuple[float, dict, int]] = {}          # (which database, key) -> (read at, the document, the version of the key then)
+PEEK_TTL = 1.0          # seconds a document read with peek() is served without a look at the database
+_PEEKED: dict[tuple[int, str], tuple[float, dict, int, int | None]] = {}          # (which database, key) -> (looked at, the document, the version of the key then, the revision of its row then)
 _VERSION: dict[str, int] = {}          # raised by put() AFTER its commit: a document read before that is never served again
+_NO_REV: set[int] = set()          # the databases that have no `settings_rev` table (made without init_db): there a peeked document lives PEEK_TTL seconds, as before 1.69.367
+
+
+def _rev(key: str) -> int | None:
+    """The number the database keeps for this key (db.py `settings_rev`: a trigger raises it at EVERY write of the row, whoever writes); 0 for a row never written since, None when the database does not count."""
+    gen = generation()
+
+    if gen in _NO_REV:
+        return None
+
+    try:
+        with engine().connect() as conn:
+            row = conn.exec_driver_sql("SELECT rev FROM settings_rev WHERE key = ?", (key,)).first()
+    except SQLAlchemyError as e:
+        if "no such table" in str(e):          # (only that is for good; a busy pool or a locked database is over at the next look)
+            _NO_REV.add(gen)
+
+        return None
+
+    return int(row[0]) if row is not None else 0
 
 
 def peek(key: str) -> dict:
-    """`get()` for code that only READS the document. One turn of a job reads a settings document hundreds of times (every tunnel asks for its own slice) and the Trident one is 270 KB, 11 ms to parse:
-    a third of the panel's CPU was spent there (py-spy on the live panel, 2026-11-04). The same merged document, parsed once and kept for PEEK_TTL seconds; `put()` drops it at once.
+    """`get()` for code that only READS the document. One turn of a job reads a settings document hundreds of times (every tunnel asks for its own slice) and the big ones are 1 - 2 MB, 10 - 20 ms to parse:
+    a third of the panel's CPU was spent there (py-spy on the live panel, 2026-11-04 and again 2026-12-22). The same merged document, parsed once and kept: for PEEK_TTL seconds with no look at the database,
+    after that for as long as the revision of its row is the same (one tiny query; 1.69.367 - before that it was parsed again every second). `put()` drops it at once.
     The result is SHARED between callers: change nothing in it - copy the small part you hand on (`copy.deepcopy(doc.get("applied", {}).get(name))`)."""
     ck = (generation(), key)
     ver = _VERSION.get(key, 0)
     hit = _PEEKED.get(ck)
     now = time.monotonic()
 
-    if hit is not None and hit[2] == ver and now - hit[0] < PEEK_TTL:
-        return hit[1]
+    if hit is not None and hit[2] == ver:
+        if now - hit[0] < PEEK_TTL:
+            return hit[1]
 
+        if hit[3] is not None and _rev(key) == hit[3]:          # (nothing wrote the row since it was parsed)
+            _PEEKED[ck] = (now, hit[1], ver, hit[3])
+            return hit[1]
+
+    rev = _rev(key)          # BEFORE the read: a write that lands between the two makes the kept number too old, never too new
     doc = get(key)
 
     if _VERSION.get(key, 0) == ver:          # (a put that ran while this was read has raised the version: this document may be older than the stored one)
-        _PEEKED[ck] = (now, doc, ver)
+        _PEEKED[ck] = (now, doc, ver, rev)
 
     return doc
 

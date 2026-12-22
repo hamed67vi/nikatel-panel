@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.69.367 - A lighter panel: big settings documents are parsed once, the polls of every few seconds share one open ssh per server, the panel server's own CPU reads its average
+
+> به زبان ساده: panel سبک‌تر شد. سه چیز عوض شده است: سندهای بزرگ settings دیگر هر چند ثانیه از نو خوانده نمی‌شوند و فقط وقتی واقعاً عوض شوند دوباره خوانده می‌شوند؛ برای سرکشی‌های هر پنج ثانیه دیگر هر بار یک ssh تازه ساخته نمی‌شود و برای هر server یک ssh باز می‌ماند؛ و عدد CPU ردیف خودِ server پنل حالا میانگین دو دقیقهٔ گذشته است، نه شلوغ‌ترین ثانیهٔ آن. هیچ زمان‌بندی و هیچ رفتار دیگری عوض نشده است.
+> In short: `settings.peek` keeps a document until the revision of its row changes (`settings_rev`, migration 26), the readers of `knowledge` use it, `ssh.run_light` goes through `_chan_run`, `facts._own_cpu`.
+
+Asked by the owner on 2026-12-22, with a picture of the row of the panel's own server reading "CPU 100%": "review the whole panel and make it very light, so that the CPU does not fill up like this".
+
+**What was measured first** (the live panel, forty servers, two cores): over the day the machine is 23 % busy on average (`sar`), the panel process itself a quarter of one core - it never stood at 100 %.
+Five minutes of `py-spy` and a count of new processes said where the work goes:
+
+- **Parsing the same documents again and again.** The Doctor's memory (`knowledge`) is 2 MB of JSON and was read with `settings.get` - a fresh parse, 20 ms - for every tunnel by the standby (every 5 s) and by the weather (every minute); the Trident document (1.3 MB) was parsed once a second. About a third of the samples that were real work were `json` and the query under it.
+- **A new `ssh` process for every poll.** The sentinel asks every server every 5 s, the live numbers every Iran server every 5 s: about nine `ssh` processes a second (21 new processes and threads a second in all), 16 ms of CPU each on this machine - nearly as much as the panel process itself, and invisible in its own number.
+- **The "100 %" itself.** The `facts` script takes the median of three one-second windows, and it runs at the moment the panel asks all its servers at once: for its own server those seconds are the busiest of the two minutes.
+
+**What changed**
+
+- **A settings document is parsed once and kept until it changes.** The database now counts the writes of every row of `settings` itself (table `settings_rev`, three triggers, migration 26), so every writer is seen: `settings.put`, a restore, another process. `settings.peek` serves its parsed document for one second without a look, as before, and after that asks only for the number of the row - a few microseconds - and parses again only when it moved. A database without the counter keeps the old rule of one second.
+- **The readers of the Doctor's memory share that document**: `pair`, `playbook`, `cut_before`, `repeats`, `sibling_kinds`, `cousins` (and `reviewer.avoided`). What they hand out is a copy of the small slice asked for, so a caller can still change what it got. The writers read and write exactly as before.
+- **The light channel** (`ssh.py`): a poll that repeats every few seconds (`run_light`: the sentinel, the live numbers, the wire meter, the TCP signals) goes through one `ssh ... bash -s` per server that stays open. The script is sent as one line to that shell, which runs it in a shell of its own with the script on its input - the same reviewed scripts, the same time limits, the same errors. On four real servers the answers were identical and one poll cost 0.9 ms of CPU instead of 16 ms. Whenever the channel cannot be used - another poll is on it, it could not be opened, it broke in the middle, the server is reached through a jump - that poll runs the old way. A poll that runs out of time closes its channel and takes the shared connection out of service, as before. A channel nobody used for 90 seconds is closed. Only the running panel opens channels (never the CLI or a test); each holds one of the ten sessions a server allows on one connection.
+- **The row of the panel's own server** shows the average CPU since its last sample (two minutes), read from the machine's own counters. Every other server keeps the number of its script.
+
+An independent review of the diff found six things in the channel before the ship, all in, each with a test: a mark before the output too (a late line of an earlier script is never part of the next answer), a channel that broke rests 30 seconds and its fallback gets only the time that is left, a busy database does not switch the counter off for good, a channel in use is only ended at shutdown, a channel closed as idle is not reused, a script that did not arrive whole is not run as an empty one.
+
+No interval of any job changed and nothing is checked less often. What it gives on the live panel is measured after the Update; the estimate from the numbers above is about half of the CPU the machine uses now.
+
+The whole suite in fourteen pieces: 4668 passed, 21 skipped.
+
 ## 1.69.366 - The Doctor relieves an Iran server before it is full
 
 > به زبان ساده: تا حالا Doctor فقط وقتی tunnel را از یک server ایران برمی‌داشت که CPU آن ۱۵ دقیقهٔ کامل روی ۹۰ درصد می‌ماند، و این تقریباً هیچ‌وقت پیش نمی‌آمد. حالا زودتر عمل می‌کند: اگر server نیم ساعت به‌طور میانگین شلوغ باشد، یا از روی ترافیک روزهای قبل معلوم باشد که در ساعت شلوغ پر می‌شود، شلوغ‌ترین tunnel را بدون قطعی به server خلوت‌تر می‌برد.

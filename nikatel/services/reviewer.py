@@ -17,6 +17,7 @@ at most AI_PER_HOUR times an hour and once per tunnel every AI_TUNNEL_GAP second
 Everything marked "pure" works on plain data and is covered by tests/test_reviewer.py."""
 from __future__ import annotations
 
+import copy
 import json
 import re
 import threading
@@ -512,7 +513,7 @@ def avoided(iran_id: int, foreign_id: int, now: int | None = None) -> dict[str, 
     """The tunnel types the owner told the Doctor not to try between this pair: {type: lesson}. Never raises."""
     try:
         now = now or int(time.time())
-        return {x["type"]: x for x in _doc()["lessons"] if x.get("kind") == "avoid_kind" and x.get("iran_id") == iran_id and x.get("foreign_id") == foreign_id and in_force(x, now)}
+        return {x["type"]: copy.deepcopy(x) for x in (st.peek("reviewer").get("lessons") or []) if x.get("kind") == "avoid_kind" and x.get("iran_id") == iran_id and x.get("foreign_id") == foreign_id and in_force(x, now)}
     except Exception:
         log.exception("the lessons could not be read (the repair goes on without them)")
         return {}

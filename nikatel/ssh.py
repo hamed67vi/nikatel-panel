@@ -6,9 +6,15 @@ can look at the servers but cannot change them. That is the safety net of phase 
 """
 from __future__ import annotations
 
+import atexit
+import base64
+import os
 import re
+import secrets
+import select
 import shlex
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -1116,6 +1122,7 @@ def _control_stop(node: Node, jump: Node | None = None) -> bool:
     long as it was used (2026-12-02: an Iran server was shown as «Iran server down» for 56 minutes while it was up). `ssh -O stop` takes it out of service at once: the commands that run on it finish by themselves,
     the next command opens a fresh connection. It only talks to the local socket, never to the server. A jump hop's own connection is stopped too. True when a connection was told to stop."""
     s = get_settings()
+    _chan_retire(node)          # (the light channel of this server lives on the same connection: it is opened again on the fresh one)
 
     if not s.ssh_multiplex:
         return False
@@ -1371,12 +1378,264 @@ def run_script(node: Node, name: str, params: Mapping[str, str] | None = None, t
     return _exec(node, script, timeout)
 
 
+# ---------------------------------------------------------------- the light channel (1.69.367)
+# The polls that repeat every few seconds (the sentinel, the live numbers) started a new `ssh` process for every server at every turn: about nine a second on a panel with forty servers, and - with the remote
+# shell each one starts - close to half of the CPU the panel's server used (measured 2026-12-22: 21 new processes a second). A light poll now goes through ONE `ssh ... bash -s` per server that stays open:
+# the script is sent as one line (base64) to that shell, which runs it in a shell of its own exactly as before (`bash -s` with the script on its input) and prints a mark with the exit code after it.
+# Nothing else changes: the same reviewed scripts, the same time limits, the same errors. Whenever the channel cannot be used - it is busy with another poll, it could not be opened, it broke, the server is
+# reached through a jump - the poll runs the old way, by a process of its own.
+CHANNEL_IDLE = 90            # seconds a channel nobody used stays open
+CHANNEL_REST = 30            # seconds a channel that could not be opened or that broke is left alone (a server that is off must not cost two ssh processes at every poll)
+CHANNEL_MAX_SCRIPT = 32000   # a script longer than this goes the old way (one write into the pipe must never block)
+_CHANNELS_ON = False         # switched on by the running panel (main.py); a test, the CLI and a one-off run never open one
+_CHANS: dict[tuple[str, int, str], _Chan] = {}
+_CHANS_LOCK = threading.Lock()
+_CHANS_SWEPT = [0.0]
+
+
+class _Chan:
+    """One open `ssh ... bash -s` to one server. Used by one poll at a time (`lock`)."""
+
+    def __init__(self, node: Node) -> None:
+        self.node = node
+        self.lock = threading.Lock()
+        self.proc: subprocess.Popen | None = None
+        self.used = time.monotonic()
+        self.rest = 0.0             # not tried before this moment (it could not be opened, or it broke)
+        self.stale = False          # the shared connection under it was taken out of service: it is opened again at its next use
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None and not self.stale
+
+    def open(self) -> bool:
+        self.close()
+
+        try:
+            self.proc = subprocess.Popen(_chan_cmd(self.node), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0)
+        except OSError:
+            self.proc = None
+            return False
+
+        self.stale = False
+        return True
+
+    def close(self) -> None:
+        p, self.proc = self.proc, None
+
+        if p is None:
+            return
+
+        for f in (p.stdin, p.stdout):
+            try:
+                if f is not None:
+                    f.close()
+            except OSError:
+                pass
+
+        try:
+            if p.poll() is None:
+                p.kill()
+
+            p.wait(timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def _chan_cmd(node: Node) -> list[str]:
+    return _ssh_base(node) + ["bash -s"]
+
+
+def light_channels(on: bool) -> None:
+    """Switch the light channel on (the running panel) or off (every open channel is closed)."""
+    global _CHANNELS_ON
+    _CHANNELS_ON = bool(on)
+
+    if not on:
+        with _CHANS_LOCK:
+            chans = list(_CHANS.values())
+            _CHANS.clear()
+
+        for c in chans:
+            if c.lock.acquire(blocking=False):
+                try:
+                    c.close()
+                finally:
+                    c.lock.release()
+            elif c.proc is not None:          # a poll is reading from it right now: it is only ended, and the poll closes its files itself when it sees the end
+                try:
+                    c.proc.kill()
+                except OSError:
+                    pass
+
+
+atexit.register(light_channels, False)
+
+
+def _chan_retire(node: Node) -> None:
+    """The channels to this address are opened again at their next use (their shared connection was stopped)."""
+    with _CHANS_LOCK:
+        for (host, _port, _user), c in _CHANS.items():
+            if host == node.host:
+                c.stale = True
+
+
+def _chan_sweep(now: float) -> None:
+    if now - _CHANS_SWEPT[0] < 15:
+        return
+
+    _CHANS_SWEPT[0] = now
+
+    with _CHANS_LOCK:
+        idle = [(k, c) for k, c in _CHANS.items() if now - c.used > CHANNEL_IDLE]
+
+    for k, c in idle:
+        if c.lock.acquire(blocking=False):
+            try:
+                if now - c.used > CHANNEL_IDLE:
+                    c.close()
+
+                    with _CHANS_LOCK:
+                        if _CHANS.get(k) is c:
+                            del _CHANS[k]
+            finally:
+                c.lock.release()
+
+
+def _chan_run(node: Node, script: str, timeout: int) -> str | None:
+    """Run a script through the open channel of its server. The output, exactly as `_exec_once` gives it; an SSHError when the script failed or ran out of time; None when the channel could not be used
+    for this one (the caller then runs it the old way)."""
+    raw = script.encode()
+
+    if len(raw) > CHANNEL_MAX_SCRIPT:
+        return None
+
+    now = time.monotonic()
+    _chan_sweep(now)
+    key = (node.host, int(node.port), str(node.user))
+
+    with _CHANS_LOCK:
+        c = _CHANS.get(key)
+
+        if c is None:
+            c = _CHANS[key] = _Chan(node)
+
+    if not c.lock.acquire(blocking=False):          # another poll of the same server is on it right now
+        return None
+
+    def broke() -> None:
+        c.close()
+        c.rest = time.monotonic() + CHANNEL_REST
+
+    try:
+        with _CHANS_LOCK:
+            if _CHANS.get(key) is not c:          # (it was closed as idle between the two locks: the next poll makes a new one)
+                return None
+
+        if now < c.rest:
+            return None
+
+        c.used = now
+
+        if not c.alive() and not c.open():
+            broke()
+            return None
+
+        p = c.proc
+        assert p is not None and p.stdin is not None and p.stdout is not None
+        mark = ("NKCH" + secrets.token_hex(10)).encode()
+        # a mark BEFORE the output too: whatever arrives between two polls (a late line of a child an earlier script left behind, a message of ssh itself) is not part of this answer
+        line = (b"echo \"" + mark + b" B\"; printf %s '" + base64.b64encode(raw) + b"' | base64 -d | bash -s 2>&1; r=(\"${PIPESTATUS[@]}\"); echo; echo \"" + mark + b" E ${r[2]} ${r[1]}\"\n")
+
+        try:
+            p.stdin.write(line)
+        except (OSError, ValueError):
+            broke()
+            return None
+
+        fd = p.stdout.fileno()
+        poller = select.poll()
+        poller.register(fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+        deadline = time.monotonic() + timeout
+        buf = bytearray()
+        want = b"\n" + mark + b" E "
+
+        while True:
+            left = deadline - time.monotonic()
+
+            if left <= 0:
+                c.close()          # (the shell on the far side ends with the session)
+                err = SSHError(f"timeout after {timeout}s")
+                err.stale = _control_stop(node)
+                raise err
+
+            try:
+                ready = poller.poll(min(left, 1.0) * 1000)          # (poll, not select: select refuses a file number above 1024, and the panel can hold more open files than that)
+            except (OSError, ValueError):
+                broke()
+                return None
+
+            if not ready:
+                if p.poll() is not None:          # the ssh of the channel is gone (it was ended at shutdown, or it died) and nothing more will come
+                    broke()
+                    return None
+
+                continue
+
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
+
+            if not chunk:          # the channel ended in the middle (the connection dropped, the server is off, its ssh restarted): the old way tells why
+                broke()
+                return None
+
+            buf += chunk
+            at = buf.find(want, max(0, len(buf) - len(chunk) - len(want) - 8))
+
+            if at >= 0 and buf.find(b"\n", at + len(want)) >= 0:
+                break
+
+        codes = bytes(buf[at + len(want):buf.find(b"\n", at + len(want))]).split()
+        head = mark + b" B\n"
+        start = buf.rfind(head, 0, at + 1)
+        c.used = time.monotonic()
+
+        if start < 0 or len(codes) != 2 or not all(x.isdigit() for x in codes) or int(codes[1]) != 0 or int(codes[0]) == 255:
+            broke()          # (an answer that cannot be read, a script that did not arrive whole, or the code ssh itself uses for a lost connection: nothing is guessed here)
+            return None
+
+        code = int(codes[0])
+        out = bytes(buf[start + len(head):at]).decode("utf-8", "replace")
+
+        if code != 0:
+            tail = out.strip().splitlines()[-1] if out.strip() else f"exit {code}"
+            log.debug("ssh %s exit %s: %s", node.host, code, out.strip().replace("\n", " | ")[-400:])
+            raise SSHError(tail[:200], code)
+
+        return out
+    finally:
+        c.lock.release()
+
+
 def run_light(node: Node, name: str, params: Mapping[str, str] | None = None, timeout: int = 8) -> str:
     """Run one reviewed script that is repeated every few seconds (the live numbers of the tunnels). It never starts the search for a jump server - that belongs to the commands that matter, and a poll that
-    stalls must not send the panel round another server for ten minutes: it goes through the jump the server is ALREADY reached by, else direct."""
+    stalls must not send the panel round another server for ten minutes: it goes through the jump the server is ALREADY reached by, else direct - and direct means through the open light channel of the
+    server (above) whenever that can be used."""
     script = _script_text(name, params)
     via = _VIA.get(node.host)
-    return _exec_once(node, script, timeout, via[0] if via is not None and via[1] > time.time() else None)
+    jump = via[0] if via is not None and via[1] > time.time() else None
+
+    if _CHANNELS_ON and jump is None:
+        t0 = time.monotonic()
+        got = _chan_run(node, script, timeout)
+
+        if got is not None:
+            return got
+
+        timeout = max(2, round(timeout - (time.monotonic() - t0)))          # (the time the channel took before it broke is not given twice)
+
+    return _exec_once(node, script, timeout, jump)
 
 
 def _script_text(name: str, params: Mapping[str, str] | None) -> str:

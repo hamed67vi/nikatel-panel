@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import __version__, auth, jobs
 from . import log as logmod
+from . import ssh as ssh_mod
 from .api import router as api_router
 from .api import sub as sub_api
 from .config import get_settings
@@ -428,6 +429,7 @@ async def _lifespan(app: FastAPI):
     if app.state.run_jobs and not s.demo:
         _register_jobs()
         jobs.start_all()
+        ssh_mod.light_channels(True)          # the polls of every few seconds share one open ssh per server (ssh.py "the light channel")
 
         from .services import dnscache
 
@@ -451,6 +453,7 @@ async def _lifespan(app: FastAPI):
     log.info("nikatel %s listening on %s:%s read_only=%s", __version__, s.listen_host, s.listen_port, s.read_only)
     yield
     jobs.stop_all()
+    ssh_mod.light_channels(False)
     _log_stop(s.demo)
 
 
