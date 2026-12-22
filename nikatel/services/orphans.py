@@ -232,8 +232,8 @@ def _world() -> dict | None:
             names.add(t.name)
             rec = t.record or {}
 
-            if not t.enabled and (rec.get("standby_of") or rec.get("strand_of")):
-                rows.append({"id": t.id, "name": t.name, "parent": str(rec.get("standby_of") or rec.get("strand_of")), "rx": t.rx_mbps, "tx": t.tx_mbps})
+            if not t.enabled and (rec.get("standby_of") or rec.get("strand_of") or rec.get("far_of")):
+                rows.append({"id": t.id, "name": t.name, "parent": str(rec.get("standby_of") or rec.get("strand_of") or rec.get("far_of")), "rx": t.rx_mbps, "tx": t.tx_mbps})
 
             for sid, units in ((t.iran_server_id, p.iran_units or []), (t.foreign_server_id, p.foreign_units or [])):
                 for u in units:
@@ -291,7 +291,7 @@ def drop_helpers_of(name: str) -> list[str]:
     from . import builder
 
     with session() as db:
-        rows = [(t.id, t.name) for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(False))) if (t.record or {}).get("standby_of") == name or (t.record or {}).get("strand_of") == name]
+        rows = [(t.id, t.name) for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(False))) if (t.record or {}).get("standby_of") == name or (t.record or {}).get("strand_of") == name or (t.record or {}).get("far_of") == name]
 
     out = []
 

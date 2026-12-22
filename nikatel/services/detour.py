@@ -66,13 +66,14 @@ def map_text(ports: dict) -> str:
 
 def decide(ports: dict, x_on: bool, own: dict, there: set, now: int, hold: int = UP_HOLD) -> list[tuple[int, str]]:
     """Pure: the detoured ports of a server that must be let go now, each with why. `own`: users' port -> (state, since) of the server's OWN tunnel that forwards it; `there`: the (server id, port) pairs some
-    tunnel forwards on the healthy servers. A port goes back when the server has its line (`x_on`) and its own tunnel has been up for `hold` seconds; it is let go when no tunnel forwards the port it led to."""
+    tunnel forwards on the healthy servers. A port goes back when the server has its line (`x_on`) and its own tunnel has been up for `hold` seconds (longer when the port says so: the `hold` of a far standby's
+    port, 1.69.375); it is let go when no tunnel forwards the port it led to."""
     out = []
 
     for p, v in sorted(ports.items(), key=lambda kv: int(kv[0])):
         state, since = own.get(int(p), ("", 0))
 
-        if x_on and state == "up" and now - int(since or 0) >= hold:
+        if x_on and state == "up" and now - int(since or 0) >= max(int(hold), int(v.get("hold") or 0)):
             out.append((int(p), "its own tunnel carries again"))
         elif (int(v.get("to_id") or 0), int(v["port"])) not in there:
             out.append((int(p), "the tunnel it led to is gone"))
@@ -203,6 +204,10 @@ def put_for(server_id: int, target: dict, ports_text, tunnel: str) -> str:
             with _LOCK:
                 routes = _routes()
                 r = dict(routes.get(str(server_id)) or {"server": name, "at": now, "ports": {}, "told": False})
+
+                if r.get("far"):          # (1.69.375: the route was opened by a far standby; the server is cut now, so it is the detour of a cut server from here on - the owner is told as for any other)
+                    r["far"], r["told"] = False, False
+
                 r.update({"ports": dict(r.get("ports") or {}) | new, "parked_at": 0, "checked": now, "fail": "", "retry": 0, "hand": False})
                 routes[str(server_id)] = r
                 _save(routes)
@@ -218,6 +223,100 @@ def put_for(server_id: int, target: dict, ports_text, tunnel: str) -> str:
     except Exception:
         log.exception("detour: put_for")
         return ""
+
+
+def put_far(server_id: int, target: dict, pairs: dict, tunnel: str, hold: int) -> tuple[list[int], str]:
+    """(1.69.375) Called by the far standby (services/farstandby.py) when a tunnel of `server_id` is down and its far standby `tunnel` on `target` (another Iran server) is up: the users' ports of the tunnel are
+    carried on to the far standby's ports there (`pairs`: users' port -> port on the target). Unlike `put_for` the server need not be cut - its tunnel is - but it must answer the panel. A port a detour of the
+    failover already carries is left to it. `hold`: the seconds the server's own tunnel must be up before the port goes back. Returns (the users' ports carried on now, why when there is none). Never raises."""
+    try:
+        if not enabled():
+            return [], "the detour is switched off"
+
+        ip = str((target or {}).get("ip") or "")
+
+        with session() as db:
+            x = db.get(Server, int(server_id))
+
+            if x is None or x.role != "iran" or x.online is not True:
+                return [], "its Iran server does not answer the panel"
+
+            name, node = x.name, Node(x.host, x.ssh_user, x.ssh_port)
+
+        if not pairs or not _RE_IP.match(ip) or not (target or {}).get("id"):
+            return [], "the far standby has no address or no port to carry them on to"
+
+        now = int(time.time())
+        have = (_routes().get(str(server_id)) or {}).get("ports") or {}
+        new = {str(int(p)): {"host": ip, "port": int(q), "to_id": int(target["id"]), "to": str(target.get("name") or ""), "tunnel": str(tunnel), "at": now, "far": True, "hold": int(hold)}
+               for p, q in pairs.items() if str(int(p)) not in have or have[str(int(p))].get("far")}
+
+        if not new:
+            return [], "a detour of the failover carries its ports already"
+
+        if len(have | new) > MAX_PORTS:
+            return [], f"the detour of {name} already carries {len(have)} ports"
+
+        skipped = _on(node, new)
+        gone = {s.rsplit(":", 1)[-1] for s in skipped}
+        new = {p: v for p, v in new.items() if str(v["port"]) not in gone}
+
+        if not new:
+            return [], f"{target.get('name')} does not answer {name} on the port(s) of the far standby"
+
+        with _LOCK:
+            routes = _routes()
+            r = dict(routes.get(str(server_id)) or {"server": name, "at": now, "ports": {}, "told": True, "far": True})          # (a route the far standby opens: the far standby tells the owner itself)
+            r.update({"ports": dict(r.get("ports") or {}) | new, "parked_at": 0, "checked": now, "fail": "", "retry": 0, "hand": False})
+            routes[str(server_id)] = r
+            _save(routes)
+
+        return sorted(int(p) for p in new), ""
+    except (SSHError, RuntimeError, ValueError) as e:
+        log.warning("detour: far standby on %s: %s", server_id, e)
+        return [], str(e)[:160]
+    except Exception:
+        log.exception("detour: put_far")
+        return [], "the rules could not be put"
+
+
+def far_all() -> dict[tuple[int, str], list[int]]:
+    """(1.69.375) (Iran server id, far standby) -> the users' ports of that server that are carried on to that far standby right now. One read of the routes."""
+    out: dict[tuple[int, str], list[int]] = {}
+
+    for sid, r in _routes().items():
+        for p, v in (r.get("ports") or {}).items():
+            if v.get("far") and v.get("tunnel"):
+                out.setdefault((int(sid), str(v["tunnel"])), []).append(int(p))
+
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def end_far(server_id: int, tunnel: str) -> list[int]:
+    """(1.69.375) Let the users' ports of this server that lead to the far standby `tunnel` go now, the careful way (new connections stay on the server; the ones that are open keep running). Returns the
+    ports. Raises what the server raises: the caller keeps the far standby then."""
+    with _LOCK:
+        routes = _routes()
+        r = routes.get(str(server_id)) or {}
+        ports = sorted(int(p) for p, v in (r.get("ports") or {}).items() if v.get("far") and v.get("tunnel") == tunnel)
+
+        if not ports:
+            return []
+
+        with session() as db:
+            x = db.get(Server, int(server_id))
+
+            if x is None:
+                raise ValueError("server not found")
+
+            node = Node(x.host, x.ssh_user, x.ssh_port)
+
+        _off(node, ports, park=True)
+        left = {p: v for p, v in (r.get("ports") or {}).items() if int(p) not in ports}
+        routes[str(server_id)] = {**r, "ports": left, **({} if left else {"parked_at": int(time.time())})}
+        _save(routes)
+
+    return ports
 
 
 # ------------------------------------------------------------------ the job
@@ -252,7 +351,7 @@ def _one(sid: str, r: dict, x: dict | None, own: dict, there: set, on: bool, now
             if not ports:
                 r["parked_at"] = now
 
-                if r.get("told"):
+                if r.get("told") and not r.get("far"):          # (a route of the far standbys alone: the far standby says it is over)
                     _tell("ok", f"Detour: {name} no longer sends its users on through another Iran server ({'; '.join(whys)}). The connections that are open keep running until they end.", name)
 
         if ports and not r.get("told") and now - int(r.get("at") or now) >= TELL_AFTER:
@@ -265,7 +364,7 @@ def _one(sid: str, r: dict, x: dict | None, own: dict, there: set, on: bool, now
             r["checked"] = now
             m = _RE_LOOK.search(run_script(node, "detour_look", timeout=20))
 
-            if m and (int(m.group(1)) < len(ports) or int(m.group(2)) < 1) and not x["on"]:          # (a reboot took the rules away and the server is still cut)
+            if m and (int(m.group(1)) < len(ports) or int(m.group(2)) < 1) and (not x["on"] or any(v.get("far") for v in ports.values())):          # (a reboot took the rules away and the server is still cut - or its tunnel still is: the ports of a far standby)
                 _on(node, ports)
 
         if not ports and now - int(r.get("parked_at") or now) >= CLEAN_AFTER:

@@ -372,6 +372,23 @@ A reboot of the cut server takes the rules away; the job puts them again while i
 `GET /api/detour` shows what stands, `PUT /api/detour` `{"on": false}` ends every detour within a minute, `POST /api/detour/{server_id}/off` ends one by hand. The cost: the bytes cross Iran twice. The
 forwarding switch of the kernel (`net.ipv4.ip_forward`) is turned on when it was off and stays on.
 
+## The far standby: a second tunnel from another Iran server (1.69.375)
+
+Asked by the owner on 2026-12-23 ("the Doctor must always have a standby path from another Iran server that takes the place of the tunnel the moment it is cut, until the tunnel is fine again and its Iran
+server is stable"), after one Iran server lost half of its packets toward abroad for ten minutes: the warm standby of its tunnel sits on the same server and was as sick as the tunnel, the repair restarted
+and rebuilt the tunnel on that same server, and the users waited until the line healed.
+
+Every tunnel of the list now gets a far standby (`services/farstandby.py`, job `farstandby`, every 15 s): a real tunnel `<name>-fs` from ANOTHER Iran server to the same foreign server, idle, hidden like a
+warm standby (`record.far_of`), on shifted ports (50000 + the users' port). The server is the best one for that foreign server that is on, has its line and the room and holds no twin of it - another
+provider first, then the one with the fewest far standbys. They are built one at a time, at most one every five minutes, with the light build of a standby (no speed test).
+
+When the tunnel has been down for `after` seconds (20), its warm standby does not carry the users and the far standby is up, the tunnel's own Iran server gets the rules of the detour (`detour.put_far`):
+a connection that arrives on a users' port is sent on inside Iran to the far standby's port on the other server. No DNS, no new address, about two seconds. The users go back by the detour's own job
+when the tunnel has been up for `hold` seconds (ten minutes); open connections keep running until they end. The owner is told at the takeover and at the way back (events and Telegram).
+
+It needs the tunnel's Iran server to answer (a server that is off is the DNS failover's work), and the bytes of a takeover cross Iran twice. `GET /api/farstandby` shows every tunnel with its far standby,
+`PUT /api/farstandby` takes `{"on", "after", "hold_minutes"}`. No page yet.
+
 ## What keeps the panel light (1.69.367)
 
 Three things, found with a profiler on the live panel (see the changelog of 1.69.367 for the numbers):

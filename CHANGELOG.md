@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.69.375 - The far standby: every tunnel keeps a second tunnel on ANOTHER Iran server, and a cut tunnel hands its users to it at once
+
+> به زبان ساده: از این به بعد Doctor برای هر tunnel یک tunnel آمادهٔ دوم روی یک سرور ایران دیگر نگه می‌دارد. اگر tunnel اصلی قطع شود و standby همان سرور هم کمکی نکند، مشتری‌ها در چند ثانیه از داخل ایران به آن tunnel دوم فرستاده می‌شوند، بدون عوض شدن آدرس و بدون انتظار DNS. وقتی tunnel اصلی ده دقیقه سالم ماند، خودشان برمی‌گردند.
+> In short: the Doctor now keeps, for every tunnel, a second ready tunnel on another Iran server. When the tunnel is cut and the standby of its own server does not help, the customers are sent on to that second tunnel inside Iran within seconds - same address, no wait for the DNS. They go back by themselves when the tunnel has been healthy for ten minutes.
+
+The owner, 2026-12-23: "the Doctor must always have a standby path from another Iran server that takes the place of the tunnel the moment it is cut, until the tunnel is fine again and its Iran server is stable." The night before, one Iran server lost half of its packets toward abroad for ten minutes. The warm standby of its tunnel sits on the same server and was as sick as the tunnel; the repair restarted the tunnel twice and built it again on that same server; the customers of that country waited nine and a half minutes, until the line healed by itself.
+
+- **What is built.** A far standby per tunnel of the list (`services/farstandby.py`, job `farstandby`, every 15 s): a real tunnel `<name>-fs` from another Iran server to the same foreign server, idle, hidden like a warm standby (`record.far_of`), on shifted ports (50000 + the users' port). The warm standby of the same server stays as the first answer to a cut.
+- **Which server.** The best Iran server for that foreign server that is on, has its line and the room and carries no tunnel of a twin of it - a server of ANOTHER provider first (two servers of one provider often fall together), then the one that holds the fewest far standbys. Built one at a time, at most one every five minutes, with the light build of a standby (no speed test), never in a storm or on a busy server.
+- **The takeover.** Tunnel down for 20 seconds, its warm standby not carrying, the far standby up: the tunnel's own Iran server gets the kernel rules of the detour (`detour.put_far`), and every new connection on a users' port goes on inside Iran to the far standby. About two seconds; the owner is told (event and Telegram).
+- **The way back.** By the detour's job, when the tunnel has been up for ten minutes on a server that has its line; open connections keep running until they end. The owner is told again.
+- **The rest.** A far standby follows a rename of its tunnel, is removed and built anew when it no longer fits (the tunnel moved, another foreign server, other ports) - users it still carries are let go the careful way first -, is built again as another type when it stays sick for fifteen minutes, and goes with its tunnel. `GET /api/farstandby` shows every tunnel with its far standby; `PUT /api/farstandby` takes `on`, `after` (seconds) and `hold_minutes`.
+- **Limits.** The tunnel's Iran server must still answer (a server that is OFF stays the DNS failover's work); the bytes of a takeover cross Iran twice; the twenty seconds count from the moment the check calls the tunnel down; no page yet. Tests only so far - not seen on a real cut.
+- Nothing is limited for customers.
+
 ## 1.69.374 - Status page: an hour is red only when it was cut all through, or while the cut still lasts
 
 > به زبان ساده: در صفحهٔ وضعیت، ساعتی که قطعی داشته ولی سرویس دوباره وصل شده دیگر قرمز نمی‌ماند و زرد می‌شود. قرمز فقط دو جاست: ساعتی که سرتاسر آن قطع بوده، و قطعی‌ای که همین الان ادامه دارد.

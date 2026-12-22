@@ -818,13 +818,17 @@ def saturated_servers(now: int | None = None) -> list[dict]:
     now = now or int(time.time())
     out = []
 
+    from . import farstandby
+
+    guests = farstandby.hosts_now(now)          # (1.69.375) the servers that carry the users of ANOTHER server's cut tunnel through a far standby: that load is not their own - they are moved from only when really full
+
     with session() as db:
         for srv in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True), Server.online.is_(True))):
             got = list(db.scalars(select(ServerSample).where(ServerSample.server_id == srv.id, ServerSample.ts >= now - CROWDED_FOR)))
             rows = [(float(x.cpu or 0), float(x.ram or 0)) for x in got if x.ts >= now - SATURATED_FOR]
             why, kind = is_saturated(rows), "full"
 
-            if not why:          # (1.69.366: before it is full - crowded on average, or on its way to full at the busiest hour ahead)
+            if not why and srv.id not in guests:          # (1.69.366: before it is full - crowded on average, or on its way to full at the busiest hour ahead)
                 load = [(float(x.cpu or 0), float(x.rx_mbps or 0) + float(x.tx_mbps or 0)) for x in got]
                 why, kind = is_crowded(load), "crowded"
 

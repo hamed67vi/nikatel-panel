@@ -1,0 +1,480 @@
+"""1.69.375 - the far standby: for every tunnel a second tunnel from ANOTHER Iran server, kept idle; a tunnel that is cut hands its users to it inside Iran, and they go back when it has held.
+
+The owner, 2026-12-23: "the Doctor must always have a standby path from another Iran server that takes the place of the tunnel the moment it is cut, until the tunnel is fine again and its Iran server is
+stable" - the night before one Iran server lost half of its packets toward abroad and the warm standby of its tunnel, on the same server, was as sick as the tunnel.
+Nothing here touches a server: the ranking, the builders, the checks, the detour's actions and Telegram are fakes."""
+import time
+
+from nikatel import ssh
+from nikatel.config import get_settings
+from nikatel.db import session
+from nikatel.models import ActionLog, Event, Server, Tunnel, is_standby
+from nikatel.services import (
+    actions,
+    autopilot,
+    build_other,
+    builder,
+    detour,
+    doctor,
+    farstandby,
+    knowledge,
+    orphans,
+    standby,
+    telegram,
+    weather,
+)
+from nikatel.services import settings as st
+from nikatel.services import tunnels as tun
+
+far = farstandby
+
+
+# ------------------------------------------------------------------ pure
+def test_the_name_the_provider_and_the_ports_of_a_far_standby():
+    assert far.far_name("sw-abc01", set()) == "sw-abc01-fs" and len(far.far_name("de3-rapidxx01", set())) <= 15
+    assert far.far_name("sw-abc01", {"sw-abc01-fs"}) == "sw-abc01-fs2" and far.far_name("de3-abcdef01", {"de3-abcdef01-fs"}) == "de3-abcdef0-fs2"
+    assert far.provider("Abc02") == "abc" and far.provider("abc-5") == "abc" and far.provider("xy10") == "xy" and far.provider("plain") == "plain" and far.provider("") == ""
+    text, mapping = far.far_ports("8075,11433:8680", set(), standby.shift_mapping)
+    assert text == "58075:8075,61433:8680" and mapping == {8075: 58075, 11433: 61433}
+    text, mapping = far.far_ports("8075,11433:8680", {58075}, standby.shift_mapping)          # the first shift meets a port that is taken there: the next one
+    assert text == "53075:8075,56433:8680" and mapping == {8075: 53075, 11433: 56433}
+
+    try:
+        far.far_ports("8075", {58075, 53075, 43075}, standby.shift_mapping)
+        raise AssertionError("no shift is free")
+    except ValueError as e:
+        assert "already used" in str(e)
+
+
+def test_the_other_iran_server_is_of_another_provider_first_then_the_least_loaded():
+    rows = [{"id": 2, "name": "abc02", "quality": 95, "resources": 90}, {"id": 3, "name": "xyz01", "quality": 80, "resources": 70}, {"id": 4, "name": "xyz02", "quality": 75, "resources": 70},
+            {"id": 5, "name": "kl01", "quality": 40, "resources": 90}, {"id": 6, "name": "mn01", "quality": 90, "resources": 20}, {"id": 7, "name": "op01", "quality": 90, "resources": 90, "twin": "tr3-x"},
+            {"id": 8, "name": "qr01", "quality": 90, "resources": 90, "online": False}, {"id": 9, "name": "st01", "quality": 90, "resources": 90, "prev_cut": True}]
+    pick = far.pick_server
+    assert pick(rows, "abc01", {})["id"] == 3                           # the best rank is the same provider as the tunnel's own server: another provider first
+    assert pick(rows, "abc01", {3: 2})["id"] == 4                       # ... and of those the one that holds the fewest far standbys
+    assert pick(rows, "abc01", {}, {3, 4})["id"] == 2                   # no other provider left: the same provider is better than none
+    assert pick(rows, "abc01", {}, {2, 3, 4}) is None                   # poor line, no room, a twin, off, a cut tunnel of its own: never
+    assert pick([], "abc01", {}) is None and pick(rows, "zz01", {})["id"] == 2
+    assert pick([{"id": 3, "name": "xyz01", "score": 0}], "abc01", {}) is None and pick([{"id": 3, "name": "xyz01"}], "abc01", {}) is None          # a server that was not measured
+
+
+def test_a_far_standby_that_no_longer_fits_its_tunnel():
+    p = {"iran_id": 1, "foreign_id": 9, "ports": [8075, 11433]}
+    f = {"iran_id": 2, "foreign_id": 9, "map": {8075: 58075, 11433: 61433}}
+    assert far.stale(p, f) == ""
+    assert "another foreign server" in far.stale({**p, "foreign_id": 8}, f)
+    assert "own Iran server" in far.stale({**p, "iran_id": 2}, f)
+    assert "ports of the tunnel changed" in far.stale({**p, "ports": [8075]}, f)
+
+
+def test_what_is_done_for_one_tunnel():
+    now = 100_000
+    up = {"state": "up", "state_since": now - 5000, "created_at": now - 90_000, "iran_online": True}
+    down = {**up, "state": "down", "state_since": now - 25}
+    f = {"state": "up", "state_since": now - 5000, "stale": ""}
+
+    def d(p, f, **kw):
+        return far.decide(p, f, **{"now": now, "on": True, "auto": True, **kw})[0]
+
+    assert d(up, None) == "build"
+    assert d(up, None, building=True) == "wait" and d(up, None, calm=False) == "wait" and d(up, None, wait_until=now + 5) == "wait" and d(up, None, built_at=now - 100) == "wait"
+    assert d(up, None, auto=False) == "wait" and d(down, None) == "wait" and d({**up, "created_at": now - 60}, None) == "wait"          # a tunnel that is cut or new gets none now
+    assert d(up, f) == "wait"
+    assert d(down, f) == "takeover"
+    assert d({**down, "state_since": now - 10}, f) == "wait"                                  # not down long enough: the warm standby has its seconds first
+    assert d(down, f, standby_carries=True) == "wait"                                         # the warm standby of the same server carries the users
+    assert d(down, {**f, "state": "down"}) == "wait" and d(down, f, auto=False) == "wait" and d(down, f, retry_at=now + 30) == "wait"
+    assert d({**down, "iran_online": False}, f) == "wait"                                     # a server that is off cannot be asked: the DNS failover's work
+    assert d({**up, "state": "degraded"}, f) == "wait"                                        # it still carries its users
+    assert d(down, f, routed=True) == "hold" and d(up, f, routed=True) == "hold"              # the way back is the detour's
+    assert d(up, {**f, "state": "down", "state_since": now - 1000}) == "rebuild" and d(up, {**f, "state": "down", "state_since": now - 100}) == "wait"
+    assert d(down, {**f, "state": "down", "state_since": now - 1000}) == "wait"               # never while the tunnel is cut
+    stale = {**f, "stale": "the tunnel goes to another foreign server now"}
+    assert d(up, stale) == "drop" and d(up, stale, routed=True, routed_since=now - 60) == "hold" and d(up, stale, routed=True, routed_since=now - 2000) == "drop"
+    assert d(up, f, on=False) == "drop" and d(up, None, on=False) == "wait" and d(down, f, on=False, routed=True) == "hold"
+
+
+def test_a_port_of_a_far_standby_goes_back_only_after_its_own_hold():
+    ports = {"8075": {"host": "203.0.113.9", "port": 58075, "to_id": 9, "far": True, "hold": 600}, "1822": {"host": "203.0.113.9", "port": 1822, "to_id": 9}}
+    there = {(9, 58075), (9, 1822)}
+    now = 10_000
+    assert detour.decide(ports, True, {8075: ("up", now - 61), 1822: ("up", now - 61)}, there, now) == [(1822, "its own tunnel carries again")]
+    assert detour.decide(ports, True, {8075: ("up", now - 601)}, there, now) == [(8075, "its own tunnel carries again")]
+    assert detour.decide(ports, True, {}, {(9, 1822)}, now) == [(8075, "the tunnel it led to is gone")]
+    text = ssh.render_action("detour_on", {"MAP": "8075:203.0.113.9:58075,11433:203.0.113.9:61433"})          # the action already takes another port on the other server
+    assert "map='8075:203.0.113.9:58075,11433:203.0.113.9:61433'" in text
+
+
+def test_a_far_standby_is_a_hidden_helper_of_its_tunnel():
+    assert is_standby({"far_of": "t1"}) and is_standby({"standby_of": "t1"}) and not is_standby({"port_mapping": "1"}) and not is_standby({"far_of": ""})
+
+
+# ------------------------------------------------------------------ the job
+class World:
+    """t1 (ports 8075, 11433) runs between abc01 and fo1 and is up; abc02 is of the same provider, xyz01 of another; both could carry a far standby."""
+
+    def __init__(self, monkeypatch, state="up"):
+        monkeypatch.setattr(get_settings(), "read_only", False)
+        monkeypatch.setattr(far.jobs, "stopping", lambda: False)
+        monkeypatch.setattr(detour.jobs, "stopping", lambda: False)
+        self.calls, self.told, self.rules, self.skip, self.builds, self.removed, self.checked, self.build_ok, self.kind = [], [], {}, [], [], [], [], True, "wssmux"
+
+        for d in (far._BUILDS, far._CHECKED, far._RETRY, far._MISSING, far._NOTE, far._NOBUILD):
+            d.clear()
+
+        far._STATE["built_at"] = 0.0
+        tun.HANDED.clear()
+        now = int(time.time())
+
+        with session() as db:
+            a1 = Server(name="abc01", host="203.0.113.5", role="iran", online=True)
+            a2 = Server(name="abc02", host="203.0.113.6", role="iran", online=True)
+            x1 = Server(name="xyz01", host="203.0.113.9", role="iran", online=True)
+            fo = Server(name="fo1", host="198.51.100.1", role="foreign", online=True)
+            fo2 = Server(name="fo2", host="198.51.100.2", role="foreign", online=True)
+            db.add_all([a1, a2, x1, fo, fo2])
+            db.flush()
+            db.add(Tunnel(name="t1", type="backhaul", transport="tcpmux", iran_server_id=a1.id, foreign_server_id=fo.id, state=state, state_since=now - 5000, created_at=now - 90_000,
+                          forwarded_ports=[8075, 11433], record={"port_mapping": "8075,11433:8680"}))
+            db.flush()
+            self.ids = {s.name: s.id for s in (a1, a2, x1, fo, fo2)}
+
+        self.rows = [{"id": self.ids["abc02"], "name": "abc02", "quality": 95, "resources": 90}, {"id": self.ids["xyz01"], "name": "xyz01", "quality": 85, "resources": 80}]
+        monkeypatch.setattr(far, "_ranking", lambda p: [r for r in self.rows if r["id"] != p["iran_id"]])
+        monkeypatch.setattr(autopilot, "quiet_now", lambda: False)
+        monkeypatch.setattr(autopilot, "storm_now", lambda: False)
+        monkeypatch.setattr(actions, "doctor_mode", lambda: "move")
+        monkeypatch.setattr(knowledge, "plan_for", lambda *a, **k: (["tcpmux", "wssmux"], []))
+        monkeypatch.setattr(standby, "choose_kind", lambda kinds, primary, pair, now, **k: (self.kind, "the test's type") if self.kind and self.kind not in k.get("skip", ()) else ("", "no type is left for this pair"))
+        monkeypatch.setattr(weather, "blocked_families", lambda *a, **k: set())
+        monkeypatch.setattr(builder, "start_build", self.start)
+        monkeypatch.setattr(build_other, "start_build", lambda i, f, ports, k, tr, opts, **kw: self.start(i, f, ports, tr, **kw))
+        monkeypatch.setattr(builder, "delete_tunnel", self.delete)
+        monkeypatch.setattr(tun, "check_tunnel", lambda tid, **k: self.checked.append(tid))
+        monkeypatch.setattr(detour, "run_action", self.act)
+        monkeypatch.setattr(detour, "run_script", lambda node, name, params=None, timeout=40: "DETOUR 9 1 x")
+        monkeypatch.setattr(telegram, "send_text", lambda text, require_enabled=True: self.told.append(text) or (True, ""))
+
+    def start(self, iran_id, foreign_id, ports, tr, forced_name="", opts=None, standby_of="", hidden_key="standby_of", extra_record=None, **kw):
+        now = int(time.time())
+        self.builds.append({"iran": iran_id, "foreign": foreign_id, "ports": ports, "tr": tr, "name": forced_name, "of": standby_of, "key": hidden_key, "extra": extra_record, "measure": kw.get("measure")})
+
+        with session() as db:
+            e = ActionLog(ref=forced_name, action="standby", source="manual", story=["built" if self.build_ok else "the tunnel started but no data passes"], ok=self.build_ok, finished_at=now)
+            db.add(e)
+
+            if self.build_ok:
+                db.add(Tunnel(name=forced_name, enabled=False, type="backhaul", transport=tr, iran_server_id=iran_id, foreign_server_id=foreign_id, state="up", state_since=now, created_at=now,
+                              forwarded_ports=[int(x.split(":")[0]) for x in ports.split(",")], record={"port_mapping": ports, hidden_key: standby_of, **(extra_record or {})}))
+
+            db.flush()
+            return e.id
+
+    def delete(self, tid, **kw):
+        with session() as db:
+            t = db.get(Tunnel, tid)
+            self.removed.append(t.name)
+            db.delete(t)
+
+        return ["removed"]
+
+    def act(self, node, name, params=None, timeout=90):
+        self.calls.append((node.host, name, dict(params or {})))
+        mine = self.rules.setdefault(node.host, set())
+
+        if name == "detour_on":
+            for e in params["MAP"].split(","):
+                p, h, q = e.split(":")
+
+                if f"{h}:{q}" not in self.skip:
+                    mine.add(int(p))
+
+            return f"DETOUR_ON {len(mine)} {','.join(self.skip) or '-'}"
+
+        if params["PARK"] == "1":
+            mine -= {int(p) for p in params["PORTS"].split(",")}
+            return f"DETOUR_OFF {len(mine)} 3"
+
+        self.rules.pop(node.host, None)
+        return "DETOUR_OFF 0 0"
+
+    def t(self, name="t1"):
+        with session() as db:
+            row = db.query(Tunnel).filter_by(name=name).one_or_none()
+            return None if row is None else {"id": row.id, "state": row.state, "enabled": row.enabled, "iran": row.iran_server_id, "foreign": row.foreign_server_id, "ports": list(row.forwarded_ports or []), "record": dict(row.record or {})}
+
+    def set(self, name="t1", **kw):
+        with session() as db:
+            row = db.query(Tunnel).filter_by(name=name).one()
+
+            for k, v in kw.items():
+                setattr(row, k, v)
+
+    def route(self):
+        return (st.get("detour")["routes"] or {}).get(str(self.ids["abc01"])) or {}
+
+    def age_route(self, **back):
+        key = str(self.ids["abc01"])
+        r = dict(self.route())
+        r.update({k: int(r.get(k) or time.time()) - v for k, v in back.items()})
+        st.put("detour", {"routes": {key: r}})
+
+    def events(self):
+        with session() as db:
+            return [e.text for e in db.query(Event).order_by(Event.id) if e.text.startswith("Far standby")]
+
+    def built(self):
+        """Run the job until the far standby stands (the build, then the turn that takes it in)."""
+        far.run()
+        far.run()
+        self.set("t1-fs", created_at=int(time.time()) - 4000)          # (a far standby that was just built is not looked at again for a minute)
+        return self.t("t1-fs")
+
+
+def test_every_tunnel_gets_a_far_standby_on_an_iran_server_of_another_provider(monkeypatch):
+    w = World(monkeypatch)
+    far.run()
+    assert len(w.builds) == 1
+    b = w.builds[0]
+    assert b["iran"] == w.ids["xyz01"] and b["foreign"] == w.ids["fo1"] and b["name"] == "t1-fs" and b["of"] == "t1" and b["key"] == "far_of" and b["tr"] == "wssmux"          # the best rank is of the tunnel's own provider: the other one
+    assert b["ports"] == "58075:8075,61433:8680" and b["extra"] == {"far_map": {"8075": 58075, "11433": 61433}}
+    f = w.t("t1-fs")
+    assert f["enabled"] is False and f["record"]["far_of"] == "t1" and f["ports"] == [58075, 61433]
+    far.run()
+    far.run()
+    assert len(w.builds) == 1 and w.calls == []                                            # one far standby per tunnel, and nothing is carried anywhere while the tunnel is up
+    assert any("Far standby of t1 is ready: t1-fs (wssmux) on xyz01" in e for e in w.events())
+    j = far.state()
+    assert j["on"] is True and j["tunnels"] == 1 and j["ready"] == 1 and j["in_use"] == 0 and j["after"] == 20 and j["hold_minutes"] == 10
+    assert j["rows"][0] == {**j["rows"][0], "tunnel": "t1", "server": "abc01", "far": "t1-fs", "far_server": "xyz01", "far_kind": "wssmux", "far_state": "up", "in_use": False}
+    assert standby._view("t1")["s"] is None                                                # it is not THE warm standby of the tunnel
+    assert w.checked == []                                                                 # looked at once a minute, not at every turn
+
+
+def test_nothing_is_built_in_a_storm_with_the_doctor_off_or_when_no_server_can_take_it(monkeypatch):
+    w = World(monkeypatch)
+    monkeypatch.setattr(autopilot, "quiet_now", lambda: True)
+    far.run()
+    assert w.builds == []
+    monkeypatch.setattr(autopilot, "quiet_now", lambda: False)
+    monkeypatch.setattr(actions, "doctor_mode", lambda: "off")
+    far.run()
+    assert w.builds == []
+    monkeypatch.setattr(actions, "doctor_mode", lambda: "fix")
+    w.rows = [{"id": w.ids["abc02"], "name": "abc02", "quality": 30, "resources": 90}, {"id": w.ids["xyz01"], "name": "xyz01", "quality": 90, "resources": 90, "twin": "t9"}]
+    far.run()
+    assert w.builds == [] and "no other Iran server can carry it now" in far.state()["rows"][0]["note"]
+    w.rows = [{"id": w.ids["xyz01"], "name": "xyz01", "quality": 90, "resources": 90}]
+    far.run()
+    assert w.builds == []                                                                  # asked again later, not at every turn
+    far._NOBUILD.clear()
+    w.kind = ""
+    far.run()
+    assert w.builds == [] and "no type is left" in far.state()["rows"][0]["note"]
+    far._NOBUILD.clear()
+    w.kind = "wssmux"
+
+    with session() as db:                                                                  # the server's own tunnel holds the shifted ports there: the next shift
+        db.add(Tunnel(name="t7", enabled=False, type="backhaul", transport="tcpmux", iran_server_id=w.ids["xyz01"], foreign_server_id=w.ids["fo2"], state="up", forwarded_ports=[58075]))
+
+    far.run()
+    assert len(w.builds) == 1 and w.builds[0]["ports"] == "53075:8075,56433:8680"
+
+
+def test_a_build_that_fails_waits_and_leaves_its_type_and_server_out(monkeypatch):
+    w = World(monkeypatch)
+    w.build_ok = False
+    far.run()
+    far.run()
+    assert len(w.builds) == 1 and w.t("t1-fs") is None
+    failed = st.get("farstandby")["failed"]["t1"]
+    assert failed["n"] == 1 and "wssmux" in failed["kinds"] and str(w.ids["xyz01"]) in failed["servers"] and "no data passes" in failed["why"]
+    assert any("could not be built on xyz01" in e for e in w.events())
+    far._STATE["built_at"] = 0.0
+    far.run()
+    assert len(w.builds) == 1                                                              # the wait after a failed build
+    st.put("farstandby", {"failed": {"t1": {**failed, "at": failed["at"] - 4000}}})
+    w.build_ok, w.kind = True, "tcp"
+    far.run()
+    assert len(w.builds) == 2 and w.builds[1]["iran"] == w.ids["abc02"] and w.builds[1]["tr"] == "tcp"          # another server, another type
+    far.run()
+    assert "n" not in (st.get("farstandby")["failed"].get("t1") or {})
+
+
+def test_a_cut_tunnel_hands_its_users_to_the_far_standby_and_gets_them_back_when_it_has_held(monkeypatch):
+    w = World(monkeypatch)
+    assert w.built() is not None
+    now = int(time.time())
+    w.set(state="down", state_since=now - 10)
+    far.run()
+    assert w.calls == []                                                                   # not down for twenty seconds yet
+    w.set(state="down", state_since=now - 25)
+    far.run()
+    assert w.calls == [("203.0.113.5", "detour_on", {"MAP": "8075:203.0.113.9:58075,11433:203.0.113.9:61433"})]          # the rules go on the tunnel's OWN Iran server and lead to the other one
+    assert w.checked == [w.t("t1-fs")["id"]]                                               # the far standby was looked at again first
+    r = w.route()
+    assert sorted(r["ports"]) == ["11433", "8075"] and r["ports"]["8075"] == {**r["ports"]["8075"], "host": "203.0.113.9", "port": 58075, "to_id": w.ids["xyz01"], "tunnel": "t1-fs", "far": True, "hold": 600}
+    assert "t1" in tun.HANDED and st.get("farstandby")["use"]["t1"]["far"] == "t1-fs"
+    assert len(w.told) == 1 and "Far standby: t1 (abc01 ⇄ fo1) is cut" in w.told[0] and "ports 8075, 11433" in w.told[0] and "t1-fs (wssmux) on xyz01" in w.told[0] and "10 minutes" in w.told[0]
+    assert far.state()["in_use"] == 1 and far.state()["rows"][0]["in_use"] is True
+    monkeypatch.setattr(doctor, "is_crowded", lambda load: "crowded")
+    assert far.hosts_now() == {w.ids["xyz01"]}                                             # the server that carries the guests is not called crowded for a load that is not its own ...
+    assert sorted(s["name"] for s in doctor.saturated_servers()) == ["abc01", "abc02"]
+    far.run()
+    detour.run()
+    assert len(w.calls) == 1 and len(w.told) == 1                                          # it stands: nothing is put twice, nobody is told twice (the detour's own notice stays quiet for a far standby)
+
+    w.set(state="up", state_since=int(time.time()) - 120)                                 # the tunnel is back for two minutes: the owner asked for a server that is STABLE
+    w.age_route(on_since=70, at=200)
+    detour.run()
+    far.run()
+    assert len(w.calls) == 1 and "t1" in tun.HANDED and far.state()["in_use"] == 1
+
+    w.set(state="up", state_since=int(time.time()) - 601)                                 # ... ten minutes
+    detour.run()
+    assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "8075,11433", "PARK": "1"}) and w.route()["ports"] == {}
+    assert len(w.told) == 1                                                                # the detour itself says nothing about a route of the far standbys
+    far.run()
+    assert len(w.told) == 2 and "Far standby: the users of t1 are on their own tunnel again" in w.told[1] and "t1-fs (xyz01)" in w.told[1]
+    assert "t1" not in tun.HANDED and st.get("farstandby")["use"] == {} and far.state()["in_use"] == 0
+    assert w.t("t1-fs") is not None and w.removed == []                                    # the far standby stays for the next cut
+    assert far.hosts_now() == {w.ids["xyz01"]} and far.hosts_now(int(time.time()) + far.GUEST_GRACE + 5) == set()          # ... and for half an hour after they left
+
+
+def test_no_takeover_when_the_far_standby_is_down_the_target_does_not_answer_or_the_server_is_off(monkeypatch):
+    w = World(monkeypatch)
+    w.built()
+    now = int(time.time())
+    w.set(state="down", state_since=now - 60)
+    w.set("t1-fs", state="down", state_since=now - 30)
+    far.run()
+    assert w.calls == [] and "its far standby is down" in far._NOTE["t1"]
+    w.set("t1-fs", state="up", state_since=now - 5)
+    w.skip = ["203.0.113.9:58075", "203.0.113.9:61433"]
+    far.run()
+    assert len(w.calls) == 1 and w.route() == {} and "t1" not in tun.HANDED               # the other server does not answer on those ports from here: no rule into nothing
+    assert any("could not be carried on to t1-fs on xyz01" in e for e in w.events()) and w.told == []
+    far.run()
+    assert len(w.calls) == 1                                                               # tried again in a minute, not at every turn
+    w.skip = []
+    far._RETRY.clear()
+
+    with session() as db:
+        db.get(Server, w.ids["abc01"]).online = False
+
+    far.run()
+    assert len(w.calls) == 1                                                               # a server that is off: the DNS failover's work
+
+    with session() as db:
+        db.get(Server, w.ids["abc01"]).online = True
+
+    far.run()
+    assert len(w.calls) == 2 and sorted(w.route()["ports"]) == ["11433", "8075"] and len(w.told) == 1
+
+
+def test_the_warm_standby_of_the_same_server_has_the_first_word(monkeypatch):
+    w = World(monkeypatch)
+    w.built()
+    now = int(time.time())
+
+    with session() as db:
+        db.add(Tunnel(name="t1-sb", enabled=False, type="backhaul", transport="tcp", iran_server_id=w.ids["abc01"], foreign_server_id=w.ids["fo1"], state="up", state_since=now - 900,
+                      forwarded_ports=[28075, 31433], record={"port_mapping": "28075:8075,31433:8680", "standby_of": "t1", "use": {"at": now - 20}}))
+
+    w.set(state="down", state_since=now - 60)
+    far.run()
+    assert w.calls == [] and "warm standby carries" in far._NOTE["t1"]
+    w.set("t1-sb", state="down", state_since=now - 5)                                      # the warm standby is as sick as the tunnel (the whole server loses packets): the far one takes over
+    far.run()
+    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on"
+
+
+def test_a_far_standby_follows_a_rename_and_goes_when_it_no_longer_fits(monkeypatch):
+    w = World(monkeypatch)
+    w.built()
+
+    with session() as db:
+        db.query(Tunnel).filter_by(name="t1").one().name = "t1x"
+
+    standby.renamed("t1", "t1x")
+    assert w.t("t1-fs")["record"]["far_of"] == "t1x"
+    far.run()
+    assert w.removed == [] and far.state()["rows"][0]["far"] == "t1-fs"
+    w.set("t1x", iran_server_id=w.ids["xyz01"])                                            # the Doctor moved the tunnel onto the far standby's own server
+    far.run()
+    assert w.removed == ["t1-fs"]
+    far._STATE["built_at"] = 0.0
+    far.run()
+    assert len(w.builds) == 2 and w.builds[1]["iran"] == w.ids["abc02"] and w.builds[1]["of"] == "t1x"
+    assert orphans.drop_helpers_of("t1x") == [w.builds[1]["name"]]                        # removed with its tunnel
+
+
+def test_a_far_standby_that_no_longer_fits_lets_its_users_go_the_careful_way_before_it_goes(monkeypatch):
+    w = World(monkeypatch)
+    w.built()
+    w.set(state="down", state_since=int(time.time()) - 60)
+    far.run()
+    assert sorted(w.route()["ports"]) == ["11433", "8075"]
+    w.set(foreign_server_id=w.ids["fo2"])                                                  # the server abroad was replaced: the far standby leads to the old one
+    far.run()
+    assert w.removed == [] and len(w.calls) == 1                                           # it still carries the users: kept for now
+    u = st.get("farstandby")["use"]["t1"]
+    st.put("farstandby", {"use": {"t1": {**u, "at": u["at"] - far.STALE_HOLD - 5}}})
+    far.run()
+    assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "8075,11433", "PARK": "1"}) and w.route()["ports"] == {} and w.removed == ["t1-fs"]
+    assert st.get("farstandby")["use"] == {} and "t1" not in tun.HANDED and detour.far_all() == {}
+
+
+def test_a_far_standby_that_stays_sick_is_built_again_as_another_type_and_one_without_a_tunnel_goes(monkeypatch):
+    w = World(monkeypatch)
+    w.built()
+    now = int(time.time())
+    w.set("t1-fs", state="down", state_since=now - 300)
+    far.run()
+    assert w.removed == []
+    w.set("t1-fs", state="down", state_since=now - 1000)
+    far.run()
+    assert w.removed == ["t1-fs"] and "wssmux" in st.get("farstandby")["failed"]["t1"]["kinds"]
+    w.kind = "tcp"
+    far._STATE["built_at"] = 0.0
+    far.run()
+    assert len(w.builds) == 2 and w.builds[1]["tr"] == "tcp"
+    far.run()
+
+    with session() as db:                                                                  # the tunnel is gone: its far standby goes after the grace, not at once
+        db.delete(db.query(Tunnel).filter_by(name="t1").one())
+
+    far.run()
+    assert w.removed == ["t1-fs"] and far.state()["loose"][0]["of"] == "t1"
+    far._MISSING[w.builds[1]["name"]] = int(time.time()) - far.MISSING_GRACE - 5
+    far.run()
+    assert w.removed == ["t1-fs", w.builds[1]["name"]]
+
+
+def test_the_switch_and_the_times(monkeypatch, client):
+    w = World(monkeypatch)
+    w.built()
+    j = client.get("/api/farstandby").json()
+    assert j["ok"] is True and j["on"] is True and j["ready"] == 1 and j["rows"][0]["far_server"] == "xyz01"
+    j = client.put("/api/farstandby", json={"after": 30, "hold_minutes": 15}).json()
+    assert j["after"] == 30 and j["hold_minutes"] == 15 and j["on"] is True
+    assert client.put("/api/farstandby", json={"after": 2}).status_code == 400 and client.put("/api/farstandby", json={"hold_minutes": 500}).status_code == 400
+    now = int(time.time())
+    w.set(state="down", state_since=now - 25)
+    far.run()
+    assert w.calls == []                                                                   # thirty seconds now
+    w.set(state="down", state_since=now - 35)
+    far.run()
+    assert len(w.calls) == 1 and w.route()["ports"]["8075"]["hold"] == 900
+    assert client.put("/api/farstandby", json={"on": False}).json()["on"] is False
+    far.run()
+    assert w.removed == []                                                                 # switched off while it carries users: it stays until the tunnel is back
+    w.set(state="up", state_since=int(time.time()) - 1000)
+    w.age_route(on_since=70)
+    detour.run()
+    far.run()
+    far.run()
+    assert w.removed == ["t1-fs"] and len(w.builds) == 1                                   # ... then it goes, and nothing is built
+    monkeypatch.setattr(get_settings(), "read_only", True)
+    assert client.put("/api/farstandby", json={"on": True}).status_code == 403

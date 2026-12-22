@@ -468,10 +468,11 @@ def renamed(old: str, new: str) -> None:
     if old in _BUILDS:
         _BUILDS[new] = _BUILDS.pop(old)
 
-    from . import lanes, trident
+    from . import farstandby, lanes, trident
 
     lanes.renamed(old, new)
     trident.renamed(old, new)
+    farstandby.renamed(old, new)
 
     if old in tunnels.HANDED:
         tunnels.HANDED.discard(old)
@@ -485,6 +486,8 @@ def renamed(old: str, new: str) -> None:
                 t.record = {**rec, "standby_of": new}
             elif rec.get("strand_of") == old:
                 t.record = {**rec, "strand_of": new}
+            elif rec.get("far_of") == old:          # (1.69.375: the far standby on another Iran server)
+                t.record = {**rec, "far_of": new}
 
 
 # ------------------------------------------------------------------ what the job reads of a tunnel and its standby

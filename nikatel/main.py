@@ -48,6 +48,7 @@ from .services import (
     extras,
     facts,
     failover,
+    farstandby,
     freesignals,
     gamedns,
     googleexit,
@@ -319,6 +320,7 @@ def _register_jobs() -> None:
     jobs.register("speedcap", speedcap.EVERY, speedcap.run)               # (1.69.352) an Iran server whose CPU stays full holds every connection of a user to a number of megabits, step by step, and lets go when it is calm: a few heavy downloads must not take the server from everybody
     jobs.register("bigpacket", bigpacket.JOB_EVERY, bigpacket.run)          # (1.69.360) do large packets from abroad reach each Iran server? the config tests run inside Iran and cannot see it; nothing is changed, the owner is told
     jobs.register("googleexit", googleexit.JOB_EVERY, googleexit.run)        # (1.69.358) does Google still accept the address the AI configs use for Flow, Gemini and NotebookLM? asked every three hours; a refused address is changed for the other one of its server
+    jobs.register("farstandby", farstandby.EVERY, farstandby.run)             # (1.69.375) the far standby of every tunnel: a second tunnel from ANOTHER Iran server, kept idle; a tunnel that is cut hands its users to it inside Iran (the detour's rules), and they go back when it has held
     jobs.register("detour", detour.EVERY, detour.run)                     # (1.69.353) the detours of the Iran servers that are cut from abroad: a port goes back to the server's own tunnel when that carries again, a port that leads nowhere is let go, rules a reboot took away are put again
     jobs.register("replace", replace.EVERY, replace.run)                    # (1.69.355) the replacement of a server that a restart of the panel cut short goes on; a new node gets the old name back at night
     jobs.register("onward", onward.EVERY, onward.run)                     # (1.69.337) the onward ports of the chained tunnels: a unit that is gone is put again, a far server that does not answer is told, the tunnels that ride one are labelled
