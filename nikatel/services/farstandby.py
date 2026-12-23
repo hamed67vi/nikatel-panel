@@ -327,7 +327,10 @@ def hosts_now(now: int | None = None) -> set[int]:
     """The Iran servers that carry the users of another server's tunnel right now, or did until GUEST_GRACE ago (the target of a far standby that took over)."""
     now = now or int(time.time())
     conf = _conf()
-    return {int(u["to_id"]) for u in (conf.get("use") or {}).values() if u.get("to_id")} | {int(k) for k, until in (conf.get("hosted") or {}).items() if int(until or 0) > now}
+    from . import twin
+
+    # (1.69.392) the server that carries the users of a twin is a host too
+    return {int(u["to_id"]) for u in (conf.get("use") or {}).values() if u.get("to_id")} | {int(k) for k, until in (conf.get("hosted") or {}).items() if int(until or 0) > now} | twin.hosts_now()
 
 
 def renamed(old: str, new: str) -> None:

@@ -407,6 +407,16 @@ server lost 45 % toward the internet, the warm standby took the users of one tun
 
 It needs the tunnel's Iran server to answer (a server that is off is the DNS failover's work), and the bytes of a takeover cross Iran twice. `GET /api/farstandby` shows every tunnel with its far standby,
 `PUT /api/farstandby` takes `{"on", "after", "hold_minutes"}`. No page yet.
+### The twin of a foreign server that is off (1.69.392)
+
+Nothing inside Iran cures a foreign server that is off: the warm standby, the far standby and the temporary tunnels of a failover all end at the same dead server (2026-12-20: one server off for four hours, its
+configs down until the owner replaced it by hand, while the other server of the location stood beside it). Every node runs the same inbounds for the same users, so `services/twin.py` (job `twin`, every 20 s)
+carries the users of such a tunnel on to a tunnel of the TWIN: a server of the same location (`detect.place`: the name without its number) whose tunnel is up on another Iran server. The conditions: the tunnel is
+down for `after` seconds (120) AND its foreign server does not answer the panel, its Iran server does, the tunnel is not protected. A port goes only to a port that leads to the same port on the foreign server
+(`pairs_for`: `11422:8680` to `11421:8680`); a port whose inbound the twin's tunnel does not carry stays down, and the notice names it. The rules are the far standby's (`detour.put_far`, DNAT on the tunnel's own
+Iran server): the customer's address stays, nothing waits for the DNS, and the detour's job gives each port back when the tunnel has been up for `hold` seconds (600). The users leave through the address of the
+twin meanwhile. A route that is cut while the server answers is not this job's business. `GET /api/twin` shows for every tunnel which twin would carry it and which ports (a preview, without an outage);
+`PUT /api/twin` takes `{"on", "after", "hold_minutes"}`. No page yet.
 
 ## What keeps the panel light (1.69.367)
 

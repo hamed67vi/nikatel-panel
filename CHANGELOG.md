@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.69.392 - A foreign server that is off: its users are carried on to the other server of the same location
+
+> به زبان ساده: وقتی یک سرور خارج خاموش می‌شود، هیچ tunnel ای از داخل ایران به آن نمی‌رسد و تا حالا config آن کشور قطع می‌ماند تا خودتان سرور را عوض کنید. از این نسخه، اگر آن کشور سرور دومی دارد (مثل دو سرور ترکیه یا دو سرور آلمان)، Doctor بعد از دو دقیقه مشتری‌ها را از داخل ایران روی tunnel سرور دوم می‌برد و وقتی سرور اول ده دقیقه سالم بود برمی‌گرداند. آدرس مشتری عوض نمی‌شود.
+> In short: when a foreign server goes off no tunnel from Iran reaches it, and until now its config stayed down until the owner replaced the server. From this version, when the location has a second server (the two of Turkey, the two of Germany), the Doctor carries the customers on inside Iran to the tunnel of the second server after two minutes, and back when the first has been healthy for ten. The customer's address does not change.
+
+A week of the panel's own records: the longest cut of a tunnel config was a foreign server that was off for four hours (2026-12-20), until the owner replaced it - the other server of the same location stood
+beside it with a tunnel that was fine.
+
+- **When.** A tunnel is down for `after` seconds (120) AND its foreign server does not answer the panel; its Iran server answers; the tunnel is not protected. A route that is cut while the server answers stays the
+  business of the far standby and the failover.
+- **Where to.** A tunnel of another server of the same location (`detect.place`: TR2 / TR3, DE1 / DE3), up for two minutes, on another Iran server. Every node runs the same inbounds for the same users, so the
+  users are served there as well. A port is carried only to a port that leads to the SAME port on the foreign server (`twin.pairs_for`); a port whose inbound the twin's tunnel does not carry stays down and the
+  notice names it.
+- **How.** The far standby's rules (`detour.put_far`): DNAT on the tunnel's own Iran server, the address the customer has stays, nothing waits for the DNS. The detour's job gives each port back when the tunnel has
+  been up for `hold` seconds (600). Telegram and the events say the carry and its end ("Twin: ...").
+- **What it costs.** The users leave through the address of the twin while it lasts, and the twin's tunnel carries both.
+- `GET /api/twin`: for every tunnel the twin that would carry it and which ports - a preview without an outage. `PUT /api/twin` `{"on", "after", "hold_minutes"}`. On by default; no page yet.
+- Tests: `tests/test_twin.py` (new, six). Not seen on a real outage yet.
+- Nothing is limited for customers.
+
 ## 1.69.391 - Removing or restarting a tunnel no longer cuts its standby and the new tunnel of its move
 
 > به زبان ساده: علت قطعی کوتاه هنگام تعویض tunnel پیدا شد. وقتی یک tunnel حذف یا restart می‌شد، قانون‌های firewall مربوط به standby و tunnel جدید همان جابه‌جایی هم پاک می‌شد و روی سرورهای خارج تا یک دقیقه چیزی از آن‌ها رد نمی‌شد. از این نسخه فقط قانون‌های خود همان tunnel پاک می‌شود و scriptهای قدیمی روی سرورها هم خودکار درست می‌شوند.

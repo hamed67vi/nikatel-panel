@@ -1,0 +1,330 @@
+"""The twin of a foreign server that is OFF (1.69.392): the users of its tunnels are carried on, inside Iran, to a tunnel of the OTHER server of the same location until it is back.
+
+The owner, 2026-12-23, after a look at a week of cuts: on 2026-12-20 a foreign server went off and its two configs were down for four hours, until he replaced the server by hand - while the other server of the
+same location stood beside it with a tunnel that was fine. Nothing inside Iran cures a foreign server that is off: the standby of the same Iran server, the far standby on another one and the temporary tunnels
+of a failover all end at the same dead server.
+
+What it does. Every node of the panel runs the same inbounds for the same users, so a user of one server is served by another one as well; what differs is the address the user dials. When a tunnel has been
+DOWN for `after` seconds (two minutes) AND its foreign server does not answer the panel, the users' ports of the tunnel are carried on - on the tunnel's own Iran server - to the ports of a tunnel of the TWIN:
+a server of the same location (`detect.place`: the name without its number), whose tunnel is up on another Iran server. A port is carried only to a port that leads to the SAME port on the foreign server
+(`pairs_for`): 11422:8680 of one goes to 11421:8680 of the other; a port whose inbound the twin's tunnel does not carry stays down. The rules are the detour's (`detour.put_far`, the far standby's way): the
+address the customer has stays, nothing waits for the DNS, and the detour's job gives every port back when the tunnel has been up again for `hold` seconds (ten minutes).
+
+What it does not do. A tunnel whose foreign server still answers the panel is not its business (a route that is cut is the far standby's and the failover's), nor one whose Iran server is off (the DNS
+failover's), nor a protected tunnel. A twin whose tunnel is young, down or on the same Iran server is not used. The users leave through the address of the twin while it lasts.
+
+Pure and tested: `foreign_map`, `pairs_for`, `pick_twin`, `decide`. `GET /api/twin` shows for every tunnel which twin would carry it and which ports; `PUT /api/twin` is the owner's switch and the two times."""
+from __future__ import annotations
+
+import threading
+import time
+
+from sqlalchemy import select
+
+from .. import jobs
+from ..config import get_settings
+from ..db import session
+from ..log import get_logger
+from ..models import Tunnel, is_protected, is_standby, is_temp
+from . import settings as st
+from .events import emit
+
+log = get_logger("twin")
+EVERY = 20                    # the job
+AFTER = 120                   # seconds a tunnel is DOWN, its foreign server off, before its users are carried on to the twin (setting `after`; the checks need a minute to be sure a server is off)
+HOLD = 600                    # the tunnel must have been UP this long before its users go back (setting `hold`; the detour's job does it)
+TWIN_UP = 120                 # the twin's tunnel must have been up this long
+RETRY = 60                    # a carry that could not be put is tried again after this long
+_LOCK = threading.Lock()
+_RETRY: dict[str, float] = {}
+_NOTE: dict[str, str] = {}
+
+
+# ------------------------------------------------------------------ pure
+def foreign_map(mapping) -> dict[int, int]:
+    """Pure: users' port -> the port on the foreign server it leads to ("8072,1822:1820,11422:8680" -> {8072: 8072, 1822: 1820, 11422: 8680}); what is not a port is left out."""
+    out: dict[int, int] = {}
+
+    for part in str(mapping or "").replace(" ", "").split(","):
+        a, _, b = part.partition(":")
+
+        if a.isdigit() and (not b or b.isdigit()):
+            out[int(a)] = int(b or a)
+
+    return out
+
+
+def pairs_for(mine, theirs) -> dict[int, int]:
+    """Pure: users' port of a tunnel -> the users' port of ANOTHER tunnel that leads to the same port on the foreign server (the same inbound of the node). A port with no such partner is not in it."""
+    back: dict[int, int] = {}
+
+    for p, f in sorted(foreign_map(theirs).items()):
+        back.setdefault(f, p)
+
+    return {p: back[f] for p, f in sorted(foreign_map(mine).items()) if f in back}
+
+
+def pick_twin(p: dict, tunnels: list[dict], now: int, up_for: int = TWIN_UP) -> tuple[dict, dict[int, int]] | None:
+    """Pure: the tunnel that can carry the users of `p` and the ports it takes - a tunnel to ANOTHER foreign server of the same location, up for `up_for` seconds, its two servers answering, on another Iran
+    server, that shares at least one port of the foreign side. Of several the one that takes the most ports, then by name. None when there is none."""
+    best = None
+
+    for t in tunnels:
+        if t["id"] == p["id"] or not p.get("place") or t.get("place") != p["place"] or t["foreign_id"] == p["foreign_id"] or t["iran_id"] == p["iran_id"]:
+            continue
+
+        if t["state"] != "up" or now - int(t.get("state_since") or now) < up_for or not t.get("iran_online") or not t.get("foreign_online") or t.get("protected"):
+            continue
+
+        pairs = pairs_for(p["mapping"], t["mapping"])
+
+        if pairs and (best is None or (-len(pairs), t["name"]) < (-len(best[1]), best[0]["name"])):
+            best = (t, pairs)
+
+    return best
+
+
+def decide(p: dict, twin: dict | None, *, now: int, on: bool, auto: bool, routed: bool = False, retry_at: float = 0, after: int = AFTER) -> tuple[str, str]:
+    """Pure: what to do for one tunnel now - (carry | hold | wait, why). `routed`: its users ride the twin's tunnel already."""
+    if routed:
+        return "hold", "its users ride the tunnel of its twin"
+
+    if not on:
+        return "wait", "the twin is switched off"
+
+    if not auto:
+        return "wait", "the Doctor is off or the panel is read-only"
+
+    if p.get("protected"):
+        return "wait", "the tunnel is protected"
+
+    down_for = now - int(p.get("state_since") or now) if p["state"] == "down" else 0
+
+    if down_for < after:
+        return "wait", "the tunnel is not down" if p["state"] != "down" else f"down for {down_for} s only"
+
+    if not p.get("foreign_off"):
+        return "wait", "its foreign server answers the panel: this cut is not a server that is off"
+
+    if not p.get("iran_online"):
+        return "wait", "its Iran server does not answer the panel (the failover's work)"
+
+    if twin is None:
+        return "wait", "no other server of its location has a tunnel that is up and shares a port with it"
+
+    if now < retry_at:
+        return "wait", "the carry is tried again in a moment"
+
+    return "carry", f"down for {down_for} s, {p.get('foreign_name')} does not answer"
+
+
+# ------------------------------------------------------------------ settings
+def _conf() -> dict:
+    return st.get("twin")
+
+
+def after_seconds(conf: dict | None = None) -> int:
+    try:
+        return max(30, min(1800, int((conf or _conf()).get("after") or AFTER)))
+    except (TypeError, ValueError):
+        return AFTER
+
+
+def hold_seconds(conf: dict | None = None) -> int:
+    try:
+        return max(60, min(7200, int((conf or _conf()).get("hold") or HOLD)))
+    except (TypeError, ValueError):
+        return HOLD
+
+
+def configure(on: bool | None = None, after: int | None = None, hold_minutes: int | None = None) -> dict:
+    """The owner's switch and the two times. ValueError for a time out of range."""
+    changes: dict = {}
+
+    if on is not None:
+        changes["on"] = bool(on)
+
+    if after is not None:
+        if not 30 <= int(after) <= 1800:
+            raise ValueError("the wait before the users are carried on is 30 to 1800 seconds")
+
+        changes["after"] = int(after)
+
+    if hold_minutes is not None:
+        if not 1 <= int(hold_minutes) <= 120:
+            raise ValueError("the time the tunnel must hold before the way back is 1 to 120 minutes")
+
+        changes["hold"] = int(hold_minutes) * 60
+
+    if changes:
+        st.put("twin", changes)
+
+    return state()
+
+
+def _set_use(name: str, data: dict | None) -> None:
+    with _LOCK:
+        use = dict(_conf().get("use") or {})
+
+        if data:
+            use[name] = data
+        else:
+            use.pop(name, None)
+
+        st.put("twin", {"use": use})
+
+
+def hosts_now() -> set[int]:
+    """The Iran servers that carry the users of a twin right now (the Doctor does not call such a server crowded for it: `farstandby.hosts_now` adds them)."""
+    return {int(u["to_id"]) for u in (_conf().get("use") or {}).values() if u.get("to_id")}
+
+
+# ------------------------------------------------------------------ the panel now
+def _view(t: Tunnel) -> dict:
+    from . import detect
+
+    rec = t.record or {}
+    ports = [int(x) for x in (t.forwarded_ports or []) if str(x).isdigit()]
+    return {"id": t.id, "name": t.name, "state": str(t.state or ""), "state_since": int(t.state_since or 0), "iran_id": t.iran_server_id, "foreign_id": t.foreign_server_id,
+            "iran_name": t.iran.name, "iran_host": t.iran.host, "foreign_name": t.foreign.name, "place": detect.place(t.foreign.name), "mapping": rec.get("port_mapping") or ",".join(str(x) for x in ports),
+            "iran_online": t.iran.online is True and t.iran.enabled is not False, "foreign_online": t.foreign.online is True and t.foreign.enabled is not False, "foreign_off": t.foreign.online is False,
+            "protected": is_protected(t), "label": f"{t.name} ({t.iran.name} ⇄ {t.foreign.name})"}
+
+
+def _views() -> list[dict]:
+    with session() as db:
+        return [_view(t) for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True)).order_by(Tunnel.name))
+                if not is_standby(t) and not is_temp(t.name) and t.iran is not None and t.foreign is not None]
+
+
+def _tell(level: str, text: str, ref: str) -> None:
+    with session() as db:
+        emit(db, level, "tunnels", text, ref)
+
+    try:
+        from . import telegram
+
+        telegram.send_text(text)
+    except Exception:
+        log.warning("twin notice not sent", exc_info=True)
+
+
+# ------------------------------------------------------------------ the carry and its end
+def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict) -> bool:
+    """Carry the users of the tunnel on to the tunnel of its twin: the detour's rules on the tunnel's own Iran server. True when at least one port is carried."""
+    from . import detour, tunnels
+
+    name, hold = p["name"], hold_seconds(conf)
+    ports, bad = detour.put_far(p["iran_id"], {"id": twin["iran_id"], "name": twin["iran_name"], "ip": twin["iran_host"]}, pairs, twin["name"], hold)
+
+    if not ports:
+        _RETRY[name] = time.time() + RETRY
+
+        if _NOTE.get(name) != bad:
+            _NOTE[name] = bad
+
+            with session() as db:
+                emit(db, "warn", "tunnels", f"Twin: the users of {p['label']} could not be carried on to {twin['name']} on {twin['iran_name']} ({bad}); tried again in a minute.", name)
+
+        return False
+
+    now = int(time.time())
+    left = sorted(set(foreign_map(p["mapping"])) - set(ports))
+    tunnels.HANDED.add(name)
+    _NOTE.pop(name, None)
+    _set_use(name, {"at": now, "server_id": p["iran_id"], "server": p["iran_name"], "twin": twin["name"], "to": twin["iran_name"], "to_id": twin["iran_id"], "foreign": p["foreign_name"],
+                    "by": twin["foreign_name"], "ports": ports, "left": left})
+    _tell("warn", f"Twin: {p['label']} is cut ({why}) - its users (port{'s' if len(ports) > 1 else ''} {', '.join(str(x) for x in ports)}) are carried on inside Iran to {twin['name']} "
+                  f"({twin['iran_name']} ⇄ {twin['foreign_name']}), the other server of {p['place']}."
+                  + (f" Port{'s' if len(left) > 1 else ''} {', '.join(str(x) for x in left)} lead{'' if len(left) > 1 else 's'} to an inbound that tunnel does not carry and stay{'' if len(left) > 1 else 's'} down." if left else "")
+                  + f" They go back by themselves when {name} has been up for {hold // 60} minutes.", name)
+    return True
+
+
+def _ended(conf: dict) -> None:
+    """The carries that are over (the detour's job let their ports go, or another route took them): told once."""
+    from . import detour, tunnels
+
+    far_now = detour.far_all()
+
+    for name, u in list((conf.get("use") or {}).items()):
+        if far_now.get((int(u.get("server_id") or 0), str(u.get("twin") or ""))):
+            tunnels.HANDED.add(name)          # (also after a restart of the panel)
+            continue
+
+        _set_use(name, None)
+        other = False
+
+        try:
+            from . import standby
+
+            s = standby._view(name)["s"]
+            other = bool(s and s.get("use")) or name in (st.get("farstandby").get("use") or {})
+        except Exception:
+            log.exception("twin: the standbys of %s could not be read", name)
+
+        if not other:
+            tunnels.HANDED.discard(name)
+
+        mins = max(1, (int(time.time()) - int(u.get("at") or time.time())) // 60)
+        _tell("ok", f"Twin: the users of {name} are off {u.get('twin')} ({u.get('by')}) again after {mins} minute{'s' if mins != 1 else ''}. The connections that are open keep running until they end.", name)
+
+
+def run() -> None:
+    """The job (every 20 s): every tunnel that is down with its foreign server off - the twin that can carry it, the carry - and the carries that are over."""
+    if jobs.stopping():
+        return
+
+    from . import actions, detour
+
+    conf = _conf()
+    on, auto = bool(conf.get("on", True)), actions.doctor_mode() != "off" and not get_settings().read_only
+    use, now = conf.get("use") or {}, int(time.time())
+    views = _views()
+
+    if use or any(p["state"] == "down" for p in views):
+        far_now = detour.far_all()
+
+        for p in views:
+            name = p["name"]
+            u = use.get(name)
+            routed = bool(u and far_now.get((int(u.get("server_id") or 0), str(u.get("twin") or ""))))
+
+            if p["state"] != "down" and not routed:
+                _NOTE.pop(name, None)
+                _RETRY.pop(name, None)
+                continue
+
+            try:
+                found = None if routed else pick_twin(p, views, now)
+                act, why = decide(p, found[0] if found else None, now=now, on=on, auto=auto, routed=routed, retry_at=_RETRY.get(name, 0), after=after_seconds(conf))
+
+                if act == "carry":
+                    carry(p, found[0], found[1], why, conf)
+                elif act == "wait":
+                    _NOTE.setdefault(name, why)
+            except Exception:
+                log.exception("twin: %s", name)
+
+    try:
+        _ended(_conf())
+    except Exception:
+        log.exception("twin: the end of the turn")
+
+
+# ------------------------------------------------------------------ what the API shows
+def state() -> dict:
+    """Every tunnel with the twin that would carry it now (and which ports), the carries that stand, the switch and the two times."""
+    conf = _conf()
+    views, now, use = _views(), int(time.time()), conf.get("use") or {}
+    rows = []
+
+    for p in views:
+        found = pick_twin(p, views, now)
+        left = sorted(set(foreign_map(p["mapping"])) - set(found[1])) if found else []
+        rows.append({"tunnel": p["name"], "state": p["state"], "server": p["iran_name"], "foreign": p["foreign_name"], "place": p["place"], "foreign_off": bool(p["foreign_off"]),
+                     "twin": found[0]["name"] if found else "", "twin_server": found[0]["iran_name"] if found else "", "twin_foreign": found[0]["foreign_name"] if found else "",
+                     "ports": {str(a): b for a, b in found[1].items()} if found else {}, "left": left, "protected": bool(p["protected"]), "in_use": use.get(p["name"]), "note": _NOTE.get(p["name"], "")})
+
+    return {"on": bool(conf.get("on", True)), "after": after_seconds(conf), "hold_minutes": hold_seconds(conf) // 60, "tunnels": len(rows), "with_twin": sum(1 for r in rows if r["twin"]),
+            "in_use": sum(1 for r in rows if r["in_use"]), "rows": rows}
