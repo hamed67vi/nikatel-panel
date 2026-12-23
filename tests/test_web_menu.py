@@ -9,13 +9,13 @@ WEB = Path(__file__).resolve().parent.parent / "nikatel" / "web"
 INDEX = (WEB / "index.html").read_text(encoding="utf-8")
 APP = (WEB / "app.js").read_text(encoding="utf-8")
 NAV = INDEX.split('<nav id="nav">', 1)[1].split("</nav>", 1)[0]
-LINK = re.compile(r'<a data-page="([a-z]+)"[^>]*>.*?<span>([^<]+)</span></a>', re.DOTALL)
+LINK = re.compile(r'<a data-page="([a-z0-9]+)"[^>]*>.*?<span>([^<]+)</span></a>', re.DOTALL)
 
 
 def _titled_pages() -> set[str]:
     """The pages that have a title: the entries of the INFO object and the later `INFO.<page> = [...]` lines."""
     block = APP.split("const INFO = {", 1)[1].split("\n};", 1)[0]
-    return set(re.findall(r"^  ([a-z]+): \[", block, re.MULTILINE)) | set(re.findall(r"^INFO\.([a-z]+) = \[", APP, re.MULTILINE))
+    return set(re.findall(r"^  ([a-z0-9]+): \[", block, re.MULTILINE)) | set(re.findall(r"^INFO\.([a-z]+) = \[", APP, re.MULTILINE))
 
 
 def _tabs(page: str) -> list[tuple[str, str]]:
@@ -26,7 +26,7 @@ def _tabs(page: str) -> list[tuple[str, str]]:
 
 def test_every_item_of_the_menu_opens_a_page_that_has_a_title():
     items = LINK.findall(NAV)
-    assert [p for p, _ in items] == ["dashboard", "nodes", "tunnels", "pgpanel", "costs", "bot", "gamedns", "settings"]
+    assert [p for p, _ in items] == ["dashboard", "nodes", "tunnels", "pgpanel", "l2tp", "gamedns", "costs", "bot", "settings"]          # (1.69.378: PasarGuard, L2TP and the gaming DNS stand together, under the head "Services")
     lacking = [p for p, _ in items if p not in _titled_pages()]
     assert not lacking, f"items of the menu whose page has no title in app.js: {lacking}"
 
@@ -64,8 +64,8 @@ def test_every_tab_a_pg_file_registers_has_a_place_on_the_panel_page_or_in_serve
 
 
 def test_the_groups_of_the_menu_are_built_from_the_tabs_of_their_pages():
-    built = re.search(r'return \{nodes: of\("nodes"\), tunnels: of\("tunnels"\), pgpanel: LITE \? \[\] : of\("pgpanel"\), settings: Object\.entries\(SET_TABS\)', APP)
-    assert built, "navTabs() no longer returns nodes, tunnels, pgpanel and settings"
+    built = re.search(r'return \{nodes: of\("nodes"\), tunnels: of\("tunnels"\), settings: Object\.entries\(SET_TABS\)', APP)          # (1.69.378: the tabs of PasarGuard are no list of the menu any more - its item is one of the Services)
+    assert built, "navTabs() no longer returns nodes, tunnels and settings"
     menu = {p for p, _ in LINK.findall(NAV)}
     assert {"nodes", "tunnels", "pgpanel", "settings"} <= menu
     assert re.search(r"^const SUB = \{\n  nodes: \[\[", APP, re.MULTILINE) and re.search(r"^  tunnels: \[\[", APP, re.MULTILINE) and "const SET_TABS = {" in APP
@@ -869,7 +869,7 @@ def test_the_shop_bot_is_seen_nowhere_in_the_menu_and_the_backup_password_is_a_s
     assert 'const passRow = `<div class="bk1-r bk1-k' in app and "pgSw(!!bk.has_passphrase, \"bkPassToggle(this)\"" in app and "window.bkPassToggle = el =>" in app and 'id="bpw-form"' in app
     assert '<form class="bk1-sc bk-sched" onsubmit="return saveBackup(event)">' in app and 'name="enabled" title="Automatic backups"' in app and "html body #page .bk1 { border: 1px solid var(--uk-line); border-radius: 18px;" in css and "html body #page .bk1 .bk1-r { display: grid;" in css          # (1.59.0) the owner: "make it a box and one piece, unified, MacBook style": ONE box, a row each for the panel, the password and the schedule, a hairline between them
     assert '`<div class="bk1">${Object.entries(bk.parts).filter(([k]) => k === "panel").map(part).join("")}${l2Bk}${passRow}${sched}</div>`' in app and 'class="sl bpw"' not in app
-    assert "<b>L2TP accounts</b>" in app and "go('tunnels', 'l2tp'); setTimeout(() => l2BkOpen(), 400)" in app          # (1.69.251, the owner: "I did not find the L2TP backup in the panel" - he looked on this card: a row says where it lives and opens it)
+    assert "<b>L2TP accounts</b>" in app and "go('l2tp'); setTimeout(() => l2BkOpen(), 400)" in app          # (1.69.251, the owner: "I did not find the L2TP backup in the panel" - he looked on this card: a row says where it lives and opens it)
 
 
 def test_the_api_tab_of_settings_gathers_every_api_connection():
@@ -1848,3 +1848,30 @@ def test_the_standby_bar_has_a_make_main_button_while_the_users_stand_on_the_sta
     app = _web("app.js")
     assert '"in_use" ? b("Back now"' in app and 'b("Make main", `tunStandbyPromote(${id})`' in app and "window.tunStandbyPromote = async id =>" in app
     assert "`/api/tunnels/${id}/standby/promote`" in app and 'apStoryWindow(r.id, "Making the standby the main tunnel")' in app
+
+
+def test_services_is_one_group_of_the_menu_with_pasarguard_l2tp_and_the_gaming_dns():
+    """1.69.378 (the owner, 2026-12-23: "change the Panel part to Services and remove all the parts of Panel; only one part stays, for managing the PasarGuard panel; bring the L2TP service and the gaming DNS into this part")."""
+    css = (WEB / "app.css").read_text(encoding="utf-8")
+    l2 = (WEB / "l2tp.js").read_text(encoding="utf-8")
+    head = re.search(r'<a data-group="services"[^>]*>.*?<span>([^<]+)</span></a>', NAV, re.DOTALL)
+    assert head and head.group(1) == "Services" and "data-page" not in head.group(0).split(">", 1)[0]          # (the head is no page of its own)
+    inside = re.findall(r'<a data-page="([a-z0-9]+)" data-in="services"[^>]*>.*?<span>([^<]+)</span></a>', NAV, re.DOTALL)
+    assert inside == [("pgpanel", "PasarGuard"), ("l2tp", "L2TP"), ("gamedns", "Gaming DNS")]
+    assert "<span>Panel</span>" not in NAV and NAV.index('data-group="services"') < NAV.index('data-page="pgpanel"')
+    assert re.search(r'<a data-page="l2tp" data-in="services"[^>]* hidden>', NAV)          # (shown only where the install has the feature)
+    assert "'#nav a[data-page=\"l2tp\"]').forEach(a => { a.hidden = !L2TP_UI; })" in APP
+    # the group is made of pages: its head opens the first one, and one page alone is a plain item
+    assert 'nav.querySelectorAll(":scope > a[data-group]").forEach(head => {' in APP and 'if (kids.length < 2) { head.remove(); return; }' in APP and 'g.dataset.kind = "pages";' in APP
+    assert 'const inside = g.dataset.kind === "pages" ? !!g.querySelector(`.nav-sub a[data-page="${page}"]`) : g.dataset.page === page;' in APP
+    # the tabs of PasarGuard are in the bar under the header, not in the menu
+    assert 'pgpanel: LITE ? [] : of("pgpanel")' not in APP and _tabs("pgpanel") == [("settings", "General"), ("users", "Users"), ("configs", "Configs"), ("admins", "Admins")]
+    assert 'pgpanel: ["PasarGuard", ' in APP and 'l2tp: ["L2TP", ' in APP
+    # L2TP is a page of its own: no tab of Network, and what still asks for the old tab gets the page
+    assert '"🔐 L2TP"' not in APP.split("const SUB = {", 1)[1].split("\n};", 1)[0] and 'if (s === "l2tp")' not in APP
+    assert 'if (page === "tunnels" && tab === "l2tp") { page = "l2tp"; tab = undefined; }' in APP and 'if (page === "l2tp" && !L2TP_UI) { page = HOME; tab = undefined; }' in APP
+    assert 'if (alias === "l2tp" && !L2TP_UI) return false;' in APP and 'const l2Here = () => state.page === "l2tp";' in l2
+    assert "PAGES.l2tp = async function l2Wait() {" in APP and "PAGES.l2tp = async () => {" in l2
+    # the rail, a phone and the old layout: the pages are items like the others and the head is not drawn
+    assert '@media (max-width: 1180px) { nav#nav .nav-g[data-kind="pages"] .nav-sub { display: contents; } html body nav#nav .nav-g[data-kind="pages"] > .nav-gh > a { display: none !important; } }' in css
+    assert 'document.querySelectorAll("#nav a[data-page]:not(.nav-off):not([hidden]):not([data-sub])")' in APP          # (the small search of the Dashboard lists pages, never the head of a group)

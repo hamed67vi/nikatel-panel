@@ -74,7 +74,7 @@ def test_the_pages_of_the_other_sections_open_servers_in_go_and_in_an_address():
 def test_the_menu_of_the_lite_edition():
     assert """document.querySelectorAll('#nav a[data-page="pgpanel"]').forEach(a => { a.hidden = LITE; });""" in APP            # no Panel item
     assert """document.querySelectorAll('#nav a[data-page="dashboard"]').forEach(a => { if (LITE) { a.classList.add("nav-off");""" in APP      # the Dashboard: grey and shut
-    assert 'pgpanel: LITE ? [] : of("pgpanel"),' in APP                         # and no group of its tabs under the missing item
+    assert 'pgpanel: LITE ? [] : of("pgpanel")' not in APP and 'if (kids.length < 2) { head.remove(); return; }' in APP                         # (1.69.378: its tabs are no list of the menu at all; with PasarGuard and L2TP hidden the head "Services" is not drawn and the gaming DNS is a plain item)
     sub = APP.split("const SUB = {", 1)[1].split("\n};", 1)[0]
     assert "Field test" not in sub and '"field"' not in sub          # (the Field test tab was removed in 1.69.344)
     assert 'const L2TP_UI = SECTIONS.has("l2tp") && !LITE;' in APP              # L2TP is not in the limited edition, token or not

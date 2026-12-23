@@ -141,9 +141,8 @@ def test_the_server_tells_the_page_which_optional_sections_this_install_has(clie
 def test_the_page_draws_the_l2tp_tab_and_the_finance_item_only_for_the_sections_it_was_given():
     assert 'const SECTIONS = new Set(String(document.documentElement.dataset.sections || "").split(",").filter(Boolean));' in APP
     assert 'const L2TP_UI = SECTIONS.has("l2tp") && !LITE;' in APP and 'const COSTS_UI = SECTIONS.has("finance");' in APP
-    sub = APP.split("const SUB = {", 1)[1].split("\n};", 1)[0]
-    assert '...(L2TP_UI ? [["l2tp", "🔐 L2TP"' in sub and sub.count('["l2tp", "🔐 L2TP"') == 1       # the tab is in the list only when the section is on
+    assert "'#nav a[data-page=\"l2tp\"]').forEach(a => { a.hidden = !L2TP_UI; })" in APP and 'if (page === "l2tp" && !L2TP_UI) { page = HOME; tab = undefined; }' in APP and 'if (alias === "l2tp" && !L2TP_UI) return false;' in APP       # (1.69.378: L2TP is a page under Services) the item and the page are there only when the section is on
     assert 'page === "costs" && !COSTS_UI' in APP and 'alias === "costs" && !COSTS_UI' in APP              # a saved page or an address of the hidden page opens the Dashboard / is put right
     assert "'#nav a[data-page=\"costs\"]').forEach(a => { a.hidden = !COSTS_UI; })" in APP                    # the menu item is hidden, not greyed
-    assert 'document.querySelectorAll("#nav a:not(.nav-off):not([hidden]):not([data-sub])")' in APP        # and the small search of the Dashboard does not offer it
+    assert 'document.querySelectorAll("#nav a[data-page]:not(.nav-off):not([hidden]):not([data-sub])")' in APP        # and the small search of the Dashboard does not offer it
     assert "nav#nav a[hidden] { display: none !important; }" in (WEB / "app.css").read_text(encoding="utf-8")

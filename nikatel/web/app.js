@@ -202,7 +202,8 @@ const INFO = {
   logs: ["Logs", "The panel's own log, newest first. Secrets are masked before they are written."],
   settings: ["Settings", "Account, Telegram and backup, the probe, appearance and about, AI and automation."],
   costs: ["Finance", "Income and expenses: what your customers pay, what your servers, CDN and domains cost - from the prices you type and the traffic of every node - the profit and what one GB costs you."],
-  pgpanel: ["Panel", "Everything of the Marzban or PasarGuard panel you pick, in tabs: users, hosts, access, core, admins and the settings of the panel."],
+  pgpanel: ["PasarGuard", "Everything of the Marzban or PasarGuard panel you pick, in tabs: users, hosts, access, core, admins and the settings of the panel."],      // (1.69.378: the page is called PasarGuard and is one of the Services of the menu)
+  l2tp: ["L2TP", "The L2TP VPN account the shop sells: its accounts, who is online, the state of the entry, the exit and the tunnel between them, and the message to send a customer."],      // (1.69.378: a page of its own under Services; it was a tab of Network)
 };
 
 /* top-level pages and their sub-tabs: the sidebar shows the page, the bar under the header the sub-tab */
@@ -217,11 +218,11 @@ const LICENSE_UI = false;      // the License box of Settings → About & update
 const CONFIGS_UI = false;      // the Configs list is switched off and hidden (no tab, no card, no problem rows) until the project grows (the owner, 2026-10-14, roadmap #98); the probe and the routes keep running; set true to bring it back
 Object.assign(NAV_ALIAS, CONFIGS_UI ? {panels: "configs"} : {panels: "pgpanel/users", configs: "pgpanel/users"});      // (the Users of the panels are the first tab of the Panel page while the Configs list is off)
 const SECTIONS = new Set(String(document.documentElement.dataset.sections || "").split(",").filter(Boolean));      // the optional sections THIS install has: the server writes them on <html> (data-sections) from the license and the settings
-const L2TP_UI = SECTIONS.has("l2tp") && !LITE;       // the L2TP tab of Network is the license feature `l2tp` (the owner, 2026-11-11: "the L2TP parts are disabled for the others"); the owner's own panel has every feature
+const L2TP_UI = SECTIONS.has("l2tp") && !LITE;       // the L2TP page of Services (1.69.378; a tab of Network before) is the license feature `l2tp` (the owner, 2026-11-11: "the L2TP parts are disabled for the others"); the owner's own panel has every feature
 const COSTS_UI = SECTIONS.has("finance");   // the Finance page is switched off for everyone (the owner, 2026-11-11: "disable it for us too, do not show it at all"); NIKATEL_FINANCE=true on the panel server brings it back
 const SUB = {
   nodes: [["lab", "All", "Every profile you added - Iran servers, foreign servers and PasarGuard nodes - in one list with their state, load and the last 24 hours. Open one for Overview, Node and Monitor; everything that can be done to it is in its ⋯ menu."], ["add", "＋ Add profile", "Add a profile: a server with its name, its tag (the profile it is listed under) and its address.", "act"], ...(SERVER_DOCTOR ? [["doctor", "🩺 Server Doctor", "Finds why a server is off or under pressure, in plain words, and says what to do: its SSH login, a changed identity, the load, a failing GRE link, a filtered address."]] : [])],
-  tunnels: [["list", "⇄ Tunnel manager", "Every tunnel between an Iran and a foreign server: units, GRE link, peer ping, forwarded ports. Checked every minute, grouped by type. Create a new one with the button."], ["repairs", "🩺 Tunnel Doctor", "Finds why a tunnel is down and fixes it; in the mode that moves servers, the tunnels and DNS of a dead Iran server go to another Iran server by themselves."], ...(L2TP_UI ? [["l2tp", "🔐 L2TP", "The L2TP VPN account the shop sells: its accounts, who is online, the state of the entry, the exit and the tunnel between them, and the message to send a customer."]] : []), ["dns", "🌐 CDN", "The DNS records of your domains in every account (ArvanCloud, Cloudflare) and which server each one points at; point one at another Iran server by hand. The Doctor re-points them when it moves a server."], ...(OUTBOUND_UI ? [["gateway", "🌉 Outbound", INFO_GW]] : [])],      // (the owner, 2026-10-17: "bring the CDN down, under the Tunnel Doctor": the Tunnel manager is the first tab again; 2026-10-14 it was CDN, Tunnel manager, Tunnel Doctor) Outbound and the Shop bot are HIDDEN for now (the owner, 2026-10-15: "do not show them until we get to them later"; roadmap #92 / #79): OUTBOUND_UI / SHOPBOT_UI = true brings them back
+  tunnels: [["list", "⇄ Tunnel manager", "Every tunnel between an Iran and a foreign server: units, GRE link, peer ping, forwarded ports. Checked every minute, grouped by type. Create a new one with the button."], ["repairs", "🩺 Tunnel Doctor", "Finds why a tunnel is down and fixes it; in the mode that moves servers, the tunnels and DNS of a dead Iran server go to another Iran server by themselves."], ["dns", "🌐 CDN", "The DNS records of your domains in every account (ArvanCloud, Cloudflare) and which server each one points at; point one at another Iran server by hand. The Doctor re-points them when it moves a server."], ...(OUTBOUND_UI ? [["gateway", "🌉 Outbound", INFO_GW]] : [])],      // (the owner, 2026-10-17: "bring the CDN down, under the Tunnel Doctor": the Tunnel manager is the first tab again; 2026-10-14 it was CDN, Tunnel manager, Tunnel Doctor) Outbound and the Shop bot are HIDDEN for now (the owner, 2026-10-15: "do not show them until we get to them later"; roadmap #92 / #79): OUTBOUND_UI / SHOPBOT_UI = true brings them back
   configs: [...(CONFIGS_UI ? [["configs", "⚡ Configs", "Every client config the probe keeps alive and tests from inside Iran: reachable, ping, daily speed. Add links or import a subscription."]] : []), ["panels", "🧩 Users", "The users of your Marzban and PasarGuard panels, and everything else the panels hold: hosts, groups, nodes, cores, admins and settings. Pick a panel in the bar."]],      // the page is called Users; with the Configs tab off it has one tab, so the tab bar is not drawn
 };
 /* the Panel page (1.47.0, the owner: "when we click Panel, show everything as tabs"): ONE page for the panel you pick, with a tab for each section of PasarGuard that was a page of its own (what PG_SUBS says about the tabs inside each) */
@@ -267,6 +268,8 @@ const TITLE_ANIM = {
 };const TABBED = new Set(["tunnels", "pgpanel", "configs"]);      // the pages whose first box is a toolbar the tabs sit on
 function go(page, tab) {      // `tab`: a section of the left menu - the page opens on that tab
   let aliased = false;
+  if (page === "tunnels" && tab === "l2tp") { page = "l2tp"; tab = undefined; }      // (1.69.378: L2TP is a page of Services; what still asks for the old tab of Network gets the page)
+  if (page === "l2tp" && !L2TP_UI) { page = HOME; tab = undefined; }
   if (NAV_PN[page] && typeof pn !== "undefined") pn.want = NAV_PN[page];
   if (NAV_ALIAS[page]) {   aliased = true;               // an old page name: open the page that holds it, on the right sub-tab
     const [target, want] = NAV_ALIAS[page].split("/"), k = want || page;
@@ -341,6 +344,7 @@ PAGES.serverDoctor = async () => {
 };
 document.querySelectorAll("#nav a").forEach(a => { a.onclick = () => { if (!a.classList.contains("nav-off")) go(a.dataset.page, a.dataset.sub); }; });
 document.querySelectorAll('#nav a[data-page="pgpanel"]').forEach(a => { a.hidden = LITE; });      // (the limited edition has no Panel item)
+document.querySelectorAll('#nav a[data-page="l2tp"]').forEach(a => { a.hidden = !L2TP_UI; });      // (the L2TP item: only where the install has the feature)
 document.querySelectorAll('#nav a[data-page="dashboard"]').forEach(a => { if (LITE) { a.classList.add("nav-off"); a.classList.remove("on"); a.setAttribute("aria-disabled", "true"); a.title = "Not in this edition"; } });      // (the Dashboard stays in the menu, grey and shut, as the owner chose on the demo)
 document.querySelectorAll('#nav a[data-page="bot"]').forEach(a => { a.hidden = !SHOPBOT_UI; });
 document.querySelectorAll('#nav a[data-page="costs"]').forEach(a => { a.hidden = !COSTS_UI; });      // (the Finance item: hidden while the section is off)      // (the Shop bot item: hidden, not greyed, while SHOPBOT_UI is false)
@@ -369,7 +373,7 @@ function navMark(openIt) {      // which items are the open page (and tab); `ope
   const page = state.page, tab = page === "settings" ? state.stab : SUB[page] ? sub(page) : "";
   document.querySelectorAll("#nav a").forEach(a => a.classList.toggle("on", a.dataset.page === page && (a.dataset.sub === undefined || a.dataset.sub === tab)));
   document.querySelectorAll("#nav .nav-g").forEach(g => {
-    const inside = g.dataset.page === page;
+    const inside = g.dataset.kind === "pages" ? !!g.querySelector(`.nav-sub a[data-page="${page}"]`) : g.dataset.page === page;      // (a group of pages - Services - holds the open page as one of its items)
     g.classList.toggle("has-on", !!g.querySelector(".nav-sub a.on"));
     if (!openIt) return;
     if (inside && g.dataset.open !== "1") { navGroup(g, true, false); g.dataset.auto = "1"; }      // a page of the group opens it by itself ...
@@ -387,7 +391,7 @@ const navIcons = () => {      // the icons of the tabs of the menu (lab.js draws
 function navTabs() {      // the tabs that hang under their page: [key, name, icon]
   const ic = navIcons();
   const of = page => (SUB[page] || []).map(t => [t[0], navPlain(t[1]), ic[t[0]] || SI.doc, t[3] === "off" ? "off" : t[3] === "act" ? "act" : false]);      // (a tab that is switched off is in the menu too, grey like Shop bot: the owner asked to see the rest of the tabs of Tunnels; an "act" is a door to an action, drawn in the accent colour with a + after its name, never the open tab)
-  return {nodes: of("nodes"), tunnels: of("tunnels"), pgpanel: LITE ? [] : of("pgpanel"), settings: Object.entries(SET_TABS).filter(([k]) => !SET_OFF.has(k)).map(([k, v]) => [k, navPlain(v[0]), TAB_SVG[k] || SI.gear])};
+  return {nodes: of("nodes"), tunnels: of("tunnels"), settings: Object.entries(SET_TABS).filter(([k]) => !SET_OFF.has(k)).map(([k, v]) => [k, navPlain(v[0]), TAB_SVG[k] || SI.gear])};
 }
 function navBuild() {
   const nav = $("#nav"); if (!nav) return;
@@ -401,6 +405,16 @@ function navBuild() {
     head.replaceWith(g); gh.append(head, tg); g.append(gh, sub);
     sub.querySelectorAll("a:not(.nav-off)").forEach(a => { a.onclick = () => a.classList.contains("nav-nopanel") ? null : a.dataset.act ? subAct(a.dataset.page, a.dataset.sub) : go(a.dataset.page, a.dataset.sub); });      // (an "act" does what SUB_ACT says: the Lab's Add profile opens the choice of what to add)
   }
+  /* Services (the owner, 2026-12-23: "change Panel to Services ... one part stays for the PasarGuard panel; bring the L2TP service and the gaming DNS into it"): a group of PAGES, not of tabs. Its head opens the first of them;
+     the tabs of PasarGuard (General, Users, Configs, Admins) are in the bar under the header. In the rail and on a phone the head is not drawn and the pages are items like the others (app.css). One page alone is a plain item. */
+  nav.querySelectorAll(":scope > a[data-group]").forEach(head => {
+    const all = [...nav.querySelectorAll(`:scope > a[data-in="${head.dataset.group}"]`)], kids = all.filter(a => !a.hidden);
+    if (kids.length < 2) { head.remove(); return; }
+    const g = document.createElement("div"), gh = document.createElement("div"), sub = document.createElement("div"), tg = document.createElement("button");
+    g.className = "nav-g"; g.dataset.page = head.dataset.group; g.dataset.kind = "pages"; g.dataset.open = "0"; gh.className = "nav-gh"; sub.className = "nav-sub"; sub.id = "nav-sub-" + head.dataset.group; tg.type = "button"; tg.className = "nav-tg";
+    head.replaceWith(g); gh.append(head, tg); sub.append(...all); g.append(gh, sub);
+    head.onclick = () => { const first = kids.find(a => !a.classList.contains("nav-lock")) || kids[0]; if (sub.querySelector("a.on")) navGroup(g, g.dataset.open !== "1", true); else go(first.dataset.page); };      // (already on one of its pages: the head only opens and closes the list)
+  });
   const saved = navOpenMap();
   nav.querySelectorAll(".nav-g").forEach(g => {
     const tg = g.querySelector(".nav-tg"), name = g.querySelector(".nav-gh > a > span").textContent.trim();
@@ -762,7 +776,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#modal"
 state.dq = ""; let dqSel = 0;
 function dqSections() {   // every section of the panel by its name: the pages, their tabs, the tabs of Settings and of the shop bot
   const strip = s => String(s).replace(/<[^>]*>/g, "").replace(/^[^A-Za-z0-9]+/, "").trim(), out = [], pages = {};
-  document.querySelectorAll("#nav a:not(.nav-off):not([hidden]):not([data-sub])").forEach(a => { const n = strip(a.querySelector("span").textContent); pages[a.dataset.page] = n; out.push({page: a.dataset.page, name: n, sub: "Section"}); });      // (the pages; the tabs that hang under them in the menu come from SUB and SET_TABS below)
+  document.querySelectorAll("#nav a[data-page]:not(.nav-off):not([hidden]):not([data-sub])").forEach(a => { const n = strip(a.querySelector("span").textContent); pages[a.dataset.page] = n; out.push({page: a.dataset.page, name: n, sub: "Section"}); });      // (the pages; the tabs that hang under them in the menu come from SUB and SET_TABS below)
   Object.entries(SUB).forEach(([page, list]) => list.forEach(([k, label, , off]) => { if (off !== "off") out.push({page, subKey: k, name: strip(label), sub: pages[page] || page}); }));
   Object.entries(SET_TABS).forEach(([k, v]) => out.push({page: "settings", setTab: k, name: strip(v[0]), sub: "Settings"}));
   if (SHOPBOT_UI) SB_TABS.forEach(([k, l]) => out.push({page: "bot", sbTab: k, name: l, sub: "Shop bot"}));
@@ -1593,7 +1607,6 @@ PAGES.tunnels = async () => {
   renderSub();
   const s = sub("tunnels");
   if (s === "repairs") return PAGES.actions();
-  if (s === "l2tp") { for (let i = 0; i < 100 && typeof PAGES.l2tp !== "function"; i++) await new Promise(r => setTimeout(r, 40)); return PAGES.l2tp(); }       // (l2tp.js loads after app.js)
   if (s === "gateway") return PAGES.gateway();
   if (s === "dns") return PAGES.dns();
   if (s === "create") { state.sub.tunnels = "list"; state.build = true; }
@@ -1745,7 +1758,7 @@ PAGES.tunnelsList = async () => {
   const shortWhy = t => { const e = t.last_error || "", l = (t.detail || {}).loss_pct; return /flaps|lost packets/.test(e) ? "keeps dropping" : /loss/.test(e) ? `${l || ""}% packets lost` : /not listening/.test(e) ? "port closed" : /no data/.test(e) ? "no data" : (CUT_TAGS.find(([re]) => re.test(e)) || [])[1] || (e.length > 24 ? "unstable" : e); };
   const pairKey = t => t.iran_name + "\u0001" + t.foreign_name, pcount = {}; all.forEach(t => { pcount[pairKey(t)] = (pcount[pairKey(t)] || 0) + 1; });   // how many tunnels join the same Iran server AND the same foreign server
   const dupMark = t => pcount[pairKey(t)] > 1 ? `<span class="dup" title="Another tunnel joins the same two servers: ${esc(all.filter(x => pairKey(x) === pairKey(t) && x.name !== t.name).map(x => x.name).join(", "))}. Is that on purpose?">⚠</span>` : "";      // (the owner, 2026-10-25: no "×4" and no warning for a foreign server that ends several tunnels - only a tunnel that has the same Iran server AND the same foreign server as another one gets the sign, without a number)
-  const PURPOSE = {eco: ["ECO", "Economy: this tunnel carries an economy (traffic coefficient) config"], ai: ["AI", "AI: this tunnel carries an AI config"], l2tp: ["L2TP", "L2TP: the entry of the L2TP VPN product sends its customers through this tunnel to the exit (Network → L2TP, the gear); the L2TP watch keeps it protected"]};      // (the owner, 2026-11-04: "the tunnels that are for eco or AI - write it on them"; 2026-11-13: "the L2TP tunnel must be marked here")
+  const PURPOSE = {eco: ["ECO", "Economy: this tunnel carries an economy (traffic coefficient) config"], ai: ["AI", "AI: this tunnel carries an AI config"], l2tp: ["L2TP", "L2TP: the entry of the L2TP VPN product sends its customers through this tunnel to the exit (Services → L2TP, the gear); the L2TP watch keeps it protected"]};      // (the owner, 2026-11-04: "the tunnels that are for eco or AI - write it on them"; 2026-11-13: "the L2TP tunnel must be marked here")
   const onwardTag = t => (t.record || {}).onward ? `<span class="purpose onward" title="${esc("A chained tunnel: its users are carried on from " + (t.foreign_name || "the middle server") + " to " + t.record.onward + ", a server nothing passes to directly - inside the kernel, nothing wrapped a second time")}">→ ${esc(t.record.onward)}</span>` : "";      // (1.69.337, services/onward.py)
   const purposeTags = t => ((t.record || {}).purpose || []).map(p => PURPOSE[p] ? `<span class="purpose ${p}" title="${esc(PURPOSE[p][1])}">${PURPOSE[p][0]}</span>` : "").join("") + onwardTag(t);      // (the owner, 2026-11-13: no lock tag in the Tunnel manager list - 1.69.226 had put it here; a tunnel that is protected is still never moved, replaced, rebuilt or removed by the Doctor)
   const wrench = t => fixing.has(t.name) ? '<span class="wrench" title="the Tunnel Doctor is working on this tunnel right now">🔧</span>' : "";
@@ -4391,6 +4404,7 @@ window.sbImport = async () => { if (!await gconfirm("Import the real database ov
 
 /* ---- gateway (Xray on an Iran server, borrowed configs for internet cuts) */
 INFO.gamedns = ["Gaming DNS", "Your own DNS service for gamers, for sale: the Iran servers that answer the customers, the customers with their personal links and registered addresses, and the names of the games that are carried abroad."];
+PAGES.l2tp = async function l2Wait() { if (PAGES.l2tp === l2Wait && document.readyState !== "complete") await new Promise(r => addEventListener("load", r, {once: true})); if (PAGES.l2tp !== l2Wait) return PAGES.l2tp(); };      // (the page itself is in l2tp.js, which loads after app.js and takes this name: a reload on the page waits for it)
 PAGES.gamedns = async () => { if (!window.gdPage && document.readyState !== "complete") await new Promise(r => addEventListener("load", r, {once: true})); if (window.gdPage) return gdPage(); };      // (a reload on this page draws it as soon as app.js has been read, before gamedns.js: it waits for the page to be whole)
 INFO.gateway = ["Outbound", INFO_GW];
 PAGES.gateway = async () => {
@@ -4555,10 +4569,10 @@ PAGES.settings = async () => {
     + fRow("Keep for", `<input name="keep_days" type="number" min="1" max="365" value="${bk.keep_days}"><em>days</em>`)
     + fRow("Send to Telegram", sSel("tg", tgOpts, bk.send_telegram ? (bk.tg_every || "all") : "off", "data-dd"))
     + `<div class="bk1-r bk1-x"><button class="pri sm" type="submit">Save</button></div></form>`;
-  const l2p = bk.parts.l2tp, l2Bk = l2p ? `<div class="bk1-r bk1-p ${l2p.enabled ? "ok" : "off"}"><i class="ss-ic">${SI.key}</i><div class="bk1-t"><span class="bk1-n"><b>L2TP accounts</b></span><small>a backup of its own, with its own schedule and its own topic in the group - it lives on the L2TP tab of Network</small><span class="bk1-s"><span class="bk1-l"><i class="bi">${SI.clock}</i>${l2p.last ? `latest ${ago(l2p.last.at)} ago, ${kb(l2p.last.bytes)}` : "no backup yet"}</span></span></div><div class="bk1-a"><button class="sm" type="button" onclick="go('tunnels', 'l2tp'); setTimeout(() => l2BkOpen(), 400)" title="Open the L2TP backup window (back up now, restore, how often)">Open</button></div></div>` : "";
+  const l2p = bk.parts.l2tp, l2Bk = l2p ? `<div class="bk1-r bk1-p ${l2p.enabled ? "ok" : "off"}"><i class="ss-ic">${SI.key}</i><div class="bk1-t"><span class="bk1-n"><b>L2TP accounts</b></span><small>a backup of its own, with its own schedule and its own topic in the group - it lives on the L2TP page of Services</small><span class="bk1-s"><span class="bk1-l"><i class="bi">${SI.clock}</i>${l2p.last ? `latest ${ago(l2p.last.at)} ago, ${kb(l2p.last.bytes)}` : "no backup yet"}</span></span></div><div class="bk1-a"><button class="sm" type="button" onclick="go('l2tp'); setTimeout(() => l2BkOpen(), 400)" title="Open the L2TP backup window (back up now, restore, how often)">Open</button></div></div>` : "";
   const bkTg = tgOn && bk.send_telegram && (tg.state || {}).ok === false ? `<span class="pill err" title="${esc(tgWhy(tg.state.why))}. The files are made and kept on this server; none reaches Telegram. Settings → Api & Key → Telegram bot.">✕ Telegram rejects the bot</span>` : "";
   const backups = sFrame("Backups", "Encrypted copies of the panel: kept here and sent to Telegram.", bkTg + (bk.has_passphrase ? '<span class="pill ok">🔒 encrypted</span>' : '<span class="pill err">no passphrase</span>'),
-    `<div class="bk1">${Object.entries(bk.parts).filter(([k]) => k === "panel").map(part).join("")}${l2Bk}${passRow}${sched}</div>`);          /* (the shop bot's backup is on the Shop bot page and the L2TP accounts' on the L2TP tab - 1.69.248; 1.69.251: a row here says so and opens it - the owner looked for it on this card) */
+    `<div class="bk1">${Object.entries(bk.parts).filter(([k]) => k === "panel").map(part).join("")}${l2Bk}${passRow}${sched}</div>`);          /* (the shop bot's backup is on the Shop bot page and the L2TP accounts' on the L2TP page - 1.69.248; 1.69.251: a row here says so and opens it - the owner looked for it on this card) */
 
   /* Api & Key (the owner, 2026-10-16: "every part of the API tab one box, compact"): each connection by an API key is ONE box - a head (a tile, the name, its state, the buttons) and one or two rows under it: this panel's API with its tokens, the AI assistant, Telegram, the probe, the DNS accounts, the Marzban / PasarGuard panels */
   const prOn = !!pr.state.active && !pr.state.fails, st = ai_.status || {};
@@ -4969,6 +4983,8 @@ function routeApply(boot) {      // the address was typed, pasted or walked back
   const m = /^#\/([a-z0-9]+)(?:\/([a-z0-9_-]+))?$/i.exec(location.hash);
   if (!m) return false;
   const page = m[1].toLowerCase(), tab = (m[2] || "").toLowerCase(), alias = NAV_ALIAS[page] ? NAV_ALIAS[page].split("/")[0] : page;
+  if (page === "tunnels" && tab === "l2tp" && L2TP_UI) { routeWrite.fix = true; try { go("l2tp"); } finally { routeWrite.fix = false; } return true; }      // (an old link to the L2TP tab of Network)
+  if (alias === "l2tp" && !L2TP_UI) return false;
   if (!PAGES[alias] || (alias === "bot" && !SHOPBOT_UI) || (alias === "costs" && !COSTS_UI) || (LITE && LITE_OFF.has(alias))) return false;
   if (!boot && location.hash.toLowerCase() === routeOf() && state.page === alias) return true;      // (already there: the pop of an address this page wrote itself)
   const ok = tab && (alias === "settings" ? !!SET_TABS[tab] && !SET_OFF.has(tab) : (SUB[alias] || []).some(x => x[0] === tab && x[3] !== "off" && x[3] !== "act"));

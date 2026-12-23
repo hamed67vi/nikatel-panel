@@ -372,7 +372,7 @@ def test_the_actions_write_four_files_only_and_the_read_changes_nothing():
 def test_the_page_is_in_the_menu_and_the_program_ships_with_the_panel():
     index, app, js, main = (WEB / "index.html").read_text(encoding="utf-8"), (WEB / "app.js").read_text(encoding="utf-8"), (WEB / "gamedns.js").read_text(encoding="utf-8"), (WEB.parent / "main.py").read_text(encoding="utf-8")
     assert 'data-page="gamedns"' in index and "/static/gamedns.js" in index and '"gamedns.js"' in main and 'INFO.gamedns = ["Gaming DNS"' in app
-    assert index.index('data-page="bot"') < index.index('data-page="gamedns"') < index.index('data-page="settings"')
+    assert index.index('data-group="services"') < index.index('data-page="gamedns" data-in="services"') < index.index('data-page="settings"')          # (1.69.378: it is one of the Services of the menu)
     assert "window.gdPage = async" in js and "PAGES.gamedns = async () => { if (!window.gdPage" in app and 'jobs.register("gamedns", gamedns.EVERY, gamedns.run)' in main
     for route in ("/api/gamedns/nodes", "/api/gamedns/customers"):
         assert route in js

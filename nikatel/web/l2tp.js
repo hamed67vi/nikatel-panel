@@ -1,4 +1,4 @@
-/* The L2TP tab of Network (1.69.241; the data comes from services/l2tp.py): the VPN account (L2TP over IPsec, no app on the phone) the shop sells. The entry (an Iran server) holds the accounts, the exit (a foreign server) lets the traffic out,
+/* The L2TP page of Services (1.69.378; the L2TP tab of Network since 1.69.241; the data comes from services/l2tp.py): the VPN account (L2TP over IPsec, no app on the phone) the shop sells. The entry (an Iran server) holds the accounts, the exit (a foreign server) lets the traffic out,
    a protected tunnel joins them. One bar (entry, exit, tunnel, accounts, online), one table of accounts (cards on a phone), and the work of an account in windows of their own, never over the table: New account, Edit, Details (the message to send a customer)
    and Servers (the gear). Routes: GET /api/l2tp (?fresh=1 = read it all now, ?live=1 = the light read of an open tab: only the entry), GET and PUT /api/l2tp/config, POST /api/l2tp/accounts, POST .../renew, PUT, DELETE and POST .../kick on /api/l2tp/accounts/{name}, GET .../profile;
    the shop side (1.69.245): GET /api/l2tp/shop, PUT .../shop/stage, POST /api/l2tp/plans, PUT and DELETE .../plans/{id}, PUT .../plans/{id}/active;
@@ -16,7 +16,7 @@ const l2DayEnd = s => Math.floor(Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s
 const l2Dot = ok => ok === true ? "ok" : ok === false ? "bad" : "warn";
 const l2V = id => { const e = document.getElementById(id); return e ? String(e.value).trim() : ""; };
 const l2Open = () => !!document.querySelector("#modal .modal");
-const l2Here = () => state.page === "tunnels" && !!state.sub && state.sub.tunnels === "l2tp";          // (is this tab still the one on screen: an answer that comes late never draws over another page)
+const l2Here = () => state.page === "l2tp";          // (is this tab still the one on screen: an answer that comes late never draws over another page)
 const L2_KEEP = "nk.l2tp.last";
 const l2Last = () => { try { return JSON.parse(sessionStorage.getItem(L2_KEEP) || "null"); } catch (e) { return null; } };
 const l2Keep = d => { try { sessionStorage.setItem(L2_KEEP, JSON.stringify(d)); } catch (e) { /* no storage (a private window): the tab still works, it only opens without the last answer */ } };
@@ -30,7 +30,6 @@ const L2_ICO = {          // (the line icons of the buttons, drawn in the colour
 };
 
 PAGES.l2tp = async () => {          // (the tab is drawn AT ONCE - with the last answer if there is one - and the entry is read behind it: it is read over SSH and can take seconds; the owner, 2026-11-07: "it loads very late, the menu must open in a moment", and once the spinner never ended)
-  renderSub();
   l2.err = "";
   if (!l2.d) l2.d = l2Last();
   l2Draw();

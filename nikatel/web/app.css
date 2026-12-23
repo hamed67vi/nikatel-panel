@@ -4445,6 +4445,9 @@ html body nav#nav a, html body nav#nav a:hover, html body nav#nav a.on:hover { t
 @media not ((max-width: 760px) and (pointer: coarse)) { .side { max-height: calc(100vh - 28px); min-height: 0; } }      /* a short window: the menu scrolls inside the side bar, the sign-out stays in view */
 nav#nav .nav-g, nav#nav .nav-gh, nav#nav .nav-sub { display: contents; } nav#nav .nav-tg { display: none; }      /* (the default: the wrappers are not there) */
 nav#nav .nav-g .nav-sub { display: none; }      /* (the tabs of a page are in the bar under the header, except in a wide window) */
+/* a group of PAGES (Services, 1.69.378): where a group is not drawn as a list its pages are items like the others and its head is not there */
+html:not([data-fluid]) nav#nav .nav-g[data-kind="pages"] .nav-sub { display: contents; } html:not([data-fluid]) body nav#nav .nav-g[data-kind="pages"] > .nav-gh > a { display: none !important; }
+@media (max-width: 1180px) { nav#nav .nav-g[data-kind="pages"] .nav-sub { display: contents; } html body nav#nav .nav-g[data-kind="pages"] > .nav-gh > a { display: none !important; } }
 @media (min-width: 1181px) {
   html[data-fluid][data-navsub="1"] #subnav { display: none; }      /* the open page has its tabs in the menu */
   html[data-fluid] nav#nav, html[data-fluid] nav#nav .nav-g { grid-template-columns: minmax(0, 1fr); }      /* the column is as wide as the menu, never as wide as its longest label (the menu was one track of 214 px in a box of 192: the end of "Tunnel manager" was cut by the edge) */

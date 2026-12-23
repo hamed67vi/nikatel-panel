@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.378 - The menu: "Services" holds PasarGuard, L2TP and the gaming DNS
+
+> به زبان ساده: بخش Panel در منوی کناری حالا Services نام دارد. زیرش دیگر General و Users و Configs و Admins نیست؛ فقط سه سرویس هست: PasarGuard برای مدیریت panel، سرویس L2TP و DNS گیمینگ. همان چهار بخش قبلی از بین نرفته‌اند و وقتی PasarGuard را باز می‌کنی بالای صفحه به شکل tab هستند. L2TP هم دیگر زیر Network نیست.
+> In short: the "Panel" part of the left menu is now "Services". General, Users, Configs and Admins no longer hang under it; it holds three services: PasarGuard (the management of the panel), L2TP and Gaming DNS. The four sections are not gone: they are the tabs at the top of the PasarGuard page. L2TP is no longer a tab of Network.
+
+The owner, 2026-12-23 (with a picture of the menu: Panel - General, Users, Configs, Admins): "change the Panel part to SERVICES and remove all the parts of Panel; only one part stays, for managing the PasarGuard panel; bring the L2TP service and the DNS game into this part too".
+
+- **The menu.** A group of pages (`data-group="services"` in `index.html`, built by `navBuild`): its head opens the first service and its arrow opens the list. In the rail and on a phone the head is not drawn and the three services are items like the others. An install with one service alone (no L2TP feature and so on) gets a plain item.
+- **PasarGuard** is the page that was called Panel: same address (`#/pgpanel/...`), same tabs, now always in the bar under the header.
+- **L2TP** is a page of its own (`#/l2tp`); the old address `#/tunnels/l2tp` and the "Open" button of the Backups card open it. It is shown only where the install has the `l2tp` feature, as before.
+- Nothing on the server side changed.
+
 ## 1.69.377 - The far standby also takes over when the standby of the same server is no cure
 
 > به زبان ساده: تا حالا اگر standby همان سرور ایران زودتر مشتری‌ها را می‌گرفت، standby سرور دیگر کنار می‌ماند، حتی وقتی خط خود آن سرور خراب بود. از این به بعد اگر خط سرور ایران مختل باشد، یا config آن tunnel روی standby همان سرور هنوز قطع باشد، مشتری‌ها به standby سرور ایران دیگر فرستاده می‌شوند.

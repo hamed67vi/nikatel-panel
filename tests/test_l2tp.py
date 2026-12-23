@@ -489,7 +489,7 @@ def test_the_tab_is_wired_into_the_page():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     assert '<link rel="stylesheet" href="/static/l2tp.css">' in index and '<script src="/static/l2tp.js"></script>' in index
     assert index.index("/static/app.js") < index.index("/static/l2tp.js")                 # (it uses the helpers of app.js)
-    assert '["l2tp", "🔐 L2TP"' in app.split("const SUB = {", 1)[1].split("\n};", 1)[0] and 'if (s === "l2tp")' in app and "PAGES.l2tp()" in app
+    assert 'data-page="l2tp" data-in="services"' in index and 'l2tp: ["L2TP", ' in app and "PAGES.l2tp()" in app          # (1.69.378: a page of its own under Services; a tab of Network before)
     assert '"l2tp.js"' in (Path(__file__).resolve().parent.parent / "nikatel" / "main.py").read_text(encoding="utf-8")
 
 
@@ -502,7 +502,7 @@ def test_every_handler_the_page_writes_into_its_html_exists():
 
     defined = set(re.findall(r"window\.(l2[A-Z]\w*) =", js)) | set(re.findall(r"function (l2[A-Z]\w*)\(", js)) | set(re.findall(r"const (l2[A-Z]\w*) =", js))
     assert used and used <= defined, used - defined
-    assert "this.value = this.value.toLowerCase(); l2Sync()" in js and 'state.sub.tunnels === "l2tp"' in js and "if (!l2Here()) { clearInterval(l2.timer)" in js          # (the name is lower-cased as it is typed; the refresh stops when the tab is left)
+    assert "this.value = this.value.toLowerCase(); l2Sync()" in js and 'const l2Here = () => state.page === "l2tp";' in js and "if (!l2Here()) { clearInterval(l2.timer)" in js          # (the name is lower-cased as it is typed; the refresh stops when the tab is left)
 
 
 def test_the_account_forms_are_windows_of_their_own_never_a_box_over_the_table():
