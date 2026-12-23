@@ -658,7 +658,7 @@ def _page_hit(peer: str) -> bool:
 
 def _mine(c: dict, peer: str) -> dict:
     ips = list(BOOK.ips.get(int(c["id"]), []))
-    return {"ok": True, "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or []}
+    return {"ok": True, "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or []}
 
 
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:

@@ -163,7 +163,7 @@ def test_a_node_is_an_iran_server_and_a_foreign_server_it_has_a_link_to(monkeypa
     assert json.loads(w["wrote"][1][2]) == {"listen": [["10.1.2.6", gd.EXIT_PORT]], "from": ["10.1.2.5"]}
     doc = json.loads(w["wrote"][4][2])
     assert doc["self"] == "203.0.113.5" and doc["exits"] == [["10.1.2.6", gd.EXIT_PORT]] and doc["names"] == gd.DEFAULT_NAMES and doc["direct"] == gd.DEFAULT_DIRECT and doc["always"] == ["203.0.113.200"]
-    assert w["wrote"][0][2] == gd.CODE.read_bytes() and w["wrote"][3][2] == gd.PAGE.read_bytes()
+    assert w["wrote"][0][2] == gd.CODE.read_bytes() and w["wrote"][3][2] == gd.page_bytes()
     assert s["dns"] == ["203.0.113.5"] and s["nodes"][0]["server"] == "ir1" and s["nodes"][0]["exit"] == "de1"
 
     with session() as db:
@@ -387,6 +387,15 @@ def test_the_page_is_in_the_menu_and_the_program_ships_with_the_panel():
 
     assert gd.CODE.is_file() and gd.PAGE.is_file() and len(gd.code_rev()) == 16
     page = gd.PAGE.read_text(encoding="utf-8")
+    whole = gd.page_bytes()
+    assert all(page.count(m) == 1 and m.encode() not in whole for m in gd.FONTS) and len(whole) * 4 / 3 < 195_000          # the fonts are inside, and it still fits the action that writes it
+    c = gd.conf({"page_art": "https://pics.example/bg/", "page_art_n": 12})
+    assert gd.node_state(c, {"server_id": 1})["art"] == ["https://pics.example/bg/", 12] and "art" not in gd.node_state(gd.conf({}), {"server_id": 1})
+
+    for bad in ("http://pics.example/bg/", "https://pics.example/bg", 'https://pics.example/"x/'):
+        with pytest.raises(ValueError):
+            gd.configure(page_art=bad)
+
     assert "/gdns/me" in page and "/gdns/register" in page and "http://" not in page.replace("http://www.w3.org", "") and "https://" not in page          # the customer's page loads nothing from anywhere else
     compile(gd.CODE.read_text(encoding="utf-8"), "gamedns_node.py", "exec")
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.69.385 - Gaming DNS: the customers' page in glass, with pictures behind it
+
+The owner: «از فونتهای قشنگ استفاده کن و برای بکگراندشم هر سری یه تصویر گیمینگ خفن بزار 4K باشه», «منو رو هم خیلی گرافیکی طراحی کن ... همچیو 3D ... هرجاشم قشنگ میشه شیشه ای کن», an icon for the tab, a sunset neon mood.
+
+- Glass cards that lean towards the pointer, raised buttons, a menu with three drawn icons, a gamepad as the icon of the tab, a sunset with palms drawn for this page behind it all.
+- The panel's own fonts travel inside the page (`gamedns.page_bytes`), so it looks the same on every device and needs no other server.
+- `page_art` + `page_art_n` (`PUT /api/gamedns`): a folder of pictures `1.webp` ... `N.webp` (4K) with `N-m.webp` for phones; every visit shows another one. Without it, or when the folder does not answer, the drawn sunset stays.
+
 ## 1.69.384 - Gaming DNS: "set up" is called "نحوه فعالسازی DNS" on the customers' page
 
 The owner, of the heading «راه‌اندازی»: «به جای اینم بنویس نحوه فعالسازی DNS» - first for the bot, then, asked whether the page should say the same: «بله، عوض کن».

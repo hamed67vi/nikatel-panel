@@ -47,6 +47,8 @@ MAX_CUSTOMERS = 1000          # what one document of a node holds comfortably ..
 DOC_MAX = 140_000             # ... bytes: the reviewed action that writes it takes 200,000 letters of base64; a longer document is refused here, in words, instead of failing on the server
 CODE = Path(__file__).resolve().parent.parent / "gamedns_node.py"
 PAGE = Path(__file__).resolve().parent.parent / "gamedns_page.html"
+FONTS = {"@FONT_FA@": "vazirmatn-arabic-400-700.woff2", "@FONT_LAT@": "poppins-latin-600.woff2", "@FONT_BIG@": "unbounded-700-latin.woff2"}          # the panel's own fonts, put INTO the page: a node serves one file
+ART_RE = r"https://[a-z0-9.-]{3,253}/[A-Za-z0-9_/-]{0,200}"
 NAME_RE = r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}"
 _LOCK = threading.RLock()          # the job and the API both read, change and write the document
 _MEM: dict = {"nodes": {}, "failing": set(), "used": {}, "bot_at": 0, "bot_error": "", "bot_rows": 0, "acme": {}, "cert": {}, "tls": (None, {})}
@@ -61,7 +63,7 @@ def conf(v: dict | None) -> dict:
     v = v or {}
     return {"on": bool(v.get("on", True)), "nodes": [dict(n) for n in v.get("nodes") or [] if isinstance(n, dict)], "names": [str(x) for x in v.get("names") or []], "direct": [str(x) for x in v.get("direct") or []],
             "upstream": [str(x) for x in v.get("upstream") or []], "always": [str(x) for x in v.get("always") or []], "customers": [dict(c) for c in v.get("customers") or [] if isinstance(c, dict)],
-            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
+            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "page_art": str(v.get("page_art") or ""), "page_art_n": int(v.get("page_art_n") or 0), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
 
 
 def clean_names(names: list[str], what: str = "names") -> list[str]:
@@ -236,6 +238,9 @@ def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None
     if c.get("page_host"):          # (1.69.380) the name the page is served under over TLS, once the node has its certificate
         doc["host"] = c["page_host"]
 
+    if c.get("page_art") and c.get("page_art_n"):          # the pictures behind the page: <folder>1.webp ... <folder>N.webp, with a light -m.webp of each for a phone
+        doc["art"] = [c["page_art"], c["page_art_n"]]
+
     if acme:          # the proof a certificate authority is about to ask this name for
         doc["acme"] = dict(acme)
 
@@ -249,13 +254,23 @@ def exit_conf(c: dict, exit_server_id: int) -> dict:
     return {"listen": [[n["exit_inner"], EXIT_PORT] for n in mine], "from": [n["inner"] for n in mine]}
 
 
+def page_bytes() -> bytes:
+    """The customers' page as it goes to a node: its fonts inside it (the action that writes it takes 200,000 letters of base64: a test holds it under that)."""
+    page = PAGE.read_bytes()
+
+    for mark, name in FONTS.items():
+        page = page.replace(mark.encode(), base64.b64encode((PAGE.parent / "web" / "fonts" / name).read_bytes()))
+
+    return page
+
+
 def code_rev() -> str:
     """The revision of the program and its page as they ship with this version of the panel."""
     h = hashlib.sha256()
 
-    for f in (CODE, PAGE):
+    for read in (CODE.read_bytes, page_bytes):
         try:
-            h.update(f.read_bytes())
+            h.update(read())
         except OSError:
             pass
 
@@ -382,7 +397,7 @@ def _say(level: str, text: str, ref: str) -> None:
 
 
 def _save(c: dict) -> None:
-    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host")})
+    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n")})
 
 
 def _write_exit(c: dict, exit_server_id: int) -> None:
@@ -436,7 +451,7 @@ def add_node(server_id: int, exit_server_id: int) -> dict:
 
         _write_exit(c, ex["id"])
         _put(row, "node.py", CODE.read_bytes())
-        _put(row, "page.html", PAGE.read_bytes())
+        _put(row, "page.html", page_bytes())
         _put(row, "state.json", _doc(node_state(c, node, _panel_ip(), _MEM["acme"])))
         _unit(row, "node")
         node["code_rev"] = code_rev()
@@ -586,7 +601,7 @@ def run() -> None:
                     c2 = conf(st.get("gamedns"))
                     _write_exit(c2, int(n.get("exit_server_id") or 0))
                     _put(row, "node.py", CODE.read_bytes())
-                    _put(row, "page.html", PAGE.read_bytes())
+                    _put(row, "page.html", page_bytes())
                     _put(row, "state.json", _doc(want))
                     _unit(row, "node")
 
@@ -682,9 +697,18 @@ def _tell(sid: int, name: str, error: str) -> None:
 
 # ------------------------------------------------------------------ the owner's word: the list and the customers
 def configure(on: bool | None = None, names: list[str] | None = None, direct: list[str] | None = None, upstream: list[str] | None = None, always: list[str] | None = None, bot: bool | None = None, bot_server: int | None = None,
-              bot_db: str | None = None, page_host: str | None = None) -> dict:
+              bot_db: str | None = None, page_host: str | None = None, page_art: str | None = None, page_art_n: int | None = None) -> dict:
     with _LOCK:
         c = conf(st.get("gamedns"))
+
+        if page_art is not None:          # the folder of the pictures behind the page ("" = none)
+            if page_art and (not re.fullmatch(ART_RE, page_art) or not page_art.endswith("/")):
+                raise ValueError("the folder of the pictures is an https address that ends with /")
+
+            c["page_art"] = page_art
+
+        if page_art_n is not None:
+            c["page_art_n"] = max(0, min(200, int(page_art_n)))
 
         if page_host is not None:          # the name of the customers' page ("" = back to the bare address of the first node)
             page_host = page_host.strip().lower().rstrip(".")
@@ -846,7 +870,7 @@ def state() -> dict:
 
     customers = [{**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "live": bool(c["on"]) and not x.get("off") and not (x.get("until") and x["until"] < now)} for x in c["customers"]]
     return {"on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
-            "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "page_host": c["page_host"],
+            "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "page_host": c["page_host"], "page_art": c["page_art"], "page_art_n": c["page_art_n"],
             "cert": {"state": _MEM["cert"].get("state") or "", "text": _MEM["cert"].get("text") or "", "ready": bool(pem), "host": str(t.get("host") or ""), "not_after": int(t.get("not_after") or 0)}, "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
 
 
