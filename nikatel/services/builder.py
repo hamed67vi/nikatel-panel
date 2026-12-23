@@ -208,11 +208,11 @@ ip link set "$NAME" down 2>/dev/null || true
 ip tunnel del "$NAME" 2>/dev/null || true
 if command -v iptables >/dev/null 2>&1; then
   for chain in INPUT OUTPUT FORWARD; do
-    iptables -S "$chain" 2>/dev/null | grep -- "--comment $TAG" | sed "s/^-A/-D/" | while read -r rule; do
+    iptables -S "$chain" 2>/dev/null | grep -F -- "--comment $TAG " | sed "s/^-A/-D/" | while read -r rule; do
       iptables $rule 2>/dev/null || true
     done
   done
-  iptables -t mangle -S FORWARD 2>/dev/null | grep -- "--comment $TAG" | sed "s/^-A/-D/" | while read -r rule; do
+  iptables -t mangle -S FORWARD 2>/dev/null | grep -F -- "--comment $TAG " | sed "s/^-A/-D/" | while read -r rule; do
     iptables -t mangle $rule 2>/dev/null || true
   done
 fi
@@ -316,14 +316,18 @@ LINK_TITLE = linkmodels.NAMES                 # (a name for every model, the car
 LINK_PORTS = linkmodels.PORTS             # the UDP port range of a link of that kind: ONE port, the same on both servers (the raw-protocol links - GRE, IPIP, ESP - have none)
 _PUB_RE = re.compile(r"[A-Za-z0-9+/]{43}=")
 _IPV4_RE = re.compile(r"(\d{1,3}\.){3}\d{1,3}")
+# (1.69.391) The rules of a link are found by its tag AND the blank after it. Until then the stop script of the link X looked for "--comment nikatel-gre-X", which is also the beginning of the tags of X-sb, X-fs, X-mv and
+# X-rp: every stop, restart or removal of a tunnel took the firewall rules of its standby, its far standby and the new tunnel of its move with it. On a foreign server with the abuse rules (they drop what goes to
+# 10.0.0.0/8, and the inner addresses of every link are there) the ACCEPT of a link is what lets its own traffic out - so the sibling carried nothing until its own check put the rules back a minute later (2026-12-23:
+# 11 of 28 removals in a week cut the sibling, six of seven failed config tests of a "change without a cut" fell there). The scripts that are on the servers already are corrected in place (`link_down_exact`).
 _LINK_FW_DOWN = """if command -v iptables >/dev/null 2>&1; then
   iptables() { command iptables -w 5 "$@"; }
   for chain in INPUT OUTPUT FORWARD; do
-    iptables -S "$chain" 2>/dev/null | grep -- "--comment $TAG" | sed "s/^-A/-D/" | while read -r rule; do
+    iptables -S "$chain" 2>/dev/null | grep -F -- "--comment $TAG " | sed "s/^-A/-D/" | while read -r rule; do
       iptables $rule 2>/dev/null || true
     done
   done
-  iptables -t mangle -S FORWARD 2>/dev/null | grep -- "--comment $TAG" | sed "s/^-A/-D/" | while read -r rule; do
+  iptables -t mangle -S FORWARD 2>/dev/null | grep -F -- "--comment $TAG " | sed "s/^-A/-D/" | while read -r rule; do
     iptables -t mangle $rule 2>/dev/null || true
   done
 fi

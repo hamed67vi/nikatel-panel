@@ -132,6 +132,17 @@ def parse_look(out: str) -> tuple[dict[str, dict], dict[str, int]]:
     return units, links
 
 
+def parse_old_downs(out: str) -> int:
+    """Pure (1.69.391): how many stop scripts of links on the server still match the rules of their siblings (`D <count>` in an `orphan_look` answer; 0 when the line is missing)."""
+    for ln in str(out).splitlines():
+        p = ln.split()
+
+        if len(p) == 2 and p[0] == "D" and p[1].isdigit():
+            return int(p[1])
+
+    return 0
+
+
 def parse_ghosts(out: str) -> list[str]:
     """Pure: the ghost failed units of an `orphan_look` answer (`G <unit>`), in order, once each; a line of any other shape is ignored."""
     seen: list[str] = []
@@ -387,6 +398,16 @@ def run() -> None:
                     _tell(f"ghost:{sid}", f"Server {s['name']}: {len(ghosts)} ghost failed unit(s) cleared by the Doctor ({', '.join(ghosts[:4])}{'…' if len(ghosts) > 4 else ''}): the unit files were gone but systemd kept the failed state, which makes the builder refuse every tunnel test of a server.", "info")
                 except (SSHError, ValueError, RuntimeError, OSError) as e:
                     log.warning("ghost units on %s could not be cleared: %s", s["name"], str(e)[:100])
+
+            old = parse_old_downs(out)
+
+            if old:          # (1.69.391) stop scripts that take the firewall rules of the sibling links with them: corrected in place, nothing is stopped
+                try:
+                    _act(s, "link_down_exact", {})
+                    _tell(f"downexact:{sid}", f"Server {s['name']}: the stop script of {old} link(s) was corrected by the Doctor - it took the firewall rules of the standby and of the new tunnel of a move with it "
+                                              "whenever its own tunnel was removed or restarted. Nothing was stopped.")
+                except (SSHError, ValueError, RuntimeError, OSError) as e:
+                    log.warning("the stop scripts of the links on %s could not be corrected: %s", s["name"], str(e)[:100])
 
             exp, ifs, slg = world["expected"].get(sid, set()), world["ifaces"].get(sid, set()), world["slugs"].get(sid, set())
             found = idle_orphans(units, links, functools.partial(owned, expected=exp, ifaces=ifs, slugs=slg, ids=world["ids"]))

@@ -1913,6 +1913,7 @@ chmod 600 "/etc/backhaul/$n.key"; echo "TLS_OK $n"
 
     # remove everything a tunnel of ours left on a server: units, scripts, configs, the link interface (GRE, GRE inside UDP or WireGuard) and the WireGuard key of the tunnel
     "remove_tunnel_files": (r"""n='@NAME@'; p='@PORT@'; tr='@TRANSPORT@'
+f="/usr/local/sbin/nikatel-gre-down-$n"; [ -f "$f" ] && sed -i 's/grep -- "--comment \$TAG" |/grep -F -- "--comment $TAG " |/g' "$f"; true
 systemctl disable --now "nikatel-gre-check-$n.timer" >/dev/null 2>&1 || true
 systemctl disable --now "nikatel-gre-$n.service" >/dev/null 2>&1 || true
 [ -x "/usr/local/sbin/nikatel-gre-down-$n" ] && "/usr/local/sbin/nikatel-gre-down-$n" || true
@@ -2817,6 +2818,7 @@ for n in $ifs; do
   if [ -d "/sys/class/net/$n" ]; then b=$(( $(cat /sys/class/net/$n/statistics/rx_bytes) + $(cat /sys/class/net/$n/statistics/tx_bytes) )); a0=$(grep "^$n " $tmp.a | cut -d' ' -f2); echo "L $n $(( b - ${a0:-$b} ))"; else echo "L $n -1"; fi
 done
 systemctl list-units --all --no-legend --plain 'backpack-*' 'backhaul-*' 'paqet-*' 'chisel-*' 'nikatel-*' 2>/dev/null | awk '$2=="not-found" && $3=="failed"{print "G", $1}'
+echo "D $(grep -l -- 'grep -- "--comment $TAG" |' /usr/local/sbin/nikatel-gre-down-* 2>/dev/null | wc -l)"
 rm -f $tmp $tmp.a
 """, {}),
 
@@ -2824,6 +2826,17 @@ rm -f $tmp $tmp.a
     # (`G <unit>` in orphan_look) and clears them here: `reset-failed` of the units of OUR engines whose LOAD is not-found and whose state is failed - a unit that exists is never touched, nothing is removed or stopped.
     "ghost_reset": (r"""n=0; for u in $(systemctl list-units --all --no-legend --plain 'backpack-*' 'backhaul-*' 'paqet-*' 'chisel-*' 'nikatel-*' 2>/dev/null | awk '$2=="not-found" && $3=="failed"{print $1}'); do systemctl reset-failed "$u" >/dev/null 2>&1 && n=$((n+1)); done
 echo "GHOSTS_RESET $n"
+""", {}),
+
+    # (1.69.391) The stop script of a link written before 1.69.391 deletes the firewall rules of every link whose name BEGINS with its own (see `_LINK_FW_DOWN` in services/builder.py). This corrects those scripts in place: the
+    # one `grep` gets `-F` and the blank after the tag. Nothing is stopped, started or removed; a script that is right already is not touched. The orphan sweep runs it on a server that still has such a script
+    # (`D <count>` in orphan_look), and `remove_tunnel_files` corrects the script of the tunnel it removes before it runs it.
+    "link_down_exact": (r"""d=${NIKATEL_SBIN:-/usr/local/sbin}; n=0
+for f in "$d"/nikatel-gre-down-*; do
+  [ -f "$f" ] || continue
+  if grep -q -- 'grep -- "--comment $TAG" |' "$f"; then sed -i 's/grep -- "--comment \$TAG" |/grep -F -- "--comment $TAG " |/g' "$f" && n=$((n+1)); fi
+done
+echo "DOWN_EXACT $n"
 """, {}),
 
     # a copy of what the engines keep on this server, taken before the sweep removes a leftover (the last five stay)

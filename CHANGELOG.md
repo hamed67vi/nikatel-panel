@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.69.391 - Removing or restarting a tunnel no longer cuts its standby and the new tunnel of its move
+
+> به زبان ساده: علت قطعی کوتاه هنگام تعویض tunnel پیدا شد. وقتی یک tunnel حذف یا restart می‌شد، قانون‌های firewall مربوط به standby و tunnel جدید همان جابه‌جایی هم پاک می‌شد و روی سرورهای خارج تا یک دقیقه چیزی از آن‌ها رد نمی‌شد. از این نسخه فقط قانون‌های خود همان tunnel پاک می‌شود و scriptهای قدیمی روی سرورها هم خودکار درست می‌شوند.
+> In short: the cause of the short cut during a tunnel change was found. When a tunnel was removed or restarted, the firewall rules of its standby and of the new tunnel of its move were deleted too, and on the foreign servers nothing passed through them for up to a minute. From this version only the tunnel's own rules are deleted, and the old scripts on the servers are corrected by themselves.
+
+A week of the panel's own records: in 11 of 28 removals of a tunnel its standby lost its line in the next seconds (a standby's line is disturbed in 3.6 % of its checks otherwise), and six of the seven failed config tests of a
+"change without a cut" fell between the removal of the old tunnel and the build of the new one - while the users stood on that standby.
+
+- **The cause.** The stop script of a link looked for its rules with `grep -- "--comment nikatel-gre-<name>"`: that is also the beginning of the tags of `<name>-sb`, `<name>-fs`, `<name>-mv` and `<name>-rp`. The abuse
+  rules of a foreign server drop what goes to 10.0.0.0/8, where the inner addresses of every link are; the link's own ACCEPT, put above them, lets its traffic out. With that rule gone the sibling answered nothing
+  until its own check (every minute) put it back.
+- **Who was hit.** The standby that carries the users while the Doctor changes the type of a tunnel; the new tunnel of a move at the moment the old one is removed; the far standby and the tunnel of a replaced
+  server on the same foreign server; and every restart of a link by a repair or by the link's own check.
+- **The fix.** The scripts match the tag and the blank after it (`grep -F`). The scripts that are on the servers already are corrected in place, nothing is stopped: `remove_tunnel_files` corrects the script of the
+  tunnel it removes before it runs it, and the orphan sweep runs `link_down_exact` on every server that still has such a script (`D <count>` in its look) and says so once.
+- Tests: `tests/test_link_down_exact.py` (new: the script against a fake iptables, the correction in place, the look).
+- Nothing is limited for customers.
+
 ## 1.69.390 - The Update waits for the Doctor, a move waits for its new tunnel, wrong names are seen sooner
 
 > به زبان ساده: سه اصلاح در Doctor بعد از بررسی قطعی‌های یک هفته. اگر Doctor وسط ساختن یا حذف یک tunnel باشد، Update تا پنج دقیقه صبر می‌کند و بعد restart می‌کند. در پایان جابه‌جایی، tunnel قدیمی تا وقتی tunnel جدید سالم نیست حذف نمی‌شود. آدرس اشتباه یک config به جای ۱۵ دقیقه بعد از ۴ دقیقه دیده می‌شود و آدرس‌های پشت CDN هم هشدار می‌گیرند.
