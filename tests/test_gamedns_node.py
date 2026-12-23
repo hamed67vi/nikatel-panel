@@ -254,3 +254,108 @@ def test_a_game_is_answered_and_carried_and_a_stranger_gets_nothing(monkeypatch,
         tr.close()
 
     asyncio.run(round_())
+
+
+# ------------------------------------------------------------------ the page under its own name, over TLS
+def _self_signed(path, host):
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(5).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=5)).add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]), critical=False).sign(key, hashes.SHA256()))
+    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+
+def test_plain_http_proves_the_name_and_shows_the_way_to_the_page_s_own_name(book, monkeypatch, tmp_path):
+    monkeypatch.setattr(g, "CONF", str(tmp_path))
+    monkeypatch.setattr(g, "TLS", {"ctx": None, "mtime": 0.0, "fp": ""})
+    (tmp_path / "page.html").write_text("<html>the page</html>")
+    book.load(_state(host="dns.game.example", acme={"token_12345": "token_12345.print"}))
+    assert g.page_host() == ""          # a name without a certificate changes nothing
+    a = g.page_answer("GET", "/k/key-of-eight", b"", "198.51.100.9")
+    assert a.startswith(b"HTTP/1.1 200") and b"the page" in a and b"Referrer-Policy: no-referrer" in a and b"X-Frame-Options: DENY" in a and b"Strict-Transport" not in a
+    a = g.page_answer("GET", "/.well-known/acme-challenge/token_12345", b"", "198.51.100.9")
+    assert a.startswith(b"HTTP/1.1 200") and a.endswith(b"\r\n\r\ntoken_12345.print")
+    assert g.page_answer("GET", "/.well-known/acme-challenge/another_token", b"", "198.51.100.9").startswith(b"HTTP/1.1 404")
+    assert g.page_answer("GET", "/.well-known/acme-challenge/token_12345", b"", "198.51.100.9", True).startswith(b"HTTP/1.1 404")          # the proof is asked for on plain HTTP only
+    _self_signed(tmp_path / "tls.pem", "dns.game.example")
+    g._read_tls()
+    assert g.page_host() == "dns.game.example" and len(g.TLS["fp"]) == 16
+    a = g.page_answer("GET", "/k/key-of-eight?x=1", b"", "198.51.100.9")
+    assert a.startswith(b"HTTP/1.1 301") and b"Location: https://dns.game.example/k/key-of-eight\r\n" in a
+    a = g.page_answer("GET", "/k/key-of-eight", b"", "198.51.100.9", True)
+    assert a.startswith(b"HTTP/1.1 200") and b"Strict-Transport-Security: max-age=15552000" in a and b"the page" in a
+    assert g.page_answer("POST", "/gdns/me", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.9").startswith(b"HTTP/1.1 200")          # the page's calls still answer on plain HTTP
+    (tmp_path / "tls.pem").write_text("not a certificate")
+    __import__("os").utime(tmp_path / "tls.pem", (1, 1))
+    g._read_tls()
+    assert g.page_host() == "dns.game.example"          # one that cannot be read leaves the last good one in use
+    (tmp_path / "tls.pem").unlink()
+    g._read_tls()
+    assert g.page_host() == "" and g.TLS["fp"] == ""
+
+
+def test_the_page_is_served_over_tls_under_its_name_and_a_stranger_still_reaches_no_game(monkeypatch, tmp_path):
+    import ssl
+
+    monkeypatch.setattr(g, "VAR", str(tmp_path))
+    monkeypatch.setattr(g, "CONF", str(tmp_path))
+    monkeypatch.setattr(g, "public_v4", lambda ip: True)
+    monkeypatch.setattr(g, "TLS", {"ctx": None, "mtime": 0.0, "fp": ""})
+    monkeypatch.setattr(g, "PAGE_HITS", {})
+    b = g.Book()
+    monkeypatch.setattr(g, "BOOK", b)
+    (tmp_path / "page.html").write_text("<html>the page</html>")
+    _self_signed(tmp_path / "tls.pem", "dns.game.example")
+    g._read_tls()
+    b.load(_state(host="dns.game.example"))
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.load_verify_locations(tmp_path / "tls.pem")
+
+    async def round_():
+        tls = await asyncio.start_server(g._tls, "127.0.0.1", 0)
+        port = tls.sockets[0].getsockname()[1]
+
+        async def visit(request: bytes) -> bytes:
+            r, w = await asyncio.open_connection("127.0.0.1", port, ssl=client, server_hostname="dns.game.example")
+            w.write(request)
+            await w.drain()
+            out = await asyncio.wait_for(r.read(-1), 5)
+            w.close()
+            return out
+
+        page = await visit(b"GET /k/key-of-eight HTTP/1.1\r\nHost: dns.game.example\r\n\r\n")
+        assert page.startswith(b"HTTP/1.1 200") and b"the page" in page and b"Strict-Transport-Security" in page
+        body = json.dumps({"key": "key-of-eight"}).encode()
+        me = await visit(b"POST /gdns/register HTTP/1.1\r\nHost: dns.game.example\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+        assert me.startswith(b"HTTP/1.1 200") and json.loads(me.split(b"\r\n\r\n", 1)[1])["registered"] and b.ips[8] == ["127.0.0.1"]          # the address the TLS connection came from
+        # a stranger who names a game (or nothing) on this port gets nothing, as before
+        b.load(_state(host="dns.game.example"))
+        b.local.clear()
+        b.load(_state(host="dns.game.example"))
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(_hello("store.game.example"))
+        await w.drain()
+
+        try:
+            assert await asyncio.wait_for(r.read(100), 3) == b""
+        except ConnectionError:
+            pass
+
+        w.close()
+        assert g.STATS["waiting"] == 0
+        g.PAGE_HITS["127.0.0.1"] = [int(__import__("time").time() // 60), g.PAGE_PER_MINUTE]          # past his share of the minute: closed before any handshake
+
+        with pytest.raises((ConnectionError, ssl.SSLError, asyncio.IncompleteReadError)):
+            await visit(b"GET /k/key-of-eight HTTP/1.1\r\nHost: dns.game.example\r\n\r\n")
+
+        tls.close()
+
+    asyncio.run(round_())

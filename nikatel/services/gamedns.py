@@ -36,8 +36,8 @@ from ..db import session
 from ..log import get_logger
 from ..models import Server
 from ..ssh import Node, SSHError, run_action, run_script
+from . import acme_min, shopbot
 from . import settings as st
-from . import shopbot
 from .events import emit
 
 log = get_logger("gamedns")
@@ -49,7 +49,10 @@ CODE = Path(__file__).resolve().parent.parent / "gamedns_node.py"
 PAGE = Path(__file__).resolve().parent.parent / "gamedns_page.html"
 NAME_RE = r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}"
 _LOCK = threading.RLock()          # the job and the API both read, change and write the document
-_MEM: dict = {"nodes": {}, "failing": set(), "used": {}, "bot_at": 0, "bot_error": "", "bot_rows": 0}
+_MEM: dict = {"nodes": {}, "failing": set(), "used": {}, "bot_at": 0, "bot_error": "", "bot_rows": 0, "acme": {}, "cert": {}, "tls": (None, {})}
+RENEW_DAYS = 30           # a certificate with less life than this is asked for again by the job ...
+RENEW_EVERY = 12 * 3600   # ... at most this often when it fails
+PROOF_WAIT = 6            # seconds between writing the proof to the nodes and telling the authority to look (a node reads its document every two)
 BOT_SQL = "SELECT id, userid, skey, until_ts, max_ips, off FROM gdns_subs ORDER BY id LIMIT 2000"          # what the shop bot sold (its module game_dns.php keeps one row per subscription; one person may hold several)
 
 
@@ -58,7 +61,7 @@ def conf(v: dict | None) -> dict:
     v = v or {}
     return {"on": bool(v.get("on", True)), "nodes": [dict(n) for n in v.get("nodes") or [] if isinstance(n, dict)], "names": [str(x) for x in v.get("names") or []], "direct": [str(x) for x in v.get("direct") or []],
             "upstream": [str(x) for x in v.get("upstream") or []], "always": [str(x) for x in v.get("always") or []], "customers": [dict(c) for c in v.get("customers") or [] if isinstance(c, dict)],
-            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
+            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
 
 
 def clean_names(names: list[str], what: str = "names") -> list[str]:
@@ -216,12 +219,19 @@ def _bot_ref(uid, sid) -> str:
     return f"{uid}/{sid}" if sid else str(uid)
 
 
-def node_state(c: dict, node: dict, panel_ip: str = "") -> dict:
+def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None) -> dict:
     """Pure: the document of one node. Its `rev` is a hash of everything else in it, so "does the node have the current one" is one compare. A key leaves as its hash only."""
     customers = [{"id": int(x["id"]), "key": hashlib.sha256(str(x.get("key") or "").encode()).hexdigest()[:32], "max": max(1, int(x.get("max") or 1)), "until": int(x.get("until") or 0),
                   "ips": [ip for ip in x.get("ips") or [] if public_v4(ip)]} for x in (c["customers"] if c["on"] else []) if not x.get("off")]          # (no name: a node needs none; a customer who is switched off is not in it at all)
     doc = {"self": node.get("self") or "", "names": c["names"], "direct": c["direct"], "upstream": c["upstream"] or ["8.8.8.8", "1.1.1.1"], "exits": [[node.get("exit_inner") or "", EXIT_PORT]] if node.get("exit_inner") else [],
            "dns": [n.get("self") for n in c["nodes"] if n.get("self")], "always": sorted({ip for ip in [*c["always"], panel_ip] if ip}), "reg_seen": float(c["seen"].get(str(node.get("server_id")), 0)), "customers": customers}
+
+    if c.get("page_host"):          # (1.69.380) the name the page is served under over TLS, once the node has its certificate
+        doc["host"] = c["page_host"]
+
+    if acme:          # the proof a certificate authority is about to ask this name for
+        doc["acme"] = dict(acme)
+
     doc["rev"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
     return doc
 
@@ -245,9 +255,56 @@ def code_rev() -> str:
     return h.hexdigest()[:16]
 
 
+def _tls_path() -> Path:
+    return get_settings().data_dir / "gdns_tls.json"
+
+
+def _tls() -> dict:
+    """The certificate of the page's name as the panel keeps it: {"host", "cert", "key", "account", "not_after", "made"} (a file of its own beside the database, readable by the panel alone)."""
+    p = _tls_path()
+
+    try:
+        m = p.stat().st_mtime
+    except OSError:
+        return {}
+
+    if _MEM["tls"][0] != (str(p), m):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+
+        _MEM["tls"] = ((str(p), m), d if isinstance(d, dict) else {})
+
+    return _MEM["tls"][1]
+
+
+def _tls_save(d: dict) -> None:
+    p = _tls_path()
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.touch(mode=0o600)
+    tmp.write_text(json.dumps(d), encoding="utf-8")
+    tmp.replace(p)
+    _MEM["tls"] = (None, {})
+
+
+def tls_pem(c: dict) -> bytes:
+    """What a node gets as tls.pem: the chain, then its key - only for the name the page has NOW."""
+    t = _tls()
+    return (str(t["cert"]).strip() + "\n" + str(t["key"]).strip() + "\n").encode() if c.get("page_host") and t.get("host") == c["page_host"] and t.get("cert") and t.get("key") else b""
+
+
+def tls_fp(pem: bytes) -> str:
+    return hashlib.sha256(pem).hexdigest()[:16] if pem else ""
+
+
 def link_of(c: dict, key: str) -> str:
     first = next((n.get("self") for n in c["nodes"] if n.get("self")), "")
-    return f"http://{first}/k/{key}" if first and key else ""
+
+    if not first or not key:
+        return ""
+
+    return f"https://{c['page_host']}/k/{key}" if tls_pem(c) else f"http://{first}/k/{key}"
 
 
 def _now() -> int:
@@ -318,7 +375,7 @@ def _say(level: str, text: str, ref: str) -> None:
 
 
 def _save(c: dict) -> None:
-    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db")})
+    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host")})
 
 
 def _write_exit(c: dict, exit_server_id: int) -> None:
@@ -373,7 +430,7 @@ def add_node(server_id: int, exit_server_id: int) -> dict:
         _write_exit(c, ex["id"])
         _put(row, "node.py", CODE.read_bytes())
         _put(row, "page.html", PAGE.read_bytes())
-        _put(row, "state.json", _doc(node_state(c, node, _panel_ip())))
+        _put(row, "state.json", _doc(node_state(c, node, _panel_ip(), _MEM["acme"])))
         _unit(row, "node")
         node["code_rev"] = code_rev()
         _save(c)
@@ -505,7 +562,7 @@ def run() -> None:
         if changed:
             _save(c)
 
-    panel_ip, rev = _panel_ip(), code_rev()
+    panel_ip, rev, pem = _panel_ip(), code_rev(), tls_pem(c)
 
     for n in c["nodes"]:
         sid = int(n.get("server_id") or 0)
@@ -514,7 +571,7 @@ def run() -> None:
             continue
 
         row, look = looks[sid]
-        want = node_state(c, n, panel_ip)
+        want = node_state(c, n, panel_ip, _MEM["acme"])
 
         try:
             if n.get("code_rev") != rev:          # a new version of the panel: the program and the page go to the node (and the program to its exit) again
@@ -533,9 +590,77 @@ def run() -> None:
                     _save(c2)
             elif look["stats"].get("rev") != want["rev"]:
                 _put(row, "state.json", _doc(want))
+
+            if pem and look["stats"].get("tls") != tls_fp(pem):          # the certificate of the page's name: to a node that does not have this one
+                _put(row, "tls.pem", pem)
         except (SSHError, ValueError, OSError, TypeError, KeyError) as e:
             _MEM["nodes"][sid]["error"] = str(e)[:200]
             _tell(sid, row["name"], str(e))
+
+    t = _tls()
+
+    if pem and int(t.get("not_after") or 0) - _now() < RENEW_DAYS * 86400 and _MEM["cert"].get("state") != "working" and _now() - int(_MEM["cert"].get("at") or 0) > RENEW_EVERY:
+        try:          # the certificate the owner once asked for is kept alive: asked for again well before its end
+            cert_start()
+        except ValueError as e:
+            log.warning("the certificate of the gaming DNS page was not asked for again: %s", e)
+
+
+# ------------------------------------------------------------------ the certificate of the page's own name
+def _proof(token: str, value: str) -> None:
+    """The proof a certificate authority asks for, put on (or taken off) every node at once: it goes into their documents, and a node answers it on plain HTTP."""
+    _MEM["acme"] = {token: value} if token else {}
+
+    with _LOCK:
+        c, ip = conf(st.get("gamedns")), _panel_ip()
+
+        for n in c["nodes"]:
+            row = _server(int(n.get("server_id") or 0))
+
+            if row is not None and row["enabled"]:
+                try:
+                    _put(row, "state.json", _doc(node_state(c, n, ip, _MEM["acme"])))
+                except SSHError as e:
+                    if token:
+                        raise
+
+                    log.warning("the proof was not taken off %s (the next round does it): %s", row["name"], e)
+
+    if token:
+        time.sleep(PROOF_WAIT)
+
+
+def _cert_work(host: str) -> None:
+    try:
+        got = acme_min.issue(host, _proof, account_key=_tls().get("account") or None)
+        _tls_save({"host": host, "cert": got["cert"], "key": got["key"], "account": got["account"], "not_after": int(got["not_after"]), "made": _now()})
+        _MEM["cert"] = {"state": "ok", "text": "", "at": _now()}
+        _say("ok", f"Gaming DNS: the certificate of {host} is here; the nodes take it within a minute and the customers' links become https://{host}/k/…", "gamedns")
+    except (acme_min.AcmeError, SSHError, ValueError, OSError, KeyError, TypeError) as e:
+        _MEM["cert"] = {"state": "failed", "text": str(e)[:300], "at": _now()}
+        _say("warn", f"Gaming DNS: no certificate for {host}: {str(e)[:200]}", "gamedns")
+
+
+def cert_start() -> dict:
+    """The owner's word (and, later, the job's renewal): ask Let's Encrypt for a certificate of the page's name. It runs beside the request (half a minute); the state shows how it went.
+    ValueError when there is no name, no node, or one is being asked for right now."""
+    if get_settings().read_only:
+        raise ValueError("the panel is read-only")
+
+    c = conf(st.get("gamedns"))
+
+    if not c["page_host"]:
+        raise ValueError("give the page a name first")
+
+    if not c["nodes"]:
+        raise ValueError("there is no node that could answer for this name")
+
+    if _MEM["cert"].get("state") == "working":
+        raise ValueError("a certificate is being asked for right now")
+
+    _MEM["cert"] = {"state": "working", "text": "", "at": _now()}
+    threading.Thread(target=_cert_work, args=(c["page_host"],), daemon=True, name="gdns-cert").start()
+    return state()
 
 
 def _tell(sid: int, name: str, error: str) -> None:
@@ -550,9 +675,17 @@ def _tell(sid: int, name: str, error: str) -> None:
 
 # ------------------------------------------------------------------ the owner's word: the list and the customers
 def configure(on: bool | None = None, names: list[str] | None = None, direct: list[str] | None = None, upstream: list[str] | None = None, always: list[str] | None = None, bot: bool | None = None, bot_server: int | None = None,
-              bot_db: str | None = None) -> dict:
+              bot_db: str | None = None, page_host: str | None = None) -> dict:
     with _LOCK:
         c = conf(st.get("gamedns"))
+
+        if page_host is not None:          # the name of the customers' page ("" = back to the bare address of the first node)
+            page_host = page_host.strip().lower().rstrip(".")
+
+            if page_host and (len(page_host) > 253 or not re.fullmatch(NAME_RE, page_host)):
+                raise ValueError("the name of the page is a plain host name, like dns.example.com")
+
+            c["page_host"] = page_host
 
         if bot_server is not None:
             if bot_server and _server(bot_server) is None:
@@ -693,20 +826,21 @@ def remove_customer(cid: int) -> dict:
 # ------------------------------------------------------------------ what the API shows
 def state() -> dict:
     c = conf(st.get("gamedns"))
-    now, nodes = _now(), []
+    now, nodes, pem, t = _now(), [], tls_pem(c), _tls()
 
     for n in c["nodes"]:
         sid = int(n.get("server_id") or 0)
         row, ex, mem = _server(sid), _server(int(n.get("exit_server_id") or 0)), _MEM["nodes"].get(sid, {})
         s = mem.get("stats") or {}
         nodes.append({"server_id": sid, "server": row["name"] if row else "", "address": n.get("self") or "", "exit_server_id": int(n.get("exit_server_id") or 0), "exit": ex["name"] if ex else "", "link": n.get("link") or "",
-                      "active": bool(mem.get("active")), "error": mem.get("error") or "", "looked_at": mem.get("at") or 0, "current": bool(s) and s.get("rev") == node_state(c, n, _panel_ip())["rev"],
+                      "active": bool(mem.get("active")), "error": mem.get("error") or "", "looked_at": mem.get("at") or 0, "current": bool(s) and s.get("rev") == node_state(c, n, _panel_ip(), _MEM["acme"])["rev"], "tls": bool(pem) and s.get("tls") == tls_fp(pem),
                       "queries": int(s.get("queries") or 0), "game_queries": int(s.get("game_queries") or 0), "refused": int(s.get("refused") or 0), "carried": int(s.get("carried") or 0), "open": int(s.get("open") or 0),
                       "bytes": int(s.get("bytes") or 0), "exit_failed": int(s.get("exit_failed") or 0), "since": int(s.get("since") or 0)})
 
     customers = [{**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "live": bool(c["on"]) and not x.get("off") and not (x.get("until") and x["until"] < now)} for x in c["customers"]]
     return {"on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
-            "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
+            "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "page_host": c["page_host"],
+            "cert": {"state": _MEM["cert"].get("state") or "", "text": _MEM["cert"].get("text") or "", "ready": bool(pem), "host": str(t.get("host") or ""), "not_after": int(t.get("not_after") or 0)}, "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
 
 
 # the list a first node starts with (the owner changes it on the page). Names whose game talks on ports other than 80 and 443 do NOT belong here: such a name would be answered with our address and the game

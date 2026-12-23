@@ -29,6 +29,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import struct
 import sys
 import time
@@ -47,6 +48,7 @@ WAITING_MAX = 3000        # ... and of everybody together: past it a new one is 
 PER_SECOND = 300          # DNS questions one address may ask in a second
 FORWARD_MAX = 500         # questions that wait for a resolver at one moment
 ANSWER_MAX = 1232         # bytes of a forwarded answer; a longer one goes back cut short and marked so (nothing here makes a small question into a big answer)
+TLS_WAIT = 20             # seconds one visit of the page over TLS may take, the handshake included
 PAGE_PER_MINUTE = 40      # requests one address may send to the page's two calls in a minute
 NAME_RE = re.compile(r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}")
 
@@ -252,6 +254,7 @@ PAGE_HITS: dict = {}      # address -> [minute, count]
 WAITING: dict = {}        # address -> connections that have not said yet what they want
 RATE: dict = {}           # address -> [second, DNS questions in it]
 CACHE: dict = {}
+TLS: dict = {"ctx": None, "mtime": 0.0, "fp": ""}          # the certificate of the page's own name (tls.pem: the chain, then its key), written by the panel
 
 
 def _read_state(force: bool = False) -> None:
@@ -270,6 +273,39 @@ def _read_state(force: bool = False) -> None:
         _save_local()
     except (OSError, ValueError, KeyError, TypeError) as e:
         print("state not read:", e, flush=True)          # the last good one stays in use
+
+
+def _read_tls() -> None:
+    """Take in the certificate when the panel wrote a new one. One that cannot be read leaves the last good one in use; without any, the page stays on plain HTTP."""
+    path = CONF + "/tls.pem"
+
+    try:
+        m = os.stat(path).st_mtime
+    except OSError:
+        if TLS["ctx"] is not None:
+            TLS.update(ctx=None, mtime=0.0, fp="")
+
+        return
+
+    if m == TLS["mtime"]:
+        return
+
+    TLS["mtime"] = m
+
+    try:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(path)
+
+        with open(path, "rb") as f:
+            TLS.update(ctx=ctx, fp=hashlib.sha256(f.read()).hexdigest()[:16])
+    except (OSError, ValueError) as e:          # (ssl.SSLError is an OSError)
+        print("certificate not read:", e, flush=True)
+
+
+def page_host() -> str:
+    """The name the page is served under over TLS: only when the panel named one AND its certificate is here."""
+    return str(BOOK.raw.get("host") or "").lower() if TLS["ctx"] is not None else ""
 
 
 def _save_local() -> None:
@@ -297,7 +333,7 @@ def _write_stats() -> None:
         os.makedirs(RUN, exist_ok=True)
 
         with open(RUN + "/stats.json.tmp", "w") as f:
-            json.dump({**STATS, "at": int(time.time()), "rev": BOOK.raw.get("rev"), "addresses": len(BOOK.allow), "waiting": len(BOOK.local)}, f)
+            json.dump({**STATS, "at": int(time.time()), "rev": BOOK.raw.get("rev"), "addresses": len(BOOK.allow), "waiting": len(BOOK.local), "tls": TLS["fp"]}, f)
 
         os.replace(RUN + "/stats.json.tmp", RUN + "/stats.json")
     except OSError:
@@ -318,6 +354,7 @@ async def _keeper() -> None:
     while True:
         await asyncio.sleep(2)
         _read_state()
+        _read_tls()
         n += 1
 
         if n % 5 == 0:
@@ -541,8 +578,9 @@ async def _hello(r) -> bytes:
 
 async def _tls(r, w) -> None:
     peer = (w.get_extra_info("peername") or ("",))[0]
+    known, mine = BOOK.allowed(peer), page_host()
 
-    if not BOOK.allowed(peer):
+    if not known and not mine:          # (with a page of our own on this port a stranger may say hello: he may be a customer who comes to register)
         STATS["refused"] += 1
         return _shut(w)
 
@@ -557,6 +595,19 @@ async def _tls(r, w) -> None:
 
         name = sni_of(rec) if rec else ""
 
+        if mine and name == mine:
+            if _page_hit(peer) and _enter(peer):          # (a handshake costs: the same limits as every other visit of the page)
+                try:
+                    await asyncio.wait_for(_secure(rec, r, w, peer), TLS_WAIT)
+                finally:
+                    _leave(peer)
+
+            return _shut(w)
+
+        if not known:
+            STATS["refused"] += 1
+            return _shut(w)
+
         if not name or not NAME_RE.fullmatch(name) or not BOOK.wanted(name):
             return _shut(w)
 
@@ -565,13 +616,26 @@ async def _tls(r, w) -> None:
         _shut(w)
 
 
-def _reply(w, code: int, body: bytes, kind: str = "application/json") -> None:
-    text = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests"}.get(code, "OK")
-    w.write(f"HTTP/1.1 {code} {text}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {len(body)}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n".encode() + body)
+def _answer(code: int, body: bytes, kind: str = "application/json", extra: str = "") -> bytes:
+    """One whole answer of the page. (The key of a customer is in the address of his page: it is never sent on as a referrer, and the page is never shown inside another one.)"""
+    text = {200: "OK", 301: "Moved Permanently", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests"}.get(code, "OK")
+    return (f"HTTP/1.1 {code} {text}\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {len(body)}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+            f"Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\n{extra}Connection: close\r\n\r\n").encode() + body
 
 
-def _json(w, code: int, obj: dict) -> None:
-    _reply(w, code, json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+def _page_hit(peer: str) -> bool:
+    """Count one visit of this address; False when it has had its share of this minute."""
+    minute = int(time.time() // 60)
+    hit = PAGE_HITS.get(peer)
+
+    if hit is None or hit[0] != minute:
+        if len(PAGE_HITS) > 20000:
+            PAGE_HITS.clear()
+
+        hit = PAGE_HITS[peer] = [minute, 0]
+
+    hit[1] += 1
+    return hit[1] <= PAGE_PER_MINUTE
 
 
 def _mine(c: dict, peer: str) -> dict:
@@ -615,12 +679,12 @@ def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict
     return 404, {"ok": False, "error": "not found"}
 
 
-async def _request(r) -> tuple[bytes, bytes]:
-    """The head of a plain request and, for the page's calls, its small body."""
+async def _request(read) -> tuple[bytes, bytes]:
+    """The head of a plain request and, for the page's calls, its small body. `read(n)` gives the next bytes (of the connection, or of what TLS unwrapped)."""
     raw = b""
 
     while b"\r\n\r\n" not in raw:
-        d = await r.read(4096)
+        d = await read(4096)
 
         if not d or len(raw) > 16384:
             return b"", b""
@@ -632,7 +696,7 @@ async def _request(r) -> tuple[bytes, bytes]:
     body = raw.split(b"\r\n\r\n", 1)[1]
 
     while len(body) < need:
-        d = await r.read(4096)
+        d = await read(4096)
 
         if not d:
             break
@@ -640,6 +704,90 @@ async def _request(r) -> tuple[bytes, bytes]:
         body += d
 
     return raw, body[:need]
+
+
+def page_answer(method: str, path: str, body: bytes, peer: str, secure: bool = False) -> bytes:
+    """Everything on the page's side that is not a game: the page, its two calls, the proof for the certificate, and the way from plain HTTP to the page's own name. (The tests call it.)"""
+    path = path.split("?", 1)[0]
+    extra = "Strict-Transport-Security: max-age=15552000\r\n" if secure else ""
+
+    if path.startswith("/gdns/"):
+        if not secure and not _page_hit(peer):          # (over TLS the visit was counted before the handshake)
+            return _answer(429, json.dumps({"ok": False, "error": "slow"}).encode())
+
+        code, obj = page_call(method, path, body, peer)
+        return _answer(code, json.dumps(obj, ensure_ascii=False).encode("utf-8"), extra=extra)
+
+    if not secure and method == "GET":
+        m = re.fullmatch(r"/\.well-known/acme-challenge/([A-Za-z0-9_-]{8,200})", path)
+
+        if m:          # the proof a certificate authority asks for: only what the panel put here, for as long as it is here
+            proof = BOOK.raw.get("acme") if isinstance(BOOK.raw.get("acme"), dict) else {}
+            value = proof.get(m.group(1))
+            return _answer(200, str(value).encode(), "text/plain") if value else _answer(404, b"not here", "text/plain")
+
+    if method == "GET" and (path == "/" or re.fullmatch(r"/k/[A-Za-z0-9_-]{8,80}", path)):
+        mine = page_host()
+
+        if mine and not secure:          # the page has a name and a certificate: plain HTTP only shows the way
+            return _answer(301, b"", "text/plain", f"Location: https://{mine}{path}\r\n")
+
+        page = _page()
+        return _answer(200 if page else 404, page or b"not here", "text/html" if page else "text/plain", extra)
+
+    return _answer(404, b"not here", "text/plain", extra)
+
+
+async def _secure(first: bytes, r, w, peer: str) -> None:
+    """One visit of the page under its own name: TLS is ended HERE (the hello was already read off the connection, so it is fed to TLS by hand), one request is answered, and the
+    connection is closed. The address a customer registers is still the one this connection comes from."""
+    inc, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+    o = TLS["ctx"].wrap_bio(inc, out, server_side=True)
+    inc.write(first)
+
+    async def flush() -> None:
+        d = out.read()
+
+        if d:
+            w.write(d)
+            await w.drain()
+
+    async def step(fn, *a):
+        while True:
+            try:
+                res = fn(*a)
+            except ssl.SSLWantReadError:
+                await flush()
+                d = await r.read(16384)
+
+                if not d:
+                    raise ConnectionError("closed during TLS") from None
+
+                inc.write(d)
+                continue
+
+            await flush()
+            return res
+
+    async def read(n: int) -> bytes:
+        try:
+            return await step(o.read, n)
+        except ssl.SSLZeroReturnError:
+            return b""
+
+    await step(o.do_handshake)
+    raw, body = await _request(read)
+    h = head_of(raw) if raw else None
+
+    if h is not None:
+        await step(o.write, page_answer(h[0], h[1], body, peer, True))
+
+        try:
+            o.unwrap()
+        except ssl.SSLError:
+            pass
+
+        await flush()
 
 
 async def _http(r, w) -> None:
@@ -650,7 +798,7 @@ async def _http(r, w) -> None:
 
     try:
         try:
-            raw, body = await asyncio.wait_for(_request(r), HELLO_WAIT)          # (the whole head and body in this time, however slowly they are sent)
+            raw, body = await asyncio.wait_for(_request(r.read), HELLO_WAIT)          # (the whole head and body in this time, however slowly they are sent)
         finally:
             _leave(peer)
 
@@ -660,7 +808,6 @@ async def _http(r, w) -> None:
             return _shut(w)
 
         method, path, host = h
-        path = path.split("?", 1)[0]
 
         if host and NAME_RE.fullmatch(host) and BOOK.wanted(host):          # a game's own plain request
             if not BOOK.allowed(peer):
@@ -669,29 +816,7 @@ async def _http(r, w) -> None:
 
             return await _carry(host, 80, raw, r, w, peer)
 
-        # everything else on this port is the customer's page
-        if path.startswith("/gdns/"):
-            minute = int(time.time() // 60)
-            hit = PAGE_HITS.get(peer)
-
-            if hit is None or hit[0] != minute:
-                if len(PAGE_HITS) > 20000:
-                    PAGE_HITS.clear()
-
-                hit = PAGE_HITS[peer] = [minute, 0]
-
-            hit[1] += 1
-
-            if hit[1] > PAGE_PER_MINUTE:
-                _json(w, 429, {"ok": False, "error": "slow"})
-            else:
-                _json(w, *page_call(method, path, body, peer))
-        elif method == "GET" and (path == "/" or re.fullmatch(r"/k/[A-Za-z0-9_-]{8,80}", path)):
-            page = _page()
-            _reply(w, 200 if page else 404, page or b"not here", "text/html" if page else "text/plain")
-        else:
-            _reply(w, 404, b"not here", "text/plain")
-
+        w.write(page_answer(method, path, body, peer))          # everything else on this port is the customer's page
         await asyncio.wait_for(w.drain(), HELLO_WAIT)
     except (asyncio.TimeoutError, OSError, ConnectionError):
         pass
@@ -702,6 +827,7 @@ async def _http(r, w) -> None:
 async def node() -> None:
     _load_local()
     _read_state(force=True)
+    _read_tls()
     bind = BOOK.raw.get("bind") or BOOK.raw.get("self") or "0.0.0.0"
     ports = {"dns": 53, "http": 80, "tls": 443, **(BOOK.raw.get("ports") or {})}
     loop = asyncio.get_running_loop()

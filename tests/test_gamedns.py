@@ -84,7 +84,7 @@ def _world(monkeypatch):
     monkeypatch.setattr(gd, "_now", lambda: NOW)
     monkeypatch.setattr(gd, "public_v4", lambda ip: str(ip).count(".") == 3 and not str(ip).startswith("10."))          # (the documentation addresses of the tests are not "global")
     monkeypatch.setattr(gd, "_panel_ip", lambda: "203.0.113.200")
-    gd._MEM.update(nodes={}, failing=set(), used={})
+    gd._MEM.update(nodes={}, failing=set(), used={}, acme={}, cert={}, tls=(None, {}))
     w: dict = {"wrote": [], "units": [], "removed": [], "stats": {}, "regs": [], "links": ["GDNS_LINK de-ir1 10.1.2.5/30 203.0.113.9"], "active": "active", "fail": []}
 
     def run_action(node, name, params=None, timeout=90):
@@ -99,6 +99,9 @@ def _world(monkeypatch):
 
             if params["FILE"] == "state.json":
                 w["stats"]["rev"] = json.loads(w["wrote"][-1][2])["rev"]          # the node reads its document within two seconds
+
+            if params["FILE"] == "tls.pem":
+                w["stats"]["tls"] = hashlib.sha256(w["wrote"][-1][2]).hexdigest()[:16]
 
             return f"WROTE {params['FILE']}\n"
 
@@ -441,3 +444,80 @@ def test_one_person_of_the_bot_may_hold_several_subscriptions():
     assert gd.merge_bot(c, rows, NOW) is False
     assert gd.merge_bot(c, rows[:1], NOW) is True and b["off"] is True and not a.get("off")          # the second row is gone: only that one is switched off
     assert gd.merge_bot(c, rows, NOW) is True and b["off"] is False and len(c["customers"]) == 2
+
+
+# ------------------------------------------------------------------ the page under its own name
+def test_the_page_gets_a_name_a_certificate_and_https_links(monkeypatch, tmp_path):
+    w = _world(monkeypatch)
+    monkeypatch.setattr(gd, "_tls_path", lambda: tmp_path / "gdns_tls.json")
+    monkeypatch.setattr(gd, "PROOF_WAIT", 0)
+    gd.add_node(w["ir"], w["ex"])
+    cust = gd.add_customer("Ali")
+    assert cust["link"].startswith("http://203.0.113.5/k/") and gd.state()["cert"] == {"state": "", "text": "", "ready": False, "host": "", "not_after": 0}
+
+    with pytest.raises(ValueError, match="name first"):
+        gd.cert_start()
+
+    with pytest.raises(ValueError, match="plain host name"):
+        gd.configure(page_host="https://dns.game.example/")
+
+    assert gd.configure(page_host=" DNS.Game.Example. ")["page_host"] == "dns.game.example"
+    assert gd.state()["customers"][0]["link"].startswith("http://203.0.113.5/k/")          # a name without a certificate changes no link
+    seen: dict = {}
+
+    def issue(host, challenge, account_key=None):
+        del w["wrote"][:]
+        challenge("tok12345", "tok12345.print")
+        seen["with"] = [json.loads(d) for _h, f, d in w["wrote"] if f == "state.json"]
+        challenge("", "")
+        seen.update(host=host, account=account_key)
+        return {"cert": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n", "key": "-----BEGIN PRIVATE KEY-----\nBBBB\n-----END PRIVATE KEY-----\n", "account": "ACCOUNT", "not_after": NOW + 90 * 86400}
+
+    monkeypatch.setattr(gd.acme_min, "issue", issue)
+    gd._cert_work("dns.game.example")
+    assert seen["host"] == "dns.game.example" and seen["account"] is None and seen["with"][0]["acme"] == {"tok12345": "tok12345.print"} and seen["with"][0]["host"] == "dns.game.example"
+    assert "acme" not in json.loads([d for _h, f, d in w["wrote"] if f == "state.json"][-1])          # the proof is taken off the nodes again
+    s = gd.state()
+    assert s["cert"]["ready"] and s["cert"]["state"] == "ok" and s["cert"]["not_after"] == NOW + 90 * 86400 and s["customers"][0]["link"] == "https://dns.game.example/k/" + cust["key"]
+    assert (tmp_path / "gdns_tls.json").stat().st_mode & 0o077 == 0          # the key is the panel's alone
+    del w["wrote"][:]
+    gd.run()
+    pem = [d for _h, f, d in w["wrote"] if f == "tls.pem"]
+    assert len(pem) == 1 and pem[0].startswith(b"-----BEGIN CERTIFICATE-----") and pem[0].rstrip().endswith(b"-----END PRIVATE KEY-----")
+    del w["wrote"][:]
+    gd.run()
+    assert not [f for _h, f, _d in w["wrote"] if f == "tls.pem"] and gd.state()["nodes"][0]["tls"] is True          # a node that has it is not written again
+    # another name: the old certificate is not this name's, the links go back to the bare address until a new one is here
+    gd.configure(page_host="other.game.example")
+    assert gd.state()["cert"]["ready"] is False and gd.state()["customers"][0]["link"].startswith("http://203.0.113.5/k/")
+    gd.configure(page_host="dns.game.example")
+    # the job asks again a month before the end, with the same account, and not again right after a failure
+    started = []
+    monkeypatch.setattr(gd.threading, "Thread", lambda **kw: type("T", (), {"start": lambda self: started.append(kw["args"])})())
+    monkeypatch.setattr(gd, "_now", lambda: NOW + 70 * 86400)
+    gd._MEM["cert"] = {}
+    gd.run()
+    assert started == [("dns.game.example",)] and gd.state()["cert"]["state"] == "working"
+
+    with pytest.raises(ValueError, match="right now"):
+        gd.cert_start()
+
+    monkeypatch.setattr(gd.acme_min, "issue", lambda *a, **k: (_ for _ in ()).throw(gd.acme_min.AcmeError("the proof was not accepted: timeout")))
+    gd._cert_work("dns.game.example")
+    assert gd.state()["cert"]["state"] == "failed" and "timeout" in gd.state()["cert"]["text"] and gd.state()["cert"]["ready"] is True          # the old one stays in use
+    gd.run()
+    assert len(started) == 1
+
+
+def test_the_api_names_the_page_and_asks_for_its_certificate(client, monkeypatch, tmp_path):
+    w = _world(monkeypatch)
+    monkeypatch.setattr(gd, "_tls_path", lambda: tmp_path / "gdns_tls.json")
+    assert client.post("/api/gamedns/cert").status_code == 400
+    assert client.put("/api/gamedns", json={"page_host": "dns.game.example"}).json()["page_host"] == "dns.game.example"
+    assert client.post("/api/gamedns/cert").status_code == 400          # no node yet
+    gd.add_node(w["ir"], w["ex"])
+    started = []
+    monkeypatch.setattr(gd.threading, "Thread", lambda **kw: type("T", (), {"start": lambda self: started.append(kw["args"])})())
+    r = client.post("/api/gamedns/cert")
+    assert r.status_code == 200 and r.json()["cert"]["state"] == "working" and started == [("dns.game.example",)]
+    assert re.fullmatch(ssh.ACTIONS["gdns_put"][1]["FILE"], "tls.pem") and not re.fullmatch(ssh.ACTIONS["gdns_put"][1]["FILE"], "tls.pem.bak")

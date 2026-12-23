@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.380 - Gaming DNS: the customers' page under its own name, over HTTPS
+
+> به زبان ساده: صفحه‌ای که مشتری DNS گیمینگ آی‌پی خودش را در آن ثبت می‌کند تا حالا روی یک آی‌پی خالی و بدون قفل بود و مرورگر می‌نوشت «Not secure». حالا در صفحهٔ Gaming DNS می‌شود برایش یک دامنه گذاشت و با یک دکمه گواهی رایگان HTTPS گرفت؛ بعد از آن لینک همهٔ مشتری‌ها روی همان دامنه و با قفل است و گواهی خودش تمدید می‌شود.
+> In short: the page on which a customer of the gaming DNS registers his address was plain HTTP on a bare address ("Not secure"). The Gaming DNS page can now give it a name of yours and, with one button, a free HTTPS certificate; after that every customer's link is on that name with a lock, and the certificate renews itself.
+
+The owner, 2026-12-23, with a picture of the page ("Not secure"): "put it on this domain and make it secure".
+
+- **The name.** `page_host` of the document `gamedns` (`PUT /api/gamedns {"page_host": "dns.example.com"}`, button "Name of the page"): a name whose A record points to a node, not behind a proxy - the page must see the address a customer comes from.
+- **The certificate.** `POST /api/gamedns/cert` (button "Get a certificate", which says what it means: an account with Let's Encrypt, its Subscriber Agreement, the name in the public lists of certificates). A small ACME client of the panel's own (`services/acme_min.py`: http-01 only, the standard library and `cryptography`) asks for it; the proof goes into the documents of the nodes for those seconds and a node answers it on plain HTTP. The chain, its key and the key of the account are kept in `gdns_tls.json` beside the database (readable by the panel alone); the job writes `tls.pem` to every node that does not have this one, and asks for a new certificate by itself a month before the end.
+- **On the node** (`gamedns_node.py`): the port 443 it already listens on now ends TLS itself for the page's own name and for nothing else - for anybody, under the same limits as the page on plain HTTP; a game's name is carried as before and only for a registered address. Plain HTTP answers the proof and sends a visitor of the page to `https://name/…`. Every answer of the page forbids being shown in a frame and sending its address on as a referrer (a customer's key is in it); over TLS it carries HSTS.
+- A customer's link is `https://name/k/…` as soon as the certificate of the page's current name is here, and the bare `http://address/k/…` until then; old links keep working (they are sent on).
+
 ## 1.69.379 - Gaming DNS: what the shop bot sold is read on the server the bot really runs on
 
 > به زبان ساده: هر کاربر ربات حالا می‌تواند چند اشتراک DNS گیمینگ داشته باشد (برای دستگاه دیگر یا برای مشتری‌های یک همکار) و panel هر کدام را یک مشتری جدا می‌بیند. همچنین panel خریدهای DNS گیمینگ را از جایی می‌خواند که در بخش Shop bot نوشته شده بود، و آن‌جا یک نسخهٔ قدیمی ربات است نه ربات اصلی؛ برای همین خرید ربات به panel نمی‌رسید. حالا وقتی «Shop bot» را روشن می‌کنید، می‌پرسد ربات روی کدام سرور است و از همان سرور می‌خواند.

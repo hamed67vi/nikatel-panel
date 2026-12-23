@@ -1816,7 +1816,7 @@ if [ '@MODE@' = on ]; then systemctl enable --now nikatel-rps.service >/dev/null
     # the GAMING DNS (services/gamedns.py, 1.69.373). `gdns_put`: ONE of its four files into /etc/nikatel-gdns (the program, the customer's page, the document of a node, the settings of an exit), readable by
     # root only (the document holds the hashes of the customers' keys), written beside and moved so the service never reads half a file. "WROTE <file>".
     "gdns_put": (r"""set -e; umask 077; mkdir -p /etc/nikatel-gdns; echo '@B64@' | base64 -d > '/etc/nikatel-gdns/@FILE@.nikatel-tmp'; mv -f '/etc/nikatel-gdns/@FILE@.nikatel-tmp' '/etc/nikatel-gdns/@FILE@'; echo "WROTE @FILE@"
-""", {"FILE": r"^(node\.py|page\.html|state\.json|exit\.json)$", "B64": _B64}),
+""", {"FILE": r"^(node\.py|page\.html|state\.json|exit\.json|tls\.pem)$", "B64": _B64}),
 
     # `gdns_unit`: the service of the node (on an Iran server: DNS on 53, the games on 80 and 443 of its own address) or of the exit (abroad: one port on the inner address of a link), written, enabled and
     # (re)started. It may write nothing but its own state and run folders. "GDNS_UNIT <role> <active|...>".

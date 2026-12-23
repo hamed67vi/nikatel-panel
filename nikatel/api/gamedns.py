@@ -16,6 +16,7 @@ class ConfIn(BaseModel):
     direct: list[str] | None = Field(None, max_length=2000)            # names under a listed name that are left alone (the big downloads)
     upstream: list[str] | None = Field(None, max_length=8)             # the resolvers a node asks for every other name
     always: list[str] | None = Field(None, max_length=8)               # addresses that are always let in (for a test)
+    page_host: str | None = Field(None, max_length=253)                # the name of the customers' page ("" = the bare address of the first node)
     bot_server: int | None = Field(None, ge=0)                         # the server of the panel the shop bot runs on (0: the host of the Shop bot section)
     bot_db: str | None = Field(None, pattern=r"^[A-Za-z0-9_]{1,40}$")   # the name of its database there
     bot: bool | None = None                                            # true: the customers the shop bot sold (its table gdns_subs) are taken in every half minute
@@ -65,7 +66,13 @@ def gamedns_state():
 @router.put("/gamedns")
 def gamedns_put(body: ConfIn):
     """The switch, the names of the games, the names left alone, the resolvers. The nodes get it within half a minute."""
-    return {"ok": True, **_do(gamedns.configure, body.on, body.names, body.direct, body.upstream, body.always, body.bot, body.bot_server, body.bot_db)}
+    return {"ok": True, **_do(gamedns.configure, body.on, body.names, body.direct, body.upstream, body.always, body.bot, body.bot_server, body.bot_db, body.page_host)}
+
+
+@router.post("/gamedns/cert")
+def gamedns_cert():
+    """Ask Let's Encrypt for a certificate of the page's name (the name must point to a node). It takes half a minute beside this call: `cert` of the state says how it went."""
+    return {"ok": True, **_do(gamedns.cert_start)}
 
 
 @router.post("/gamedns/nodes")

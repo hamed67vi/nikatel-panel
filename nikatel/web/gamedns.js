@@ -1,6 +1,6 @@
 /* The Gaming DNS page (1.69.373; the owner, 2026-12-22: "build it, and build a management page for it in the monitor panel too"): the nodes (an Iran server that answers the customers + the foreign
    server it leaves through), the customers (a personal link each, on which a customer registers the address of his own line), and the names of the games.
-   Routes used: GET|PUT /api/gamedns, POST /api/gamedns/nodes, DELETE /api/gamedns/nodes/{id}, POST /api/gamedns/customers, PUT|DELETE /api/gamedns/customers/{id}, GET /api/servers.
+   Routes used: GET|PUT /api/gamedns, POST /api/gamedns/cert, POST /api/gamedns/nodes, DELETE /api/gamedns/nodes/{id}, POST /api/gamedns/customers, PUT|DELETE /api/gamedns/customers/{id}, GET /api/servers.
    Uses the helpers of app.js: $, api, esc, toast, gconfirm, showModal, hideModal, refresh, PAGES, state. */
 const gd = {d: null, servers: [], q: ""};
 const gdErr = e => toast("✕ " + e.message, "bad");
@@ -28,7 +28,8 @@ function gdNodes(d) {
     <td><button class="sm" onclick="gdNodeAgain(${n.server_id}, ${n.exit_server_id})" title="Write the program and its files on this server and its exit again">Install again</button> <button class="sm" onclick="gdNodeRemove(${n.server_id})">Remove</button></td></tr>`).join("");
   return `<div class="card"><h3>Nodes<span class="sp"></span><button class="sm" onclick="gdOnOff()" title="Off: no customer is let in; the nodes keep running">${d.on ? "Service is on" : "Service is OFF"}</button><button class="sm" onclick="gdNodeAdd()">＋ Add node</button></h3>
     ${d.nodes.length ? `<table class="tbl"><colgroup><col style="width:27%"><col style="width:12%"><col style="width:15%"><col style="width:12%"><col style="width:9%"><col style="width:8%"><col style="width:17%"></colgroup><thead><tr><th>Iran server</th><th>Leaves through</th><th>State</th><th>Questions</th><th>Carried</th><th>Traffic</th><th></th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="mut">The customers type these addresses as their DNS: <b class="num">${d.dns.map(esc).join(" , ")}</b></div>`
+      <div class="mut">The customers type these addresses as their DNS: <b class="num">${d.dns.map(esc).join(" , ")}</b></div>
+      <div class="mut" style="margin-top:6px">The customers' page: <b class="num">${esc(d.cert.ready ? "https://" + d.page_host : "http://" + (d.dns[0] || ""))}</b> ${gdCert(d)} <button class="sm" onclick="gdPage2()">Name of the page</button>${d.page_host ? ` <button class="sm" onclick="gdCertAsk()"${d.cert.state === "working" ? " disabled" : ""}>${d.cert.ready ? "Renew the certificate" : "Get a certificate"}</button>` : ""}</div>`
     : `<div class="mut">No node yet. A node is an Iran server that answers the customers and a foreign server it has a tunnel with, through which the games are reached. Nothing runs until you add one.</div>`}</div>`;
 }
 
@@ -95,6 +96,26 @@ window.gdNodeAdd = () => {
     <label style="display:block;margin:8px 0">Iran server<select id="gd-ir">${opt("iran")}</select></label>
     <label style="display:block;margin:8px 0">Leaves through<select id="gd-ex">${opt("foreign")}</select></label>
     <div class="row"><span class="sp"></span><button onclick="gdNodeSave()">Install</button></div>`);
+};
+
+function gdCert(d) {
+  if (d.cert.state === "working") return `<span class="pill">asking for a certificate…</span>`;
+  if (d.cert.state === "failed") return `<span class="pill err" title="${esc(d.cert.text)}">no certificate: ${esc(d.cert.text.length > 60 ? d.cert.text.slice(0, 58) + "…" : d.cert.text)}</span>`;
+  if (d.cert.ready) return `<span class="pill ok" title="On the nodes that show it; asked for again by itself a month before its end">certificate until ${esc(gdDay(d.cert.not_after))}</span>`;
+  return d.page_host ? `<span class="pill">${esc(d.page_host)}: no certificate yet</span>` : `<span class="pill">plain HTTP on a bare address</span>`;
+}
+
+window.gdPage2 = () => showModal("<b>Name of the customers' page</b>", `<div class="mut">A name of yours that points (an A record, not behind a proxy) to the address of a node. With a certificate, every customer's link becomes https://name/k/… and plain HTTP only shows the way there. Empty: back to the bare address.</div>
+    <label style="display:block;margin:8px 0">Name<input id="gd-ph" placeholder="dns.example.com" value="${esc(gd.d.page_host || "")}"></label>
+    <div class="row"><span class="sp"></span><button onclick="gdPageSave()">Save</button></div>`);
+
+window.gdPageSave = async () => {
+  try { await gdSend("/api/gamedns", "PUT", {page_host: $("#gd-ph").value.trim()}); hideModal(); toast("✓ Saved", "ok"); refresh(); } catch (e) { gdErr(e); }
+};
+
+window.gdCertAsk = async () => {
+  if (!await gconfirm(`Ask Let's Encrypt for a free certificate of ${gd.d.page_host}? The panel keeps an account with Let's Encrypt for it and accepts its Subscriber Agreement; the name appears in the public lists of certificates. It is asked for again by itself before it ends.`)) return;
+  try { await gdSend("/api/gamedns/cert", "POST", {}); toast("Asking for the certificate: half a minute…"); refresh(); } catch (e) { gdErr(e); }
 };
 
 window.gdNodeSave = () => gdNodeAgain(Number($("#gd-ir").value), Number($("#gd-ex").value));
