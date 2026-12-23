@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.69.382 - Gaming DNS: the empty list of addresses says what it costs
+
+The owner, with a picture of the customers' page («هنوز آی‌پی‌ای ثبت نشده است»): «تا آی‌پی‌ت رو ثبت نکنی، DNS اصلاً کار نمی‌کنه و بازی باز نمی‌شه. اینو بنویس به جاش با یه رنگ دیگه».
+
+- While no address is registered, the box of the list reads exactly that sentence, bold, in the warning colour of the page (amber) with a border of the same colour.
+
 ## 1.69.381 - Gaming DNS: the customer takes a registered address away or replaces it; a fuller page
 
 The owner, with a picture of the customers' page: «اینجا نمیشه آی پی رو حذف یا تغییر داد / این صفحه رو خیلی کاملتر بساز».
