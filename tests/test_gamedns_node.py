@@ -185,6 +185,7 @@ def test_a_full_customer_replaces_his_oldest_address_and_the_page_says_so(book):
     assert page.count("آموزش وارد کردن DNS") == 2 and "راه‌اندازی" not in page and "نحوه فعالسازی" not in page          # the owner's own words for that part, on its button and its heading
     assert 'rel="icon"' in page and "backdrop-filter" in page and "prefers-reduced-motion" in page and "function art(" in page          # its own icon, glass, still for who asks for it, a picture behind it
     assert g._mine({"id": 8}, "198.51.100.1")["art"] == []
+    assert '"PRIMARY" : "SECONDARY"' in page and "DNS اصلی" not in page and "PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم" in page          # the two addresses by the names a device shows
     assert page.count("<details>") >= 8 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
 
 

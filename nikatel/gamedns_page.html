@@ -65,7 +65,9 @@ button.del.sure{color:#fff;background:linear-gradient(180deg,#ff7d92,#d81f49);bo
 .mine .none{justify-content:center;text-align:center;color:var(--warn);border-color:var(--warn);font-size:15px;font-weight:700;border-style:dashed}
 .dns{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .dns .one{padding:12px 14px}
-.dns b{display:block;font-size:13px;color:var(--mut);font-weight:500}
+.dns b{display:block;direction:ltr;text-align:left;font:700 13px/2 Unbounded,ui-monospace,monospace;letter-spacing:1.5px}
+.dns b.p1{color:#5fe6cf}
+.dns b.p2{color:#ffd08a}
 .addr{display:flex;align-items:center;justify-content:space-between;gap:8px;direction:ltr}
 .addr span{font:700 17px Unbounded,ui-monospace,Consolas,monospace}
 .locked{opacity:.45;filter:blur(3px);pointer-events:none}
@@ -118,13 +120,13 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     <h2><span>آموزش وارد کردن DNS</span></h2>
     <ol class="steps">
       <li>فیلترشکن را خاموش کنید و آی‌پی را ثبت کنید.</li>
-      <li>در تنظیمات شبکهٔ دستگاه، DNS را دستی کنید: «اصلی» در خانهٔ اول و «پشتیبان» در خانهٔ دوم.</li>
+      <li>در تنظیمات شبکهٔ دستگاه، DNS را دستی کنید: PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم.</li>
       <li>دستگاه را یک بار از شبکه جدا و دوباره وصل کنید.</li>
     </ol>
     <details><summary>پلی‌استیشن ۵</summary><p><span class="en">Settings › Network › Settings › Set Up Internet Connection</span></p><p>روی شبکهٔ خودتان دکمهٔ Options را بزنید، <span class="en">Advanced Settings › DNS Settings › Manual</span> را انتخاب کنید و دو خانهٔ <span class="en">Primary DNS</span> و <span class="en">Secondary DNS</span> را پر کنید.</p></details>
     <details><summary>پلی‌استیشن ۴</summary><p><span class="en">Settings › Network › Set Up Internet Connection › Custom</span></p><p>مرحله‌ها را روی حالت خودکار رد کنید تا به <span class="en">DNS Settings</span> برسید؛ آنجا <span class="en">Manual</span> را بزنید و دو آدرس را وارد کنید.</p></details>
-    <details><summary>ایکس‌باکس</summary><p><span class="en">Settings › General › Network settings › Advanced settings › DNS settings › Manual</span></p><p>اول آدرس اصلی و بعد آدرس پشتیبان را وارد کنید.</p></details>
-    <details><summary>ویندوز</summary><p><span class="en">Settings › Network &amp; Internet › Wi-Fi / Ethernet › DNS server assignment › Edit › Manual › IPv4</span></p><p>آدرس اصلی را در <span class="en">Preferred DNS</span> و پشتیبان را در <span class="en">Alternate DNS</span> بگذارید.</p></details>
+    <details><summary>ایکس‌باکس</summary><p><span class="en">Settings › General › Network settings › Advanced settings › DNS settings › Manual</span></p><p>اول PRIMARY و بعد SECONDARY را وارد کنید.</p></details>
+    <details><summary>ویندوز</summary><p><span class="en">Settings › Network &amp; Internet › Wi-Fi / Ethernet › DNS server assignment › Edit › Manual › IPv4</span></p><p>PRIMARY را در <span class="en">Preferred DNS</span> و SECONDARY را در <span class="en">Alternate DNS</span> بگذارید.</p></details>
     <details><summary>مودم (برای همهٔ دستگاه‌های خانه)</summary><p>وارد صفحهٔ تنظیمات مودم شوید و در بخش <span class="en">LAN</span> یا <span class="en">DHCP</span> دو خانهٔ DNS را با آدرس‌های بالا پر کنید، بعد مودم را ذخیره کنید و دستگاه‌ها را دوباره وصل کنید.</p></details>
   </div>
 
@@ -238,7 +240,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
       c.onclick = function () { if (navigator.clipboard) navigator.clipboard.writeText(ip).then(function () { c.textContent = "کپی شد"; setTimeout(function () { c.textContent = "کپی"; }, 1500); }); };
       a.appendChild(el("span", "", ip)); a.appendChild(c);
-      one.appendChild(el("b", "", i === 0 ? "DNS اصلی" : "DNS پشتیبان " + (i > 1 ? i : ""))); one.appendChild(a); $("dns").appendChild(one);
+      one.appendChild(el("b", i === 0 ? "p1" : "p2", i === 0 ? "PRIMARY" : "SECONDARY" + (i > 1 ? " " + i : ""))); one.appendChild(a); $("dns").appendChild(one);
     });
 
     $("facts").innerHTML = "";

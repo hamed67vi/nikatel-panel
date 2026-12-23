@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.69.387 - Gaming DNS: the two addresses are called PRIMARY and SECONDARY
+
+The owner, with a picture of the two words as a device shows them: «توی توضیحات و تو بات و سایت اینطوری اسم بزار».
+
+- On the customers' page the two boxes read PRIMARY (teal) and SECONDARY (sand), and the steps and the device guides use the same two words. The bot says the same since the same day.
+
 ## 1.69.386 - Gaming DNS: the middle part of the customers' page is "آموزش وارد کردن DNS"
 
 The owner, with a picture of the middle button of the new menu («نحوه فعالسازی DNS»): «اینم بشه آموزش وارد کردن DNS».
