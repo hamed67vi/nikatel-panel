@@ -145,6 +145,44 @@ def test_an_address_of_another_customer_or_a_private_one_is_refused(book):
     assert book.ips[7] == ["198.51.100.7"]
 
 
+def test_a_customer_takes_an_address_of_his_away_and_only_his_own(book):
+    call = lambda path, key, peer, **more: g.page_call("POST", path, json.dumps({"key": key, **more}).encode(), peer)
+    assert call("/gdns/register", "key-of-eight", "198.51.100.50")[1]["ips"] == ["198.51.100.50"]
+    code, d = call("/gdns/remove", "key-of-eight", "198.51.100.77", ip="198.51.100.7")          # the address of another customer: nothing happens
+    assert code == 200 and d["ips"] == ["198.51.100.50"] and book.allowed("198.51.100.7") and book.ips[7] == ["198.51.100.7"]
+    code, d = call("/gdns/remove", "key-of-eight", "198.51.100.77", ip="198.51.100.50")          # his own, from another line (the old one is gone: that is why he removes it)
+    assert code == 200 and d["ips"] == [] and not d["registered"] and not book.allowed("198.51.100.50")
+    assert book.local[-1]["del"] == 1 and book.local[-1]["ip"] == "198.51.100.50" and book.local[-1]["t"] > book.local[-2]["t"]
+    lines = [json.loads(ln) for ln in (__import__("pathlib").Path(g.VAR) / "reg.jsonl").read_text().splitlines()]
+    assert [(r["ip"], r.get("del", 0)) for r in lines] == [("198.51.100.50", 0), ("198.51.100.50", 1)]          # kept for the panel, like a registration
+    assert call("/gdns/remove", "guess", "198.51.100.77", ip="198.51.100.7")[0] == 403 and book.allowed("198.51.100.7")
+    assert call("/gdns/remove", "key-of-eight", "198.51.100.77")[1]["ok"] is True          # no address named: nothing to do
+
+
+def test_what_was_taken_away_stays_away_until_the_panel_has_read_it_and_after(book):
+    book.register(8, "198.51.100.60", now=2000)
+    gone = book.forget(8, "198.51.100.60", now=2001)
+    s = _state()
+    s["customers"][1]["ips"] = ["198.51.100.60"]          # a state the panel wrote after the registration and before it read the removal
+    s["reg_seen"] = 2000
+    book.load(s)
+    assert book.local == [gone] and not book.allowed("198.51.100.60") and book.ips[8] == []
+    book.load(_state(reg_seen=gone["t"]))          # the panel has taken it in: its own list says the same
+    assert book.local == [] and not book.allowed("198.51.100.60")
+    book.register(8, "198.51.100.60", now=2005)          # he may register it again
+    assert book.allowed("198.51.100.60")
+
+
+def test_a_full_customer_replaces_his_oldest_address_and_the_page_says_so(book):
+    reg = lambda peer: g.page_call("POST", "/gdns/register", json.dumps({"key": "key-of-eight"}).encode(), peer)[1]
+    assert reg("198.51.100.61")["ips"] == ["198.51.100.61"]
+    d = reg("198.51.100.62")          # he may have one: the new line takes the place of the old one
+    assert d["ips"] == ["198.51.100.62"] and d["registered"] and d["max"] == 1 and not book.allowed("198.51.100.61")
+    page = g.__loader__.get_data(g.__file__.replace("gamedns_node.py", "gamedns_page.html")).decode()
+    assert "/gdns/remove" in page and "جایگزین کردن با آی‌پی فعلی" in page and "آی‌پی‌های ثبت‌شده" in page and "مطمئنید" in page
+    assert page.count("<details>") >= 8 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
+
+
 def test_only_the_address_a_customer_comes_from_is_registered_never_one_he_names(book):
     code, _ = g.page_call("POST", "/gdns/register", json.dumps({"key": "key-of-eight", "ip": "198.51.100.99"}).encode(), "198.51.100.43")
     assert code == 200 and book.ips[8] == ["198.51.100.43"] and not book.allowed("198.51.100.99")          # (else one key would open the DNS for a stranger's address)

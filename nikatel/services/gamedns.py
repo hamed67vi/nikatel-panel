@@ -125,7 +125,7 @@ def parse_look(text: str) -> dict:
                 out["stats"] = d
             elif (kind == "GDNS_REG" and isinstance(d, dict) and isinstance(d.get("t"), (int, float)) and math.isfinite(d["t"]) and 0 < d["t"] < _now() + 300 and isinstance(d.get("id"), int)
                   and public_v4(str(d.get("ip")))):          # (a moment far ahead would hold back every later registration of that node: it is not taken)
-                out["regs"].append({"t": float(d["t"]), "id": d["id"], "ip": str(d["ip"])})
+                out["regs"].append({"t": float(d["t"]), "id": d["id"], "ip": str(d["ip"]), **({"del": 1} if d.get("del") else {})})          # ("del": he took that address away on his page)
         elif kind == "GDNS_LINK":
             parts = rest.split()
 
@@ -137,7 +137,7 @@ def parse_look(text: str) -> dict:
 
 def apply_regs(customers: list[dict], regs: list[dict]) -> bool:
     """Pure: the registrations of the nodes, oldest first, into the customers (changed in place). An address belongs to ONE customer, and a customer keeps the newest `max` of his - exactly what the node
-    itself did when it let him in. True when something changed."""
+    itself did when it let him in. One marked "del" takes that address away from him. True when something changed."""
     changed = False
     by_id = {int(c["id"]): c for c in customers}
 
@@ -148,6 +148,13 @@ def apply_regs(customers: list[dict], regs: list[dict]) -> bool:
             continue
 
         mine = c.setdefault("ips", [])
+
+        if r.get("del"):          # taken away by the customer himself: only from his own
+            if r["ip"] in mine:
+                mine.remove(r["ip"])
+                changed = True
+
+            continue
 
         if mine and mine[-1] == r["ip"] and not any(r["ip"] in (o.get("ips") or []) for o in customers if o is not c):
             continue          # already his newest one

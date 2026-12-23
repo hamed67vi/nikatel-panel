@@ -12,6 +12,8 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 Vazirmatn,"Segoe UI",Tahoma,sans-serif}
 main{max-width:760px;margin:0 auto;padding:22px 16px 60px}
 h1{font-size:22px;margin:8px 0 2px}
+h2{font-size:16px;margin:0 0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px}
+h2 small{font-weight:500;font-size:13px;color:var(--mut)}
 .sub{color:var(--mut);margin:0 0 18px;font-size:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:18px;margin-bottom:16px}
 .ipbox{text-align:center;padding:10px 0 4px}
@@ -24,45 +26,77 @@ h1{font-size:22px;margin:8px 0 2px}
 button{font:inherit;border:0;border-radius:12px;cursor:pointer;color:#fff;background:linear-gradient(90deg,var(--acc),var(--acc2));padding:12px 18px;font-weight:700}
 button.big{width:100%;font-size:17px;padding:14px}
 button:disabled{opacity:.55;cursor:default}
-.row{display:flex;gap:8px;margin-top:12px}
-input{flex:1;min-width:0;font:15px ui-monospace,Consolas,monospace;direction:ltr;text-align:center;border-radius:12px;border:1px solid var(--line);background:transparent;color:var(--ink);padding:11px}
+button.line{padding:6px 12px;font-size:13px;font-weight:500;background:transparent;color:var(--acc);border:1px solid var(--line)}
+button.del{color:var(--bad)}
+button.del.sure{background:var(--bad);border-color:var(--bad);color:#fff}
 .hint{color:var(--mut);font-size:13px;margin:8px 2px 0}
+.mine{margin:0;padding:0;list-style:none}
+.mine li{display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-top:8px}
+.mine .a{direction:ltr;font:700 17px ui-monospace,Consolas,monospace}
+.mine .tag{font-size:12px;color:var(--ok);border:1px solid var(--ok);border-radius:999px;padding:1px 9px;margin-inline-start:8px;white-space:nowrap}
+.mine .none{justify-content:center;color:var(--mut);font-size:14px;border-style:dashed}
 .dns{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media (max-width:560px){.dns{grid-template-columns:1fr}}
+@media (max-width:560px){.dns{grid-template-columns:1fr}.ip{font-size:25px}}
 .dns .one{border:1px solid var(--line);border-radius:14px;padding:12px}
 .dns b{display:block;font-size:13px;color:var(--mut);font-weight:500}
 .addr{display:flex;align-items:center;justify-content:space-between;gap:8px;direction:ltr}
 .addr span{font:700 19px ui-monospace,Consolas,monospace}
-.addr button{padding:6px 12px;font-size:13px;font-weight:500;background:transparent;color:var(--acc);border:1px solid var(--line)}
 .locked{opacity:.45;filter:blur(2px);pointer-events:none}
-.list{margin:6px 0 0;padding:0;list-style:none;direction:ltr;text-align:center;font:14px ui-monospace,Consolas,monospace;color:var(--mut)}
+.facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.facts span{border:1px solid var(--line);border-radius:999px;padding:3px 12px;font-size:13px;color:var(--mut)}
+.facts span.low{color:var(--warn);border-color:var(--warn)}
 .steps{color:var(--mut);font-size:14px;margin:0;padding-inline-start:20px}
+details{border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin-top:8px}
+summary{cursor:pointer;font-weight:700;font-size:15px}
+details p,details ol{color:var(--mut);font-size:14px;margin:8px 0 2px}
+details ol{padding-inline-start:20px}
+.en{direction:ltr;unicode-bidi:isolate;font-size:13px}
 </style>
 </head>
 <body>
 <main>
   <h1>DNS گیمینگ</h1>
-  <p class="sub" id="who">برای استفاده، آی‌پی اینترنت خودتان را ثبت کنید و بعد دو آدرس DNS را در دستگاه بگذارید.</p>
+  <p class="sub" id="who">آی‌پی اینترنت خودتان را ثبت کنید و بعد آدرس DNS را در دستگاه بگذارید.</p>
 
   <div class="card">
     <div class="ipbox"><small>آی‌پی فعلی شما</small><div class="ip" id="ip">…</div></div>
     <div class="state warn" id="state">در حال بررسی…</div>
     <button class="big" id="reg" disabled>ثبت آی‌پی فعلی</button>
-    <p class="hint">اگر فیلترشکن روشن است، اول آن را خاموش کنید؛ آی‌پی باید آی‌پی اینترنت خودتان باشد. با عوض‌شدن آی‌پی مودم، دوباره همین صفحه را باز کنید و ثبت را بزنید.</p>
-    <ul class="list" id="ips"></ul>
+    <p class="hint" id="reghint">اگر فیلترشکن روشن است، اول آن را خاموش کنید؛ آی‌پی باید آی‌پی اینترنت خودتان باشد.</p>
   </div>
 
   <div class="card">
+    <h2><span>آی‌پی‌های ثبت‌شده</span><small id="count"></small></h2>
+    <ul class="mine" id="ips"></ul>
+    <p class="hint"><b>تغییر آی‌پی:</b> با اینترنت تازه همین صفحه را باز کنید و دکمهٔ ثبت را بزنید؛ اگر جا نباشد، قدیمی‌ترین آی‌پی خودکار کنار می‌رود. <b>حذف:</b> دکمهٔ «حذف» کنار هر آی‌پی، DNS را برای آن اینترنت می‌بندد.</p>
+  </div>
+
+  <div class="card">
+    <h2><span>آدرس‌های DNS</span></h2>
     <div class="dns locked" id="dns"></div>
-    <p class="hint" id="until"></p>
+    <div class="facts" id="facts"></div>
   </div>
 
   <div class="card">
+    <h2><span>راه‌اندازی</span></h2>
     <ol class="steps">
-      <li>آی‌پی را ثبت کنید.</li>
-      <li>در تنظیمات شبکهٔ کنسول، کامپیوتر یا مودم، DNS را دستی کنید و دو آدرس بالا را بگذارید.</li>
+      <li>فیلترشکن را خاموش کنید و آی‌پی را ثبت کنید.</li>
+      <li>در تنظیمات شبکهٔ دستگاه، DNS را دستی کنید: «اصلی» در خانهٔ اول و «پشتیبان» در خانهٔ دوم.</li>
       <li>دستگاه را یک بار از شبکه جدا و دوباره وصل کنید.</li>
     </ol>
+    <details><summary>پلی‌استیشن ۵</summary><p><span class="en">Settings › Network › Settings › Set Up Internet Connection</span></p><p>روی شبکهٔ خودتان دکمهٔ Options را بزنید، <span class="en">Advanced Settings › DNS Settings › Manual</span> را انتخاب کنید و دو خانهٔ <span class="en">Primary DNS</span> و <span class="en">Secondary DNS</span> را پر کنید.</p></details>
+    <details><summary>پلی‌استیشن ۴</summary><p><span class="en">Settings › Network › Set Up Internet Connection › Custom</span></p><p>مرحله‌ها را روی حالت خودکار رد کنید تا به <span class="en">DNS Settings</span> برسید؛ آنجا <span class="en">Manual</span> را بزنید و دو آدرس را وارد کنید.</p></details>
+    <details><summary>ایکس‌باکس</summary><p><span class="en">Settings › General › Network settings › Advanced settings › DNS settings › Manual</span></p><p>اول آدرس اصلی و بعد آدرس پشتیبان را وارد کنید.</p></details>
+    <details><summary>ویندوز</summary><p><span class="en">Settings › Network &amp; Internet › Wi-Fi / Ethernet › DNS server assignment › Edit › Manual › IPv4</span></p><p>آدرس اصلی را در <span class="en">Preferred DNS</span> و پشتیبان را در <span class="en">Alternate DNS</span> بگذارید.</p></details>
+    <details><summary>مودم (برای همهٔ دستگاه‌های خانه)</summary><p>وارد صفحهٔ تنظیمات مودم شوید و در بخش <span class="en">LAN</span> یا <span class="en">DHCP</span> دو خانهٔ DNS را با آدرس‌های بالا پر کنید، بعد مودم را ذخیره کنید و دستگاه‌ها را دوباره وصل کنید.</p></details>
+  </div>
+
+  <div class="card">
+    <h2><span>اگر کار نکرد</span></h2>
+    <details><summary>بازی باز نمی‌شود</summary><p>اول بالای همین صفحه را نگاه کنید: باید نوشته باشد آی‌پی شما ثبت است. اگر ثبت نیست، آی‌پی اینترنت شما عوض شده است؛ دکمهٔ ثبت را بزنید و دستگاه را دوباره به شبکه وصل کنید.</p></details>
+    <details><summary>آی‌پی من مدام عوض می‌شود</summary><p>با خاموش و روشن شدن مودم، آی‌پی بیشتر اینترنت‌ها عوض می‌شود. هر بار همین صفحه را باز کنید و ثبت را بزنید؛ لازم نیست تنظیمات دستگاه را عوض کنید.</p></details>
+    <details><summary>می‌نویسد این آی‌پی برای اشتراک دیگری ثبت شده است</summary><p>همین اینترنت قبلاً با یک اشتراک دیگر ثبت شده است. با همان اشتراک آن را حذف کنید، یا به پشتیبانی پیام بدهید.</p></details>
+    <details><summary>آی‌پی نشان‌داده‌شده مال من نیست</summary><p>فیلترشکن یا پروکسی روشن است. آن را خاموش کنید و صفحه را دوباره باز کنید.</p></details>
   </div>
 </main>
 <script>
@@ -77,6 +111,8 @@ input{flex:1;min-width:0;font:15px ui-monospace,Consolas,monospace;direction:ltr
 
   function state(cls, text) { $("state").className = "state " + cls; $("state").textContent = text; }
 
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+
   var WHY = {key: "این لینک معتبر نیست یا اشتراک تمام شده است.", address: "این آی‌پی درست نیست.", taken: "این آی‌پی برای اشتراک دیگری ثبت شده است.", slow: "چند لحظه صبر کنید و دوباره بزنید.", bad: "درخواست درست نبود."};
 
   function draw(d) {
@@ -88,22 +124,63 @@ input{flex:1;min-width:0;font:15px ui-monospace,Consolas,monospace;direction:ltr
       return;
     }
 
-    $("reg").disabled = false;
+    var ips = d.ips || [], full = ips.length >= d.max;
+
     $("who").textContent = "اشتراک شما: تا " + d.max + " آی‌پی هم‌زمان";
-    state(d.registered ? "ok" : "warn", d.registered ? "آی‌پی شما ثبت است و DNS برایتان فعال است." : "آی‌پی شما ثبت نشده است؛ برای فعال‌شدن DNS ثبت کنید.");
+    $("reg").disabled = !!d.registered;
+    $("reg").textContent = d.registered ? "آی‌پی فعلی شما ثبت است" : (full ? "جایگزین کردن با آی‌پی فعلی" : "ثبت آی‌پی فعلی");
+    $("reghint").textContent = d.registered ? "اگر آی‌پی اینترنت شما عوض شد، دوباره همین صفحه را باز کنید و ثبت را بزنید."
+      : (full ? "جای خالی ندارید: با ثبت آی‌پی فعلی، قدیمی‌ترین آی‌پی ثبت‌شده کنار می‌رود." : "اگر فیلترشکن روشن است، اول آن را خاموش کنید؛ آی‌پی باید آی‌پی اینترنت خودتان باشد.");
+    state(d.registered ? "ok" : "warn", d.registered ? "آی‌پی شما ثبت است و DNS برایتان فعال است." : (ips.length ? "این اینترنت ثبت نیست؛ آی‌پی ثبت‌شدهٔ شما چیز دیگری است." : "آی‌پی شما ثبت نشده است؛ برای فعال‌شدن DNS ثبت کنید."));
+
+    $("count").textContent = ips.length + " از " + d.max;
     $("ips").innerHTML = "";
-    (d.ips || []).forEach(function (ip) { var li = document.createElement("li"); li.textContent = ip; $("ips").appendChild(li); });
-    $("dns").className = "dns" + (d.registered || (d.ips || []).length ? "" : " locked");
+
+    if (!ips.length) $("ips").appendChild(el("li", "none", "هنوز آی‌پی‌ای ثبت نشده است."));
+
+    ips.forEach(function (ip) {
+      var li = el("li"), left = el("span"), b = el("button", "line del", "حذف"), armed = null;
+
+      left.appendChild(el("span", "a", ip));
+      if (ip === d.ip) left.appendChild(el("span", "tag", "همین اینترنت"));
+
+      b.onclick = function () {
+        if (busy) return;
+
+        if (!armed) {          // the first tap asks, the second one does it
+          b.className = "line del sure"; b.textContent = "مطمئنید؟ حذف شود";
+          armed = setTimeout(function () { armed = null; b.className = "line del"; b.textContent = "حذف"; }, 4000);
+          return;
+        }
+
+        clearTimeout(armed); busy = true; b.disabled = true;
+        state("warn", "در حال حذف آی‌پی…");
+        call("/gdns/remove", {key: key, ip: ip}).then(draw, fail).then(function () { busy = false; });
+      };
+
+      li.appendChild(left); li.appendChild(b); $("ips").appendChild(li);
+    });
+
+    $("dns").className = "dns" + (ips.length ? "" : " locked");
     $("dns").innerHTML = "";
     (d.dns || []).forEach(function (ip, i) {
-      var one = document.createElement("div"), b = document.createElement("b"), a = document.createElement("div"), s = document.createElement("span"), c = document.createElement("button");
-      one.className = "one"; a.className = "addr";
-      b.textContent = i === 0 ? "DNS اصلی" : "DNS پشتیبان " + (i > 1 ? i : "");
-      s.textContent = ip; c.textContent = "کپی";
+      var one = el("div", "one"), a = el("div", "addr"), c = el("button", "line", "کپی");
+
       c.onclick = function () { if (navigator.clipboard) navigator.clipboard.writeText(ip).then(function () { c.textContent = "کپی شد"; setTimeout(function () { c.textContent = "کپی"; }, 1500); }); };
-      a.appendChild(s); a.appendChild(c); one.appendChild(b); one.appendChild(a); $("dns").appendChild(one);
+      a.appendChild(el("span", "", ip)); a.appendChild(c);
+      one.appendChild(el("b", "", i === 0 ? "DNS اصلی" : "DNS پشتیبان " + (i > 1 ? i : ""))); one.appendChild(a); $("dns").appendChild(one);
     });
-    $("until").textContent = d.until ? "اعتبار اشتراک تا " + new Date(d.until * 1000).toLocaleDateString("fa-IR") : "";
+
+    $("facts").innerHTML = "";
+
+    if (d.until) {
+      var days = Math.ceil((d.until * 1000 - Date.now()) / 86400000);
+
+      $("facts").appendChild(el("span", "", "اعتبار تا " + new Date(d.until * 1000).toLocaleDateString("fa-IR")));
+      $("facts").appendChild(el("span", days <= 3 ? "low" : "", days > 0 ? days.toLocaleString("fa-IR") + " روز مانده" : "امروز تمام می‌شود"));
+    }
+
+    $("facts").appendChild(el("span", "", "مصرف نامحدود"));
   }
 
   function fail() { state("bad", "ارتباط با سرور برقرار نشد؛ دوباره تلاش کنید."); }

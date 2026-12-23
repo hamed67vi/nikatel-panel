@@ -52,6 +52,11 @@ def test_registrations_go_into_the_customers_as_the_node_itself_let_them_in():
     assert cs[0]["ips"] == ["8.8.8.8", "9.9.9.9"]                                                   # oldest first, the newest two kept; an unknown customer is nobody
     assert gd.apply_regs(cs, [{"t": 4, "id": 2, "ip": "9.9.9.9"}]) is True and cs[0]["ips"] == ["8.8.8.8"] and cs[1]["ips"] == ["9.9.9.9"]          # an address belongs to one customer
     assert gd.apply_regs(cs, [{"t": 5, "id": 2, "ip": "9.9.9.9"}]) is False                       # the same again changes nothing
+    assert gd.apply_regs(cs, [{"t": 6, "id": 1, "ip": "9.9.9.9", "del": 1}]) is False and cs[1]["ips"] == ["9.9.9.9"]          # nobody takes away the address of another
+    assert gd.apply_regs(cs, [{"t": 8, "id": 2, "ip": "8.8.4.4"}, {"t": 7, "id": 2, "ip": "9.9.9.9", "del": 1}]) is True and cs[1]["ips"] == ["8.8.4.4"]          # taken away, then another one registered
+    assert gd.apply_regs(cs, [{"t": 9, "id": 2, "ip": "8.8.4.4", "del": 1}]) is True and cs[1]["ips"] == [] and gd.apply_regs(cs, [{"t": 10, "id": 2, "ip": "8.8.4.4", "del": 1}]) is False
+    look = gd.parse_look('GDNS_REG {"t": 10.5, "id": 3, "ip": "8.8.4.4", "del": 1}\nGDNS_REG {"t": 11, "id": 3, "ip": "8.8.4.4"}')
+    assert look["regs"] == [{"t": 10.5, "id": 3, "ip": "8.8.4.4", "del": 1}, {"t": 11.0, "id": 3, "ip": "8.8.4.4"}]
 
 
 def test_the_document_of_a_node_carries_hashes_not_keys_and_its_revision_follows_its_content():

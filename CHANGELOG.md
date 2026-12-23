@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.381 - Gaming DNS: the customer takes a registered address away or replaces it; a fuller page
+
+The owner, with a picture of the customers' page: «اینجا نمیشه آی پی رو حذف یا تغییر داد / این صفحه رو خیلی کاملتر بساز».
+
+- The page lists the registered addresses of the subscription ("n of max"), marks the one the customer comes from and has a "remove" button beside each (a second tap confirms).
+  A removed address gets no DNS answer from that moment; the removal is kept like a registration, so the panel and the other nodes learn it (`"del": 1` in a registration record).
+- New call `POST /gdns/remove {key, ip}`: only an address of that same subscription is taken away. Registering stays as it was: only the address the customer comes from.
+- Changing = registering from the new line: when the subscription is full the button reads "replace with the current address" and the page says the oldest one goes.
+- The page also shows the days left, how to set the DNS on PlayStation 5 / 4, Xbox, Windows and a modem, and what to do when it does not work.
+- Nothing changes for a node until the panel has pushed the new program and page to it (it does so by itself after the update).
+
 ## 1.69.380 - Gaming DNS: the customers' page under its own name, over HTTPS
 
 > به زبان ساده: صفحه‌ای که مشتری DNS گیمینگ آی‌پی خودش را در آن ثبت می‌کند تا حالا روی یک آی‌پی خالی و بدون قفل بود و مرورگر می‌نوشت «Not secure». حالا در صفحهٔ Gaming DNS می‌شود برایش یک دامنه گذاشت و با یک دکمه گواهی رایگان HTTPS گرفت؛ بعد از آن لینک همهٔ مشتری‌ها روی همان دامنه و با قفل است و گواهی خودش تمدید می‌شود.

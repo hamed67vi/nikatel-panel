@@ -174,7 +174,7 @@ class Book:
         self.ips: dict = {}            # customer id -> his addresses, oldest first
         self.keys: dict = {}           # hash of a key -> the customer
         self.until: dict = {}          # customer id -> the end of his time (0: none)
-        self.local: list = []          # [{"t", "id", "ip"}] registered here, not yet in the panel's state
+        self.local: list = []          # [{"t", "id", "ip"}] registered here (with "del": taken away here), not yet in the panel's state
         self.mtime = 0.0
 
     def load(self, state: dict) -> None:
@@ -211,6 +211,14 @@ class Book:
         if c is None:
             return
 
+        if r.get("del"):          # he took one of his own away
+            mine = self.ips.get(int(r["id"]), [])
+
+            if r["ip"] in mine:
+                mine.remove(r["ip"])
+
+            return
+
         for ips in self.ips.values():          # an address belongs to one customer
             if r["ip"] in ips:
                 ips.remove(r["ip"])
@@ -219,14 +227,24 @@ class Book:
         mine.append(r["ip"])
         del mine[:max(0, len(mine) - max(1, int(c.get("max") or 1)))]          # more than he may have: the oldest goes
 
-    def register(self, cid: int, ip: str, now: float | None = None) -> dict:
+    def _stamp(self, now: float | None = None) -> float:
+        """The moment of something done here: later than everything the panel has taken in and than everything kept here, also when the clock of the server stepped back - what the panel would pass
+        over is lost."""
         now = time.time() if now is None else now
-        # later than everything the panel has taken in and than everything kept here, also when the clock of the server stepped back: a registration the panel would pass over is a lost one
-        r = {"t": max(now, (self.local[-1]["t"] + 0.001) if self.local else 0.0, float(self.raw.get("reg_seen") or 0) + 0.001), "id": int(cid), "ip": ip}
+        return max(now, (self.local[-1]["t"] + 0.001) if self.local else 0.0, float(self.raw.get("reg_seen") or 0) + 0.001)
+
+    def _note(self, r: dict) -> dict:
         self.local.append(r)
         self._apply(r)
         self._index()
         return r
+
+    def register(self, cid: int, ip: str, now: float | None = None) -> dict:
+        return self._note({"t": self._stamp(now), "id": int(cid), "ip": ip})
+
+    def forget(self, cid: int, ip: str, now: float | None = None) -> dict:
+        """A customer takes one of his addresses away: from that moment it gets no answer. Kept like a registration, so the panel and the other nodes learn it."""
+        return self._note({"t": self._stamp(now), "id": int(cid), "ip": ip, "del": 1})
 
     def live(self, cid: int, now: float | None = None) -> bool:
         """Has this customer time left? Looked at when he comes: a document is only written when something changes, and the end of a time changes nothing in it."""
@@ -644,7 +662,7 @@ def _mine(c: dict, peer: str) -> dict:
 
 
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:
-    """The two calls of the customer's page. (Pure but for the book: the tests call it.)
+    """The three calls of the customer's page. (Pure but for the book: the tests call it.)
     A customer registers the address he COMES from and no other one: an address typed by hand would let anybody with one key open the DNS for an address of a stranger - and then ask it, with that
     address forged, to send its answers there. An address that must be set by hand is set by the owner in the panel."""
     try:
@@ -673,6 +691,18 @@ def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict
             BOOK.register(int(c["id"]), peer)
             _save_local()
             STATS["registered"] += 1
+
+        return 200, _mine(c, peer)
+
+    if path == "/gdns/remove" and method == "POST":          # one of HIS addresses, named by him: taking away opens nothing, so the address may be another than the one he comes from
+        if c is None:
+            return 403, {"ok": False, "ip": peer, "error": "key"}
+
+        ip = str(d.get("ip") or "")
+
+        if ip in BOOK.ips.get(int(c["id"]), []):
+            BOOK.forget(int(c["id"]), ip)
+            _save_local()
 
         return 200, _mine(c, peer)
 
