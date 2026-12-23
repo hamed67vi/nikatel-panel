@@ -428,6 +428,11 @@ Three things, found with a profiler on the live panel (see the changelog of 1.69
 
 ## The gaming DNS (1.69.373)
 
+Since 1.69.393 the page is a strip and four tabs (Customers, Nodes, Games, Protection). A customer's use is kept by the day of Iran (`gdns_use.json` in the data folder, 35 days): bytes carried, DNS questions,
+connections, what a limit held back and how often he changed his address; `GET /api/gamedns/customers/{id}` gives his days. `limits` of the setting (`PUT /api/gamedns {"limits": {...}}`) holds misuse back: `qps` / `qpm`
+(DNS questions of one address), `reg_day` (new addresses of one customer a day), `warn_gb` / `warn_moves` (a mark and one line in the Log, nothing more) and `day_cap_gb` (0 = off: past it a customer's games go his own way
+until midnight). `PUT /api/gamedns/customers/{id} {"blocked": true}` is the panel's own switch, also for a customer the shop bot sold.
+
 A DNS service of the owner's own, for sale (menu: Gaming DNS; `services/gamedns.py`, `api/gamedns.py`, `web/gamedns.js`). A customer types two addresses as the DNS of his console, PC or phone; for the names of the games those addresses answer with themselves, the connection arrives on an Iran server and is handed by name to a foreign server over the link the two already have; every other name is answered as it is.
 
 - The program on the servers is `nikatel/gamedns_node.py` (role `node` on an Iran server: DNS on 53, the games on 80 and 443 of its own address, the customer's page on 80; role `exit` abroad: one port on the inner address of a link). Files in `/etc/nikatel-gdns`, services `nikatel-gdns` and `nikatel-gdns-exit`.

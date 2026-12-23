@@ -10,6 +10,15 @@ from ..ssh import SSHError
 router = APIRouter(tags=["gamedns"], dependencies=[Depends(current_user)])
 
 
+class LimitsIn(BaseModel):
+    qps: int | None = Field(None, ge=20, le=2000)                      # DNS questions one address may ask in a second ...
+    qpm: int | None = Field(None, ge=200, le=60000)                    # ... and in a minute
+    reg_day: int | None = Field(None, ge=0, le=1000)                   # addresses new to him one customer may register in a day (0: no limit)
+    day_cap_gb: int | None = Field(None, ge=0, le=100000)              # carried traffic of one customer in a day; past it his games go his own way until tomorrow (0: no cap)
+    warn_gb: int | None = Field(None, ge=0, le=100000)                 # said in the Log when a customer carries this much in a day (0: never)
+    warn_moves: int | None = Field(None, ge=0, le=1000)                # said in the Log when a customer changes his address this often in a day (0: never)
+
+
 class ConfIn(BaseModel):
     on: bool | None = None                                             # false: no customer is let in (the nodes keep running)
     names: list[str] | None = Field(None, max_length=2000)             # the names of the games: answered with our address and carried abroad (every name under a listed name too)
@@ -22,6 +31,7 @@ class ConfIn(BaseModel):
     bot_server: int | None = Field(None, ge=0)                         # the server of the panel the shop bot runs on (0: the host of the Shop bot section)
     bot_db: str | None = Field(None, pattern=r"^[A-Za-z0-9_]{1,40}$")   # the name of its database there
     bot: bool | None = None                                            # true: the customers the shop bot sold (its table gdns_subs) are taken in every half minute
+    limits: LimitsIn | None = None                                     # what holds misuse back; only the numbers sent are changed
 
 
 class NodeIn(BaseModel):
@@ -45,6 +55,7 @@ class CustomerEdit(BaseModel):
     ips: list[str] | None = Field(None, max_length=10)
     note: str | None = Field(None, max_length=200)
     new_key: bool = False                                              # a new link: the old one opens nothing any more
+    blocked: bool | None = None                                        # the panel's own switch, also for a customer the shop bot sold: he is let in nowhere while it is set
 
 
 def _do(fn, *a, **kw):
@@ -68,7 +79,7 @@ def gamedns_state():
 @router.put("/gamedns")
 def gamedns_put(body: ConfIn):
     """The switch, the names of the games, the names left alone, the resolvers. The nodes get it within half a minute."""
-    return {"ok": True, **_do(gamedns.configure, body.on, body.names, body.direct, body.upstream, body.always, body.bot, body.bot_server, body.bot_db, body.page_host, body.page_art, body.page_art_n)}
+    return {"ok": True, **_do(gamedns.configure, body.on, body.names, body.direct, body.upstream, body.always, body.bot, body.bot_server, body.bot_db, body.page_host, body.page_art, body.page_art_n, body.limits.model_dump(exclude_none=True) if body.limits else None)}
 
 
 @router.post("/gamedns/cert")
@@ -98,7 +109,16 @@ def gamedns_customer_add(body: CustomerIn):
 @router.put("/gamedns/customers/{cid}")
 def gamedns_customer_edit(cid: int, body: CustomerEdit):
     """Rename, renew, switch off, change how many addresses he may have, set his addresses by hand, or give him a new link."""
-    return {"ok": True, "customer": _do(gamedns.edit_customer, cid, body.name, body.add_days, body.until, body.max_ips, body.off, body.ips, body.note, body.new_key)}
+    return {"ok": True, "customer": _do(gamedns.edit_customer, cid, body.name, body.add_days, body.until, body.max_ips, body.off, body.ips, body.note, body.new_key, body.blocked)}
+
+
+@router.get("/gamedns/customers/{cid}")
+def gamedns_customer_use(cid: int, days: int = 30):
+    """One customer with his use day by day (bytes carried, DNS questions, connections, held back by a limit, addresses changed), the oldest day first."""
+    try:
+        return {"ok": True, "customer": gamedns.customer_use(cid, days)}
+    except ValueError as e:
+        raise HTTPException(404, str(e))
 
 
 @router.delete("/gamedns/customers/{cid}")

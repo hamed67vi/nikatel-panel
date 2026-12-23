@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.69.393 - Gaming DNS - a smaller page with the customers first, every customer's use day by day, and what holds misuse back
+
+> به زبان ساده: صفحهٔ Gaming DNS جمع‌وجور شد: یک نوار وضعیت بالا و چهار tab (مشتری‌ها، node ها، بازی‌ها، محافظت). مصرف هر مشتری برای امروز و ۳۰ روز دیده می‌شود و با کلیک روی او نمودار روزانه‌اش باز می‌شود. برای جلوگیری از سوءاستفاده، سقف درخواست DNS و سقف تعویض آی‌پی در روز آمد و مشتری‌های پرمصرف یا مشکوک علامت می‌خورند. سقف حجم روزانه هم هست ولی خاموش است تا خودتان عدد بدهید.
+> In short: the Gaming DNS page is one strip and four tabs (customers, nodes, games, protection). Every customer's traffic shows for today and for 30 days, and a click on him opens his days as bars. Against misuse there is a share of DNS questions for an address and a share of new addresses a day for a customer; customers who stand out are marked. A cap of traffic a day exists but is off until the owner sets a number.
+
+The owner, 2026-12-23, with a picture of the page: make this management part much smaller and simpler, add whatever is needed to manage the users, let me see how much traffic a user uses, and stop the possible misuses of the DNS from now.
+
+- **The page** (`web/gamedns.js`): a strip (the switch, the nodes, the page's name, the shop bot, active customers, traffic of today and of 30 days, how many to look at) and four tabs. Customers come first: search by name, address,
+  Telegram id or note; a choice of which (active, ran out, off or blocked, no address yet, to look at, ends within 3 days) and in which order (newest, use today, use in 30 days, ends first, seen last, name); 100 rows at a time.
+  A row shows the last address, today, 30 days and when he was last seen; a click opens his window: today / 7 days / 30 days / all, his 30 days as bars, and what can be changed. What the shop bot keeps (time, number of
+  addresses, key) is shown locked for a customer it sold, instead of being changed here and put back half a minute later.
+- **Blocked** (`PUT /api/gamedns/customers/{id} {"blocked": true}`): the panel's own switch. A blocked customer is in no node's document - also one the shop bot sold, whose "off" belongs to the bot.
+- **Use day by day** (`services/gamedns.py`): a node now counts, per customer, DNS questions, carried connections and what a limit held back, beside the bytes it already counted. The panel keeps them by the day of Iran for 35 days
+  in `gdns_use.json` beside the database (not in a setting: it changes every half minute). `GET /api/gamedns/customers/{id}` gives one customer with his days; the state gives `today`, `d7`, `d30`, `questions`, `moves`,
+  `limited`, `last` and `flags` for each.
+- **What holds misuse back** (`gamedns_node.py`, the numbers in `limits` of the setting and on the tab Protection):
+  - DNS questions of one address: 200 a second (it was 300) and 6000 a minute; the rest is dropped and counted for the customer;
+  - the questions NULL, AXFR and IXFR are dropped like ANY already was: nothing here helps a tunnel inside DNS or a reflection attack;
+  - a customer registers at most 30 addresses new to him in a day (0 = no limit); past it his page says to try tomorrow. A link that goes from hand to hand needs many, a line whose address changes needs a few;
+  - a customer who carried 20 GB in a day, changed his address 10 times in a day, or was held back 200 times in a day is marked on the page and said once that day in the Log. The panel does nothing to him;
+  - `day_cap_gb` (0 = off, and it ships OFF): past it a customer's games are answered with their real address and are not carried until midnight of Iran; his DNS keeps answering. Nothing is capped until the owner sets a number.
+- Tested: `tests/test_gamedns.py` and `tests/test_gamedns_node.py` (the limits kept sane, what a node counted since the last look, the days of Iran, who stands out, the document with limits / over / blocked, the job's
+  bookkeeping and its one line a day, the cap only when set, the API, the page; on the node: the shares of a second and a minute, the dropped questions, a customer over his share, the share of new addresses).
+
 ## 1.69.392 - A foreign server that is off: its users are carried on to the other server of the same location
 
 > به زبان ساده: وقتی یک سرور خارج خاموش می‌شود، هیچ tunnel ای از داخل ایران به آن نمی‌رسد و تا حالا config آن کشور قطع می‌ماند تا خودتان سرور را عوض کنید. از این نسخه، اگر آن کشور سرور دومی دارد (مثل دو سرور ترکیه یا دو سرور آلمان)، Doctor بعد از دو دقیقه مشتری‌ها را از داخل ایران روی tunnel سرور دوم می‌برد و وقتی سرور اول ده دقیقه سالم بود برمی‌گرداند. آدرس مشتری عوض نمی‌شود.

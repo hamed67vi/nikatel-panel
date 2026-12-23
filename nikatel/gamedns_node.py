@@ -45,7 +45,10 @@ CACHE_MAX = 5000
 PER_SOURCE = 300          # open carried connections one address may have
 WAITING_PER_SOURCE = 20   # connections of one address that have not said yet what they want (the hello, the head of a request)
 WAITING_MAX = 3000        # ... and of everybody together: past it a new one is closed at once, so the silent ones cannot use up the sockets
-PER_SECOND = 300          # DNS questions one address may ask in a second
+PER_SECOND = 200          # DNS questions one address may ask in a second ...
+PER_MINUTE = 6000         # ... and in a minute (a house of consoles asks a few hundred, a game net with thirty machines a few thousand; a flood sent in the name of a customer's address stops here). The panel may send other numbers ("limits")
+REG_DAY = 30              # times a day one customer may register an address new to him: a line that changes its address needs a few, a link passed from hand to hand needs many
+NO_TYPES = (10, 251, 252, 255)          # questions never answered and never passed on: NULL (what a tunnel inside DNS asks), the two zone transfers, and "everything about this name" (what a reflection attack asks)
 FORWARD_MAX = 500         # questions that wait for a resolver at one moment
 ANSWER_MAX = 1232         # bytes of a forwarded answer; a longer one goes back cut short and marked so (nothing here makes a small question into a big answer)
 TLS_WAIT = 20             # seconds one visit of the page over TLS may take, the handshake included
@@ -174,6 +177,7 @@ class Book:
         self.ips: dict = {}            # customer id -> his addresses, oldest first
         self.keys: dict = {}           # hash of a key -> the customer
         self.until: dict = {}          # customer id -> the end of his time (0: none)
+        self.over: frozenset = frozenset()            # customers who used up their share of today (the panel counts): their games are not carried until tomorrow, everything else of theirs is answered as before
         self.local: list = []          # [{"t", "id", "ip"}] registered here (with "del": taken away here), not yet in the panel's state
         self.mtime = 0.0
 
@@ -190,7 +194,8 @@ class Book:
             until[cid] = int(c.get("until") or 0)
 
         seen = float(state.get("reg_seen") or 0)
-        self.raw, self.names, self.direct, self.keys, self.ips, self.until = state, names, direct, keys, ips, until
+        over = frozenset(int(x) for x in state.get("over") or [])
+        self.raw, self.names, self.direct, self.keys, self.ips, self.until, self.over = state, names, direct, keys, ips, until, over
         self.local = [r for r in self.local if r["t"] > seen]
 
         for r in self.local:
@@ -263,16 +268,70 @@ class Book:
         cid = self.allow.get(ip)
         return cid is not None and (cid == 0 or self.live(cid, now))
 
+    def limit(self, key: str, default: int, least: int = 0) -> int:
+        """A number of the panel's ("limits" of the document), or the one built in when the panel sent none or sent nonsense."""
+        v = self.raw.get("limits")
+        v = v.get(key) if isinstance(v, dict) else None
+        return max(least, v) if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else default
+
 
 # ------------------------------------------------------------------ the node
 BOOK = Book()
-STATS = {"since": int(time.time()), "queries": 0, "game_queries": 0, "refused": 0, "carried": 0, "open": 0, "bytes": 0, "exit_failed": 0, "registered": 0, "waiting": 0, "forwarding": 0, "by_customer": {}}
+STATS = {"since": int(time.time()), "queries": 0, "game_queries": 0, "refused": 0, "carried": 0, "open": 0, "bytes": 0, "exit_failed": 0, "registered": 0, "waiting": 0, "forwarding": 0, "by_customer": {},
+         "q_customer": {}, "c_customer": {}, "limited": {}}          # per customer: bytes carried, DNS questions, connections carried, and what was held back by a limit
+DAY_REG: dict = {}        # customer id -> [day, addresses new to him registered in it]
 OPEN: dict = {}           # address -> carried connections open now
 PAGE_HITS: dict = {}      # address -> [minute, count]
 WAITING: dict = {}        # address -> connections that have not said yet what they want
-RATE: dict = {}           # address -> [second, DNS questions in it]
+RATE: dict = {}           # address -> [second, DNS questions in it, minute, DNS questions in it]
 CACHE: dict = {}
 TLS: dict = {"ctx": None, "mtime": 0.0, "fp": ""}          # the certificate of the page's own name (tls.pem: the chain, then its key), written by the panel
+
+
+def _count(what: str, cid: int, n: int = 1) -> None:
+    if cid:
+        STATS[what][str(cid)] = STATS[what].get(str(cid), 0) + n
+
+
+def may_ask(ip: str, now: float | None = None) -> bool:
+    """Count one DNS question of this address; False when it has had its share of this second or of this minute."""
+    sec = int(time.time() if now is None else now)
+    hit = RATE.get(ip)
+
+    if hit is None:
+        if len(RATE) > 20000:
+            RATE.clear()
+
+        hit = RATE[ip] = [sec, 0, sec // 60, 0]
+
+    if hit[0] != sec:
+        hit[0], hit[1] = sec, 0
+
+    if hit[2] != sec // 60:
+        hit[2], hit[3] = sec // 60, 0
+
+    hit[1] += 1
+    hit[3] += 1
+    return hit[1] <= BOOK.limit("qps", PER_SECOND, 20) and hit[3] <= BOOK.limit("qpm", PER_MINUTE, 200)
+
+
+def may_register(cid: int, now: float | None = None) -> bool:
+    """Count one address new to this customer; False when he has registered his share of today (0 from the panel: no such limit)."""
+    most = BOOK.limit("reg_day", REG_DAY)
+    day = int((time.time() if now is None else now) // 86400)
+    hit = DAY_REG.get(int(cid))
+
+    if hit is None or hit[0] != day:
+        if len(DAY_REG) > 20000:
+            DAY_REG.clear()
+
+        hit = DAY_REG[int(cid)] = [day, 0]
+
+    if most and hit[1] >= most:
+        return False
+
+    hit[1] += 1
+    return True
 
 
 def _read_state(force: bool = False) -> None:
@@ -477,29 +536,21 @@ class _Dns(asyncio.DatagramProtocol):
             STATS["refused"] += 1
             return          # silence: an answer to an address we do not know is what a reflection attack lives on
 
-        sec = int(time.time())
-        hit = RATE.get(addr[0])
+        cid = BOOK.allow.get(addr[0], 0)
 
-        if hit is None or hit[0] != sec:
-            if len(RATE) > 20000:
-                RATE.clear()
-
-            hit = RATE[addr[0]] = [sec, 0]
-
-        hit[1] += 1
-
-        if hit[1] > PER_SECOND:
-            return
+        if not may_ask(addr[0]):
+            return _count("limited", cid)
 
         q = parse_question(data)
 
-        if q is None or q[1] == 255:          # (and never "everything about this name": the question a reflection attack asks)
+        if q is None or q[1] in NO_TYPES:
             return
 
         name, qtype, qclass, end = q
         STATS["queries"] += 1
+        _count("q_customer", cid)
 
-        if qclass == 1 and qtype in (1, 28, 64, 65) and BOOK.wanted(name):
+        if qclass == 1 and qtype in (1, 28, 64, 65) and BOOK.wanted(name) and cid not in BOOK.over:          # (over his share of today: he gets the game's real address and goes his own way)
             STATS["game_queries"] += 1
             self.tr.sendto(own_answer(data, end, BOOK.raw.get("self") if qtype == 1 else None), addr)
             return
@@ -586,6 +637,7 @@ async def _carry(host: str, port: int, first: bytes, r, w, peer: str) -> None:
         ew.write(first)
         await ew.drain()
         cid = BOOK.allow.get(peer, 0)
+        _count("c_customer", cid)
         await asyncio.gather(_pump(r, ew, cid), _pump(er, w, cid))
     except (OSError, ConnectionError):
         pass
@@ -658,7 +710,7 @@ async def _tls(r, w) -> None:
             STATS["refused"] += 1
             return _shut(w)
 
-        if not name or not NAME_RE.fullmatch(name) or not BOOK.wanted(name):
+        if not name or not NAME_RE.fullmatch(name) or not BOOK.wanted(name) or BOOK.allow.get(peer, 0) in BOOK.over:
             return _shut(w)
 
         await _carry(name, 443, rec, r, w, peer)
@@ -720,6 +772,10 @@ def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict
             return 403, {"ok": False, "ip": peer, "error": "taken"}
 
         if peer not in BOOK.ips.get(int(c["id"]), []):
+            if not may_register(int(c["id"])):          # (a link that goes from hand to hand registers a new address again and again)
+                _count("limited", int(c["id"]))
+                return 429, {"ok": False, "ip": peer, "error": "often"}
+
             BOOK.register(int(c["id"]), peer)
             _save_local()
             _remember(int(c["id"]), peer)
@@ -875,6 +931,9 @@ async def _http(r, w) -> None:
         if host and NAME_RE.fullmatch(host) and BOOK.wanted(host):          # a game's own plain request
             if not BOOK.allowed(peer):
                 STATS["refused"] += 1
+                return _shut(w)
+
+            if BOOK.allow.get(peer, 0) in BOOK.over:
                 return _shut(w)
 
             return await _carry(host, 80, raw, r, w, peer)

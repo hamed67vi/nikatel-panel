@@ -51,10 +51,19 @@ FONTS = {"@FONT_FA@": "vazirmatn-arabic-400-700.woff2", "@FONT_LAT@": "poppins-l
 ART_RE = r"https://[a-z0-9.-]{3,253}/[A-Za-z0-9_/-]{0,200}"
 NAME_RE = r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}"
 _LOCK = threading.RLock()          # the job and the API both read, change and write the document
-_MEM: dict = {"nodes": {}, "failing": set(), "used": {}, "bot_at": 0, "bot_error": "", "bot_rows": 0, "acme": {}, "cert": {}, "tls": (None, {})}
+_MEM: dict = {"nodes": {}, "failing": set(), "used": {}, "use": None, "bot_at": 0, "bot_error": "", "bot_rows": 0, "acme": {}, "cert": {}, "tls": (None, {})}
 RENEW_DAYS = 30           # a certificate with less life than this is asked for again by the job ...
 RENEW_EVERY = 12 * 3600   # ... at most this often when it fails
 PROOF_WAIT = 6            # seconds between writing the proof to the nodes and telling the authority to look (a node reads its document every two)
+LIMITS = {"qps": 200, "qpm": 6000, "reg_day": 30, "day_cap_gb": 0, "warn_gb": 20, "warn_moves": 10}          # what holds misuse back (the owner, 2026-12-23: "stop the possible misuses of the DNS from now"):
+#   qps / qpm    DNS questions one address may ask in a second / a minute (a node drops the rest)
+#   reg_day      addresses new to him one customer may register in a day (0 = no limit)
+#   day_cap_gb   carried traffic of one customer in a day; past it his games go his own way until tomorrow (0 = no cap - it ships OFF: a limit on customers is the owner's word)
+#   warn_gb / warn_moves   the panel SAYS so in the Log (once a day for a customer) and marks him on the page; it does nothing to him
+LIMIT_MAX = {"qps": 2000, "qpm": 60000, "reg_day": 1000, "day_cap_gb": 100000, "warn_gb": 100000, "warn_moves": 1000}
+COUNTERS = {"by_customer": "b", "q_customer": "q", "c_customer": "n", "limited": "l"}          # what a node counts per customer -> the letter it is kept under, per day
+KEEP_DAYS = 35
+DAY_SHIFT = 12600         # a "day" of the use is a day of Iran (UTC+3:30): that is the day the owner and his customers live in
 BOT_SQL = "SELECT id, userid, skey, until_ts, max_ips, off FROM gdns_subs ORDER BY id LIMIT 2000"          # what the shop bot sold (its module game_dns.php keeps one row per subscription; one person may hold several)
 
 
@@ -63,7 +72,88 @@ def conf(v: dict | None) -> dict:
     v = v or {}
     return {"on": bool(v.get("on", True)), "nodes": [dict(n) for n in v.get("nodes") or [] if isinstance(n, dict)], "names": [str(x) for x in v.get("names") or []], "direct": [str(x) for x in v.get("direct") or []],
             "upstream": [str(x) for x in v.get("upstream") or []], "always": [str(x) for x in v.get("always") or []], "customers": [dict(c) for c in v.get("customers") or [] if isinstance(c, dict)],
-            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "page_art": str(v.get("page_art") or ""), "page_art_n": int(v.get("page_art_n") or 0), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
+            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "page_art": str(v.get("page_art") or ""), "page_art_n": int(v.get("page_art_n") or 0), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}, "limits": limits_of(v.get("limits"))}
+
+
+def limits_of(v) -> dict:
+    """Pure: the numbers that hold misuse back - what is kept, else the built-in one; never under what a real house needs, never over what makes sense."""
+    v = v if isinstance(v, dict) else {}
+    out = {}
+
+    for k, d in LIMITS.items():
+        x = v.get(k)
+        out[k] = min(LIMIT_MAX[k], int(x)) if isinstance(x, (int, float)) and not isinstance(x, bool) and x >= 0 else d
+
+    out["qps"], out["qpm"] = max(20, out["qps"]), max(200, out["qpm"])
+    return out
+
+
+def day_of(now: float) -> str:
+    return time.strftime("%Y%m%d", time.gmtime(now + DAY_SHIFT))
+
+
+def deltas(last: dict, cur: dict) -> dict:
+    """Pure: what a node counted since the last look, per customer ({cid: n}). `last` is brought up to `cur` in place. A total smaller than before means the service started again and counts
+    from zero: all of it is new."""
+    out = {}
+
+    for cid, total in cur.items():
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            continue
+
+        more = total - last.get(cid, 0) if total >= last.get(cid, 0) else total
+        last[cid] = total
+
+        if more > 0:
+            out[str(cid)] = more
+
+    return out
+
+
+def use_add(use: dict, cid, letter: str, n: int, now: float) -> None:
+    """Pure: add to what one customer did today (`use` = {cid: {"b": {day: bytes}, "q": .., "n": .., "l": .., "m": {day: addresses changed}, "last": moment}}); days older than a month go."""
+    u = use.setdefault(str(cid), {})
+    days = u.setdefault(letter, {})
+    day = day_of(now)
+    days[day] = int(days.get(day, 0)) + int(n)
+
+    if letter in ("b", "q", "n"):
+        u["last"] = int(now)
+
+    if len(days) > KEEP_DAYS:
+        for k in sorted(days)[:-KEEP_DAYS]:
+            del days[k]
+
+
+def use_sum(u: dict, letter: str, now: float, days: int = 1) -> int:
+    """Pure: one customer's total of the last `days` days, today included."""
+    d = u.get(letter) or {}
+    return sum(int(d.get(day_of(now - i * 86400), 0)) for i in range(days))
+
+
+def flags_of(u: dict, lim: dict, now: float) -> list[str]:
+    """Pure: why the owner may want to look at this customer today."""
+    out = []
+    today = use_sum(u, "b", now)
+
+    if lim["day_cap_gb"] and today >= lim["day_cap_gb"] * 2 ** 30:
+        out.append("capped")
+    elif lim["warn_gb"] and today >= lim["warn_gb"] * 2 ** 30:
+        out.append("heavy")
+
+    if lim["warn_moves"] and use_sum(u, "m", now) >= lim["warn_moves"]:
+        out.append("moves")
+
+    if use_sum(u, "l", now) >= 200:
+        out.append("limited")
+
+    return out
+
+
+def over_cap(c: dict, use: dict, now: float) -> list[int]:
+    """Pure: the customers whose games are not carried any more today (nobody while the cap is 0)."""
+    cap = c["limits"]["day_cap_gb"] * 2 ** 30
+    return sorted(int(x["id"]) for x in c["customers"] if use_sum(use.get(str(x["id"])) or {}, "b", now) >= cap) if cap else []
 
 
 def clean_names(names: list[str], what: str = "names") -> list[str]:
@@ -228,12 +318,18 @@ def _bot_ref(uid, sid) -> str:
     return f"{uid}/{sid}" if sid else str(uid)
 
 
-def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None) -> dict:
+def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None, over: list[int] | None = None) -> dict:
     """Pure: the document of one node. Its `rev` is a hash of everything else in it, so "does the node have the current one" is one compare. A key leaves as its hash only."""
     customers = [{"id": int(x["id"]), "key": hashlib.sha256(str(x.get("key") or "").encode()).hexdigest()[:32], "max": max(1, int(x.get("max") or 1)), "until": int(x.get("until") or 0),
-                  "ips": [ip for ip in x.get("ips") or [] if public_v4(ip)]} for x in (c["customers"] if c["on"] else []) if not x.get("off")]          # (no name: a node needs none; a customer who is switched off is not in it at all)
+                  "ips": [ip for ip in x.get("ips") or [] if public_v4(ip)]} for x in (c["customers"] if c["on"] else []) if not x.get("off") and not x.get("blocked")]          # (no name: a node needs none; a customer who is switched off or blocked is not in it at all)
     doc = {"self": node.get("self") or "", "names": c["names"], "direct": c["direct"], "upstream": c["upstream"] or ["8.8.8.8", "1.1.1.1"], "exits": [[node.get("exit_inner") or "", EXIT_PORT]] if node.get("exit_inner") else [],
            "dns": [n.get("self") for n in c["nodes"] if n.get("self")], "always": sorted({ip for ip in [*c["always"], panel_ip] if ip}), "reg_seen": float(c["seen"].get(str(node.get("server_id")), 0)), "customers": customers}
+
+    lim = c.get("limits") or LIMITS
+    doc["limits"] = {k: int(lim[k]) for k in ("qps", "qpm", "reg_day")}
+
+    if over:          # customers past their share of today: the node answers them a game's real address
+        doc["over"] = sorted(int(x) for x in over)
 
     if c.get("page_host"):          # (1.69.380) the name the page is served under over TLS, once the node has its certificate
         doc["host"] = c["page_host"]
@@ -320,6 +416,40 @@ def tls_fp(pem: bytes) -> str:
     return hashlib.sha256(pem).hexdigest()[:16] if pem else ""
 
 
+def _use_path() -> Path:
+    return get_settings().data_dir / "gdns_use.json"
+
+
+def _use() -> dict:
+    """What every customer did, day by day (a file of its own beside the database: it changes every half minute and has no place in a setting). Read once; the job is its only writer."""
+    p = _use_path()
+
+    if _MEM["use"] is None or _MEM["use"][0] != str(p):
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            d = {}
+
+        _MEM["use"] = (str(p), d if isinstance(d, dict) else {})
+
+    return _MEM["use"][1]
+
+
+def _use_save() -> None:
+    p = _use_path()
+
+    try:
+        tmp = p.with_name(p.name + ".tmp")
+        tmp.write_text(json.dumps(_use(), separators=(",", ":")), encoding="utf-8")
+        tmp.replace(p)
+    except OSError as e:
+        log.warning("the use of the gaming DNS was not saved: %s", e)
+
+
+def _over(c: dict) -> list[int]:
+    return over_cap(c, _use(), _now())
+
+
 def link_of(c: dict, key: str) -> str:
     first = next((n.get("self") for n in c["nodes"] if n.get("self")), "")
 
@@ -397,7 +527,7 @@ def _say(level: str, text: str, ref: str) -> None:
 
 
 def _save(c: dict) -> None:
-    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n")})
+    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n", "limits")})
 
 
 def _write_exit(c: dict, exit_server_id: int) -> None:
@@ -452,7 +582,7 @@ def add_node(server_id: int, exit_server_id: int) -> dict:
         _write_exit(c, ex["id"])
         _put(row, "node.py", CODE.read_bytes())
         _put(row, "page.html", page_bytes())
-        _put(row, "state.json", _doc(node_state(c, node, _panel_ip(), _MEM["acme"])))
+        _put(row, "state.json", _doc(node_state(c, node, _panel_ip(), _MEM["acme"], _over(c))))
         _unit(row, "node")
         node["code_rev"] = code_rev()
         _save(c)
@@ -546,7 +676,7 @@ def run() -> None:
 
     with _LOCK:
         c = conf(st.get("gamedns"))
-        regs, changed = [], False
+        regs, changed, used_changed, use, now, warn = [], False, False, _use(), _now(), []
 
         if sold is not None and c["bot"] and merge_bot(c, sold, _now()):
             changed = True
@@ -560,23 +690,39 @@ def run() -> None:
                 c["seen"][str(sid)] = max(r["t"] for r in new)
                 changed = True
 
-            used = look["stats"].get("by_customer")
-            used = {str(k): v for k, v in used.items() if isinstance(v, int) and not isinstance(v, bool) and v >= 0} if isinstance(used, dict) else {}
             first = sid not in _MEM["used"]          # the first read after a start of the PANEL: what the node counted until now was (mostly) added before - it is the line to count from, not use to add
             last = _MEM["used"].setdefault(sid, {})
+            known = {str(x.get("id")): x for x in c["customers"]}
 
-            if first:
-                last.update(used)
-                continue
+            for what, letter in COUNTERS.items():
+                cur = look["stats"].get(what)
+                more = deltas(last.setdefault(what, {}), {str(k): v for k, v in cur.items()} if isinstance(cur, dict) else {})
 
-            for cid, total in used.items():
-                more = total - last.get(cid, 0) if total >= last.get(cid, 0) else total          # (smaller than before: the service started again and counts from zero)
-                last[cid] = total
-                cust = next((x for x in c["customers"] if str(x.get("id")) == str(cid)), None)
+                if first:
+                    continue
 
-                if more > 0 and cust is not None:
-                    cust["used"] = int(cust.get("used") or 0) + more
-                    changed = True
+                for cid, n in more.items():
+                    if cid not in known:
+                        continue
+
+                    use_add(use, cid, letter, n, now)
+                    used_changed = True
+
+                    if letter == "b":
+                        known[cid]["used"] = int(known[cid].get("used") or 0) + n
+                        changed = True
+
+        for r in regs:          # an address new to him, registered on his page: counted, so a link that goes from hand to hand shows
+            if not r.get("del") and any(int(x["id"]) == int(r["id"]) for x in c["customers"]):
+                use_add(use, r["id"], "m", 1, now)
+                used_changed = True
+
+        if used_changed:
+            for cid in [k for k in use if not any(str(x.get("id")) == k for x in c["customers"])]:
+                del use[cid]
+
+            warn = _warn(c, use, now)
+            _use_save()
 
         if apply_regs(c["customers"], regs):
             changed = True
@@ -584,7 +730,10 @@ def run() -> None:
         if changed:
             _save(c)
 
-    panel_ip, rev, pem = _panel_ip(), code_rev(), tls_pem(c)
+    for text, ref in warn:
+        _say("warn", text, ref)
+
+    panel_ip, rev, pem, over = _panel_ip(), code_rev(), tls_pem(c), _over(c)
 
     for n in c["nodes"]:
         sid = int(n.get("server_id") or 0)
@@ -593,7 +742,7 @@ def run() -> None:
             continue
 
         row, look = looks[sid]
-        want = node_state(c, n, panel_ip, _MEM["acme"])
+        want = node_state(c, n, panel_ip, _MEM["acme"], over)
 
         try:
             if n.get("code_rev") != rev:          # a new version of the panel: the program and the page go to the node (and the program to its exit) again
@@ -641,7 +790,7 @@ def _proof(token: str, value: str) -> None:
 
             if row is not None and row["enabled"]:
                 try:
-                    _put(row, "state.json", _doc(node_state(c, n, ip, _MEM["acme"])))
+                    _put(row, "state.json", _doc(node_state(c, n, ip, _MEM["acme"], _over(c))))
                 except SSHError as e:
                     if token:
                         raise
@@ -685,6 +834,23 @@ def cert_start() -> dict:
     return state()
 
 
+def _warn(c: dict, use: dict, now: float) -> list[tuple[str, str]]:
+    """What to say in the Log about customers who stand out today - once a day for a customer and a reason. The panel only says it: nothing is done to anybody here."""
+    out, day, words = [], day_of(now), {"heavy": "carried {gb:.1f} GB today", "capped": "used up his share of today: his games go his own way until tomorrow",
+                                         "moves": "changed his address {moves} times today (a link that is passed around looks like this)", "limited": "was held back by a limit {lim} times today (a flood, or a program that asks without end)"}
+
+    for x in c["customers"]:
+        u = use.get(str(x["id"])) or {}
+        said = u.setdefault("w", {}) if u else {}
+
+        for f in flags_of(u, c["limits"], now):
+            if said.get(f) != day:
+                said[f] = day
+                out.append((f"Gaming DNS: the customer {str(x.get('name'))[:60]} (#{x['id']}) " + words[f].format(gb=use_sum(u, "b", now) / 2 ** 30, moves=use_sum(u, "m", now), lim=use_sum(u, "l", now)) + ".", "gamedns"))
+
+    return out
+
+
 def _tell(sid: int, name: str, error: str) -> None:
     """Said once when a node starts failing and once when it is well again."""
     if error and sid not in _MEM["failing"]:
@@ -697,9 +863,12 @@ def _tell(sid: int, name: str, error: str) -> None:
 
 # ------------------------------------------------------------------ the owner's word: the list and the customers
 def configure(on: bool | None = None, names: list[str] | None = None, direct: list[str] | None = None, upstream: list[str] | None = None, always: list[str] | None = None, bot: bool | None = None, bot_server: int | None = None,
-              bot_db: str | None = None, page_host: str | None = None, page_art: str | None = None, page_art_n: int | None = None) -> dict:
+              bot_db: str | None = None, page_host: str | None = None, page_art: str | None = None, page_art_n: int | None = None, limits: dict | None = None) -> dict:
     with _LOCK:
         c = conf(st.get("gamedns"))
+
+        if limits is not None:          # only the numbers that were sent; the others stay
+            c["limits"] = limits_of({**c["limits"], **{k: v for k, v in limits.items() if k in LIMITS and v is not None}})
 
         if page_art is not None:          # the folder of the pictures behind the page ("" = none)
             if page_art and (not re.fullmatch(ART_RE, page_art) or not page_art.endswith("/")):
@@ -806,7 +975,7 @@ def add_customer(name: str, days: int = 30, max_ips: int = 1, note: str = "") ->
 
 
 def edit_customer(cid: int, name: str | None = None, add_days: int | None = None, until: int | None = None, max_ips: int | None = None, off: bool | None = None, ips: list[str] | None = None, note: str | None = None,
-                  new_key: bool = False) -> dict:
+                  new_key: bool = False, blocked: bool | None = None) -> dict:
     with _LOCK:
         c = conf(st.get("gamedns"))
         cust = _customer(c, cid)
@@ -830,6 +999,9 @@ def edit_customer(cid: int, name: str | None = None, add_days: int | None = None
         if off is not None:
             cust["off"] = bool(off)
 
+        if blocked is not None:          # the panel's OWN switch: also for a customer of the shop bot, whose "off" is the bot's and is put back at the next look
+            cust["blocked"] = bool(blocked)
+
         if note is not None:
             cust["note"] = str(note)[:200]
 
@@ -844,6 +1016,16 @@ def edit_customer(cid: int, name: str | None = None, add_days: int | None = None
     return {**cust, "link": link_of(c, cust["key"])}
 
 
+def customer_use(cid: int, days: int = 30) -> dict:
+    """One customer with what he did day by day, the oldest first: bytes carried, DNS questions, connections, held back by a limit, addresses changed."""
+    c = conf(st.get("gamedns"))
+    cust, now = _customer(c, cid), _now()
+    u = _use().get(str(cust["id"])) or {}
+    rows = [{"day": day_of(now - i * 86400), **{k: int((u.get(letter) or {}).get(day_of(now - i * 86400), 0)) for k, letter in (("bytes", "b"), ("questions", "q"), ("connections", "n"), ("limited", "l"), ("moves", "m"))}}
+            for i in range(max(1, min(KEEP_DAYS, int(days))) - 1, -1, -1)]
+    return {**_shown(c, cust, now), "days": rows}
+
+
 def remove_customer(cid: int) -> dict:
     with _LOCK:
         c = conf(st.get("gamedns"))
@@ -855,6 +1037,14 @@ def remove_customer(cid: int) -> dict:
 
 
 # ------------------------------------------------------------------ what the API shows
+def _shown(c: dict, x: dict, now: int) -> dict:
+    """One customer as the page gets him: what is kept, his link, is he let in now, and his use in short (the days themselves come with customer_use)."""
+    u = _use().get(str(x.get("id"))) or {}
+    return {**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "blocked": bool(x.get("blocked")), "live": bool(c["on"]) and not x.get("off") and not x.get("blocked") and not (x.get("until") and x["until"] < now),
+            "today": use_sum(u, "b", now), "d7": use_sum(u, "b", now, 7), "d30": use_sum(u, "b", now, 30), "questions": use_sum(u, "q", now), "moves": use_sum(u, "m", now), "limited": use_sum(u, "l", now),
+            "last": int(u.get("last") or 0), "flags": flags_of(u, c["limits"], now)}
+
+
 def state() -> dict:
     c = conf(st.get("gamedns"))
     now, nodes, pem, t = _now(), [], tls_pem(c), _tls()
@@ -864,12 +1054,12 @@ def state() -> dict:
         row, ex, mem = _server(sid), _server(int(n.get("exit_server_id") or 0)), _MEM["nodes"].get(sid, {})
         s = mem.get("stats") or {}
         nodes.append({"server_id": sid, "server": row["name"] if row else "", "address": n.get("self") or "", "exit_server_id": int(n.get("exit_server_id") or 0), "exit": ex["name"] if ex else "", "link": n.get("link") or "",
-                      "active": bool(mem.get("active")), "error": mem.get("error") or "", "looked_at": mem.get("at") or 0, "current": bool(s) and s.get("rev") == node_state(c, n, _panel_ip(), _MEM["acme"])["rev"], "tls": bool(pem) and s.get("tls") == tls_fp(pem),
+                      "active": bool(mem.get("active")), "error": mem.get("error") or "", "looked_at": mem.get("at") or 0, "current": bool(s) and s.get("rev") == node_state(c, n, _panel_ip(), _MEM["acme"], _over(c))["rev"], "tls": bool(pem) and s.get("tls") == tls_fp(pem),
                       "queries": int(s.get("queries") or 0), "game_queries": int(s.get("game_queries") or 0), "refused": int(s.get("refused") or 0), "carried": int(s.get("carried") or 0), "open": int(s.get("open") or 0),
                       "bytes": int(s.get("bytes") or 0), "exit_failed": int(s.get("exit_failed") or 0), "since": int(s.get("since") or 0)})
 
-    customers = [{**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "live": bool(c["on"]) and not x.get("off") and not (x.get("until") and x["until"] < now)} for x in c["customers"]]
-    return {"on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
+    customers = [_shown(c, x, now) for x in c["customers"]]
+    return {"limits": c["limits"], "on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
             "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "page_host": c["page_host"], "page_art": c["page_art"], "page_art_n": c["page_art_n"],
             "cert": {"state": _MEM["cert"].get("state") or "", "text": _MEM["cert"].get("text") or "", "ready": bool(pem), "host": str(t.get("host") or ""), "not_after": int(t.get("not_after") or 0)}, "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
 

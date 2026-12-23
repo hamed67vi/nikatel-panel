@@ -89,7 +89,9 @@ def _world(monkeypatch):
     monkeypatch.setattr(gd, "_now", lambda: NOW)
     monkeypatch.setattr(gd, "public_v4", lambda ip: str(ip).count(".") == 3 and not str(ip).startswith("10."))          # (the documentation addresses of the tests are not "global")
     monkeypatch.setattr(gd, "_panel_ip", lambda: "203.0.113.200")
-    gd._MEM.update(nodes={}, failing=set(), used={}, acme={}, cert={}, tls=(None, {}))
+    gd._MEM.update(nodes={}, failing=set(), used={}, acme={}, cert={}, tls=(None, {}), use=("mem", {}))
+    monkeypatch.setattr(gd, "_use_path", lambda: Path("mem"))          # (the use of the customers stays in memory: no test writes a file for it)
+    monkeypatch.setattr(gd, "_use_save", lambda: None)
     w: dict = {"wrote": [], "units": [], "removed": [], "stats": {}, "regs": [], "links": ["GDNS_LINK de-ir1 10.1.2.5/30 203.0.113.9"], "active": "active", "fail": []}
 
     def run_action(node, name, params=None, timeout=90):
@@ -535,3 +537,122 @@ def test_the_api_names_the_page_and_asks_for_its_certificate(client, monkeypatch
     r = client.post("/api/gamedns/cert")
     assert r.status_code == 200 and r.json()["cert"]["state"] == "working" and started == [("dns.game.example",)]
     assert re.fullmatch(ssh.ACTIONS["gdns_put"][1]["FILE"], "tls.pem") and not re.fullmatch(ssh.ACTIONS["gdns_put"][1]["FILE"], "tls.pem.bak")
+
+
+# ------------------------------------------------------------------ 1.69.393: the use of a customer day by day, and what holds misuse back
+def test_the_numbers_that_hold_misuse_back_are_kept_sane():
+    assert gd.limits_of(None) == gd.LIMITS and gd.LIMITS["day_cap_gb"] == 0          # the cap ships off: a limit on customers is the owner's word
+    got = gd.limits_of({"qps": 1, "qpm": 5, "reg_day": 0, "day_cap_gb": 10 ** 9, "warn_gb": "many", "warn_moves": True, "other": 3})
+    assert got == {"qps": 20, "qpm": 200, "reg_day": 0, "day_cap_gb": gd.LIMIT_MAX["day_cap_gb"], "warn_gb": gd.LIMITS["warn_gb"], "warn_moves": gd.LIMITS["warn_moves"]}
+
+
+def test_what_a_node_counted_since_the_last_look():
+    last = {"1": 100}
+    assert gd.deltas(last, {"1": 150, "2": 7, "3": "x", "4": True, "5": -1}) == {"1": 50, "2": 7} and last == {"1": 150, "2": 7}
+    assert gd.deltas(last, {"1": 30, "2": 7}) == {"1": 30}          # smaller than before: the service started again and counts from zero
+
+
+def test_the_use_is_kept_by_the_day_of_iran_and_old_days_go():
+    assert gd.day_of(1_800_000_000) == "20270115" and gd.day_of(1_800_000_000 + 13 * 3600) == "20270116"          # 08:00 UTC is 11:30 there; 21:00 UTC is already half past midnight of the next day there
+    use: dict = {}
+
+    for i in range(40):
+        gd.use_add(use, 3, "b", 10, NOW - i * 86400)
+
+    gd.use_add(use, 3, "m", 2, NOW)
+    assert len(use["3"]["b"]) == gd.KEEP_DAYS and use["3"]["last"] == NOW - 39 * 86400          # (the moment of the last call that carried something; a change of address is not "seen")
+    assert gd.use_sum(use["3"], "b", NOW) == 10 and gd.use_sum(use["3"], "b", NOW, 7) == 70 and gd.use_sum(use["3"], "m", NOW) == 2 and gd.use_sum({}, "b", NOW, 30) == 0
+
+
+def test_who_stands_out_today_and_who_is_over_his_share():
+    lim = gd.limits_of({"warn_gb": 2, "warn_moves": 3, "day_cap_gb": 0})
+    use: dict = {}
+    gd.use_add(use, 1, "b", 3 * 2 ** 30, NOW)
+    gd.use_add(use, 1, "m", 3, NOW)
+    gd.use_add(use, 1, "l", 500, NOW)
+    gd.use_add(use, 2, "b", 3 * 2 ** 30, NOW - 86400)          # yesterday is not today
+    assert gd.flags_of(use["1"], lim, NOW) == ["heavy", "moves", "limited"] and gd.flags_of(use["2"], lim, NOW) == [] and gd.flags_of({}, lim, NOW) == []
+    c = gd.conf({"customers": [{"id": 1}, {"id": 2}], "limits": {"day_cap_gb": 0}})
+    assert gd.over_cap(c, use, NOW) == []          # no cap: nobody is ever held back for his traffic
+    c = gd.conf({"customers": [{"id": 1}, {"id": 2}], "limits": {"day_cap_gb": 3}})
+    assert gd.over_cap(c, use, NOW) == [1] and gd.flags_of(use["1"], c["limits"], NOW)[0] == "capped"
+
+
+def test_the_document_carries_the_limits_and_leaves_out_a_blocked_customer():
+    c = gd.conf({"on": True, "nodes": [{"server_id": 5, "self": "198.51.100.1"}], "limits": {"qps": 90, "reg_day": 12},
+                 "customers": [{"id": 1, "key": "k1", "ips": ["8.8.8.8"]}, {"id": 2, "key": "k2", "ips": ["9.9.9.9"], "blocked": True}]})
+    doc = gd.node_state(c, c["nodes"][0])
+    assert doc["limits"] == {"qps": 90, "qpm": gd.LIMITS["qpm"], "reg_day": 12} and "over" not in doc and [x["id"] for x in doc["customers"]] == [1]
+    over = gd.node_state(c, c["nodes"][0], over=[1])
+    assert over["over"] == [1] and over["rev"] != doc["rev"]          # (a customer over his share stays in the document: his DNS keeps answering)
+
+
+def test_the_job_keeps_every_customers_use_by_the_day_and_says_once_who_stands_out(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    a, b = gd.add_customer("Ali"), gd.add_customer("Sara")
+    gd.configure(limits={"warn_gb": 1, "warn_moves": 2})
+    gd.run()                                                                             # the first look: the line to count from
+    w["stats"].update(by_customer={str(a["id"]): 2 * 2 ** 30, str(b["id"]): 500, "77": 900}, q_customer={str(a["id"]): 40}, c_customer={str(a["id"]): 3}, limited={str(b["id"]): 4})
+    w["regs"] = [{"t": NOW - 5, "id": a["id"], "ip": "198.51.100.7"}, {"t": NOW - 4, "id": a["id"], "ip": "198.51.100.8"}, {"t": NOW - 3, "id": a["id"], "ip": "198.51.100.8", "del": 1}]
+    gd.run()
+    s = {x["name"]: x for x in gd.state()["customers"]}
+    assert s["Ali"]["today"] == 2 * 2 ** 30 == s["Ali"]["d30"] == s["Ali"]["used"] and s["Ali"]["questions"] == 40 and s["Ali"]["moves"] == 2 and s["Ali"]["last"] == NOW and s["Ali"]["flags"] == ["heavy", "moves"]
+    assert s["Sara"]["today"] == 500 and s["Sara"]["limited"] == 4 and s["Sara"]["flags"] == [] and "77" not in gd._use()          # what a node counted for nobody we know is not kept
+
+    with session() as db:
+        said = [e.text for e in db.query(Event).all() if "Ali" in e.text]
+
+    assert len(said) == 2 and any("2.0 GB today" in m for m in said) and any("changed his address 2 times" in m for m in said)
+    w["stats"]["by_customer"][str(a["id"])] += 1000
+    gd.run()
+
+    with session() as db:
+        assert len([e for e in db.query(Event).all() if "Ali" in e.text]) == 2          # once a day for a customer and a reason
+
+    days = gd.customer_use(a["id"], 3)["days"]
+    assert [d["day"] for d in days] == [gd.day_of(NOW - 2 * 86400), gd.day_of(NOW - 86400), gd.day_of(NOW)] and days[-1] == {"day": gd.day_of(NOW), "bytes": 2 * 2 ** 30 + 1000, "questions": 40, "connections": 3, "limited": 0, "moves": 2}
+    gd.remove_customer(a["id"])
+    w["stats"]["by_customer"][str(b["id"])] = 900
+    gd.run()
+    assert str(a["id"]) not in gd._use()          # a customer who was removed leaves no use behind
+
+
+def test_a_cap_of_the_day_sends_a_heavy_customers_games_his_own_way_only_when_the_owner_set_one(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    a = gd.add_customer("Ali")
+    gd.run()
+    w["stats"]["by_customer"] = {str(a["id"]): 5 * 2 ** 30}
+    gd.run()
+    doc = json.loads([x for x in w["wrote"] if x[1] == "state.json"][-1][2])
+    assert "over" not in doc and gd.state()["customers"][0]["live"] is True          # no cap was set: nothing is done to him
+    gd.configure(limits={"day_cap_gb": 4})
+    gd.run()
+    doc = json.loads([x for x in w["wrote"] if x[1] == "state.json"][-1][2])
+    assert doc["over"] == [a["id"]] and [x["id"] for x in doc["customers"]] == [a["id"]] and gd.state()["customers"][0]["flags"] == ["capped"]
+    monkeypatch.setattr(gd, "_now", lambda: NOW + 86400)          # tomorrow he starts again
+    gd.run()
+    assert "over" not in json.loads([x for x in w["wrote"] if x[1] == "state.json"][-1][2])
+
+
+def test_the_api_sets_the_limits_blocks_a_customer_and_shows_his_days(client, monkeypatch):
+    w = _world(monkeypatch)
+    client.post("/api/gamedns/nodes", json={"server_id": w["ir"], "exit_server_id": w["ex"]})
+    cu = client.post("/api/gamedns/customers", json={"name": "Sara"}).json()["customer"]
+    r = client.put("/api/gamedns", json={"limits": {"reg_day": 9}}).json()
+    assert r["limits"]["reg_day"] == 9 and r["limits"]["qps"] == gd.LIMITS["qps"]          # only the number that was sent changed
+    assert client.put("/api/gamedns", json={"limits": {"qps": 1}}).status_code == 422 and client.put("/api/gamedns", json={"limits": {"day_cap_gb": -1}}).status_code == 422
+    assert client.put(f"/api/gamedns/customers/{cu['id']}", json={"blocked": True}).json()["customer"]["blocked"] is True
+    s = client.get("/api/gamedns").json()["customers"][0]
+    assert s["blocked"] is True and s["live"] is False and s["off"] is False          # the panel's own switch, beside the one the shop bot keeps
+    one = client.get(f"/api/gamedns/customers/{cu['id']}").json()["customer"]
+    assert len(one["days"]) == 30 and one["days"][-1]["day"] == gd.day_of(NOW) and one["name"] == "Sara" and client.get("/api/gamedns/customers/999").status_code == 404
+    assert len(client.get(f"/api/gamedns/customers/{cu['id']}?days=500").json()["customer"]["days"]) == gd.KEEP_DAYS
+
+
+def test_the_page_is_a_strip_and_four_tabs_with_the_customers_first():
+    js = (WEB / "gamedns.js").read_text(encoding="utf-8")
+    assert 'tab: "customers"' in js and all(k in js for k in ('["customers", "Customers"]', '["nodes", "Nodes"]', '["games", "Games"]', '["guard", "Protection"]'))
+    assert all(k in js for k in ("gdOpen", "gdBars", "gdBlock", "gdGuardSave", "GD_FILTER", "GD_SORT", "/api/gamedns/customers/")) and "<th><button" not in js and "<th><input" not in js
+    assert all("gd-l-" in js and k in js for k in gd.LIMITS)          # every number of the limits can be set on the page

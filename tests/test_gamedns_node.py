@@ -425,3 +425,84 @@ def test_the_page_is_served_over_tls_under_its_name_and_a_stranger_still_reaches
         tls.close()
 
     asyncio.run(round_())
+
+
+# ------------------------------------------------------------------ 1.69.393: what holds misuse back, and what is counted for each customer
+class _Tr:
+    def __init__(self):
+        self.sent = []
+
+    def sendto(self, data, addr):
+        self.sent.append((data, addr))
+
+
+def _fresh(monkeypatch):
+    monkeypatch.setattr(g, "RATE", {})
+    monkeypatch.setattr(g, "DAY_REG", {})
+    monkeypatch.setattr(g, "STATS", {**g.STATS, "queries": 0, "game_queries": 0, "refused": 0, "forwarding": 0, "by_customer": {}, "q_customer": {}, "c_customer": {}, "limited": {}})
+
+
+def test_an_address_has_a_share_of_questions_for_a_second_and_for_a_minute(book, monkeypatch):
+    _fresh(monkeypatch)
+    assert all(g.may_ask("198.51.100.7", 1000.0) for _ in range(g.PER_SECOND)) and not g.may_ask("198.51.100.7", 1000.5)
+    assert g.may_ask("198.51.100.7", 1001.0) and g.may_ask("198.51.100.9", 1000.5)          # a new second; another address has its own share
+    book.load(_state(limits={"qps": 25, "qpm": 200}))
+    g.RATE.clear()
+    got = [g.may_ask("198.51.100.7", 6000 + i // 25) for i in range(260)]          # 25 a second, second after second: the minute's share ends them
+    assert got[:200] == [True] * 200 and not any(got[200:]) and g.may_ask("198.51.100.7", 6060.0)
+    book.load(_state(limits={"qps": 1, "qpm": "x"}))
+    assert book.limit("qps", g.PER_SECOND, 20) == 20 and book.limit("qpm", g.PER_MINUTE, 200) == g.PER_MINUTE and book.limit("reg_day", g.REG_DAY) == g.REG_DAY          # nonsense from the panel never opens the door
+
+
+def test_the_questions_of_a_flood_or_a_tunnel_are_dropped_and_a_customers_questions_are_counted(book, monkeypatch):
+    _fresh(monkeypatch)
+    d = g._Dns()
+    d.connection_made(_Tr())
+
+    for qtype in g.NO_TYPES:
+        d.datagram_received(_query("x.game.example", qtype), ("198.51.100.7", 4000))
+
+    assert d.tr.sent == [] and g.STATS["queries"] == 0 and set(g.NO_TYPES) >= {10, 252, 255}
+    d.datagram_received(_query("x.game.example"), ("198.51.100.7", 4000))
+    d.datagram_received(_query("x.game.example"), ("203.0.113.77", 4000))          # a stranger: silence, and nothing counted for anybody
+    assert len(d.tr.sent) == 1 and g.STATS["q_customer"] == {"7": 1} and g.STATS["refused"] == 1
+    book.load(_state(limits={"qps": 20, "qpm": 200}))
+
+    for _ in range(30):
+        d.datagram_received(_query("x.game.example"), ("198.51.100.7", 4000))
+
+    assert g.STATS["limited"]["7"] >= 9 and len(d.tr.sent) <= 21          # what a limit held back is counted for the customer: the panel shows it
+
+
+def test_a_customer_over_his_share_of_today_gets_the_real_address_and_is_not_carried(book, monkeypatch):
+    _fresh(monkeypatch)
+    book.load(_state(over=[7]))
+
+    async def go():
+        d = g._Dns()
+        d.connection_made(_Tr())
+        d.datagram_received(_query("x.game.example"), ("198.51.100.7", 4000))
+        await asyncio.sleep(0.05)
+        return d.tr.sent
+
+    assert asyncio.run(go()) == [] and g.STATS["game_queries"] == 0 and g.STATS["q_customer"] == {"7": 1}          # passed on like any other name (no resolver in this test: no answer), never answered with our address
+    assert book.allowed("198.51.100.7") and 7 in book.over
+    with pytest.raises(ValueError):          # a document that is broken is not taken (the keeper says so and goes on): the last good one stays in use
+        book.load(_state(over=["nonsense"]))
+
+    assert 7 in book.over
+
+
+def test_a_customer_registers_only_so_many_new_addresses_a_day(book, monkeypatch):
+    _fresh(monkeypatch)
+    book.load(_state(limits={"reg_day": 2}))
+    body = json.dumps({"key": "key-of-eight"}).encode()
+    assert [g.page_call("POST", "/gdns/register", body, f"203.0.113.{i}")[0] for i in (1, 2, 3)] == [200, 200, 429]
+    code, got = g.page_call("POST", "/gdns/register", body, "203.0.113.4")
+    assert code == 429 and got["error"] == "often" and book.ips[8] == ["203.0.113.2"] and g.STATS["limited"]["8"] == 2
+    assert g.page_call("POST", "/gdns/register", body, "203.0.113.2")[0] == 200          # the address he already has costs nothing
+    assert g.page_call("POST", "/gdns/me", body, "203.0.113.9")[1]["ok"] is True
+    assert g.may_register(8, 86400 * 30000.0) is True                                   # a new day
+    book.load(_state(limits={"reg_day": 0}))
+    g.DAY_REG.clear()
+    assert all(g.may_register(8) for _ in range(500))                                    # 0 from the panel: no such limit
