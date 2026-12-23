@@ -386,6 +386,12 @@ When the tunnel has been down for `after` seconds (20), its warm standby does no
 a connection that arrives on a users' port is sent on inside Iran to the far standby's port on the other server. No DNS, no new address, about two seconds. The users go back by the detour's own job
 when the tunnel has been up for `hold` seconds (ten minutes); open connections keep running until they end. The owner is told at the takeover and at the way back (events and Telegram).
 
+Since 1.69.377 the far standby also takes over while the warm standby DOES hold the users, when that warm standby is no cure: the last look at the Iran server's own line (`extra["net"]`, at most seven
+minutes old) says "bad" or "down" while the other Iran servers are still reached (`line_sick`), or a config that rides the tunnel was tested after the handover and is still down (`users_down`), or the
+warm standby itself is not up. The tunnel's row need not say "down" then - the repair may have removed it and be building it again. The detour's chain is jumped to from the top of PREROUTING, above the
+warm standby's redirect, so new connections go to the far standby and the open ones stay where they are. A handover made by the button or by a swap is left alone. First seen on 2026-12-23: an Iran
+server lost 45 % toward the internet, the warm standby took the users of one tunnel 18 seconds after the cut - two seconds before the far standby's turn - and their config stayed down for four minutes.
+
 It needs the tunnel's Iran server to answer (a server that is off is the DNS failover's work), and the bytes of a takeover cross Iran twice. `GET /api/farstandby` shows every tunnel with its far standby,
 `PUT /api/farstandby` takes `{"on", "after", "hold_minutes"}`. No page yet.
 

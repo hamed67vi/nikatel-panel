@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.377 - The far standby also takes over when the standby of the same server is no cure
+
+> به زبان ساده: تا حالا اگر standby همان سرور ایران زودتر مشتری‌ها را می‌گرفت، standby سرور دیگر کنار می‌ماند، حتی وقتی خط خود آن سرور خراب بود. از این به بعد اگر خط سرور ایران مختل باشد، یا config آن tunnel روی standby همان سرور هنوز قطع باشد، مشتری‌ها به standby سرور ایران دیگر فرستاده می‌شوند.
+> In short: until now the far standby stood by whenever the standby of the same Iran server had taken the customers first, even when that server's own line was the trouble. Now, when the line of the Iran server is disturbed, or the tunnel's config is still down on the standby of the same server, the customers are sent on to the far standby on the other Iran server.
+
+Seen on the first night of 1.69.375 (2026-12-23): an Iran server lost 45 % of its packets toward the internet for eight minutes. One of its tunnels went down, the warm standby of the same server took its users after 18 seconds - two seconds before the far standby's turn -, the repair removed the tunnel and built it again (three builds failed), and the config of that country was down for four minutes on that warm standby while a far standby stood ready on a healthy server. The owner: "fix it".
+
+- **When.** The warm standby holds the users for `after` seconds (20), the tunnel is not up (cut, degraded, or removed and being built again - its row need not say "down"), the far standby is up, and one of these says the warm standby is no cure: the last look at the Iran server's own line (at most seven minutes old) is "bad" or "down" while the other Iran servers are still reached (`line_sick`); a config that rides the tunnel was tested after the handover and is still down (`users_down`); the warm standby itself is not up.
+- **How.** The same takeover as before (`detour.put_far`): the detour's chain stands above the warm standby's redirect, so every new connection goes to the far standby on the other Iran server; open connections stay where they are. The way back is unchanged: ten minutes of a healthy tunnel.
+- **Left alone.** A handover the owner made by the button, the handover of a swap, a tunnel that is up, a server that reaches no other Iran server either, a look at the line that is old.
+- Tests: `tests/test_farstandby.py` (four more). Not seen on a real cut yet.
+- Nothing is limited for customers.
+
 ## 1.69.376 - Gaming DNS: the customers the shop bot sells are taken in by themselves
 
 > به زبان ساده: حالا DNS گیمینگ در ربات فروش هم فروخته می‌شود. مشتری در ربات از کیف پولش می‌خرد یا تمدید می‌کند و panel هر نیم دقیقه فروش‌های ربات را می‌خواند و همان مشتری را روی سرورهای DNS فعال می‌کند. این خواندن خاموش است تا خودتان در صفحهٔ Gaming DNS دکمهٔ «Shop bot» را روشن کنید.
