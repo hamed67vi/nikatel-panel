@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.397 - A better type is taken for a healthy tunnel too - at night, beside it, without a cut
+
+> به زبان ساده: اگر Doctor نوع بهتری برای یک tunnel پیدا کند، حتماً جایگزینش می‌کند، حتی وقتی مشتری‌ها مشکلی ندارند. ولی این کار را فقط بین ساعت ۱ تا ۷ صبح تهران انجام می‌دهد که کمترین مشتری وصل است، و به همان روش بدون قطعی: نوع جدید کنار قبلی ساخته می‌شود و tunnel قبلی فقط وقتی برداشته می‌شود که اتصال‌های بازش تمام شده باشند.
+> In short: when the Doctor finds a better type for a tunnel it does take it, also when the customers have no problem - but only between 01:00 and 07:00 Tehran, when the fewest are connected, and the way that cuts nobody: the new type is built beside the old one, and the old tunnel is removed only when the connections open on it have ended.
+
+1.69.396 stopped every automatic change of type while the users of a tunnel are fine. The owner, the same day: «اگر نوع بهتری بود حتما جایگزین شه ولی حتما بدون قطعی باشه».
+
+- `doctor._run_retype` (automatic, not the way back): users fine and it is not the quiet hours -> the story says the change waits for them; in the quiet hours, or when the users are not fine, the change runs as the
+  swap beside the tunnel (`swap.beside`). The triggers ask again by themselves (the upgrade rule, the duel, the unsteady type).
+- The automatic repair and the move for quality stay held while the users are fine (1.69.396).
+- Tests: `tests/test_healthy_tunnel_stays.py` (the change of type by the hour).
+- Nothing is limited for customers.
+
 ## 1.69.396 - The Doctor leaves a tunnel whose users are fine alone
 
 > به زبان ساده: Doctor دیگر به tunnel ای که مشتری‌هایش مشکلی ندارند دست نمی‌زند. قبل از هر تعمیر خودکار، تغییر نوع یا جابه‌جایی برای کیفیت، نگاه می‌کند که config های آن tunnel در نیم ساعت اخیر test هایشان را گذرانده‌اند یا نه؛ اگر گذرانده‌اند، کاری نمی‌کند.

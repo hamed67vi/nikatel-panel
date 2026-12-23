@@ -6,7 +6,7 @@ import pytest
 
 from nikatel.db import session
 from nikatel.models import Config, ConfigSample, Server, Tunnel
-from nikatel.services import autopilot, doctor, license, swap, userq
+from nikatel.services import autopilot, doctor, duel, license, swap, userq
 from nikatel.services import tunnels as tun
 
 
@@ -73,18 +73,24 @@ def test_three_failed_tests_or_too_few_tests_say_the_users_are_not_fine(monkeypa
     assert userq.users_fine(w.tid) == "" and userq.users_fine(w.tid, minutes=2) == ""      # ... and four tests in two minutes say nothing
 
 
-def test_the_doctors_own_change_of_type_waits_while_the_users_are_fine(monkeypatch):
+def test_a_better_type_is_taken_for_a_healthy_tunnel_in_the_quiet_hours_only(monkeypatch):
+    """1.69.397 - the owner: "when there is a better type it must take its place, but without a cut". By day the change waits; at night it is the swap beside the tunnel."""
     w = World(monkeypatch)
-    calls = []
+    calls, night = [], [False]
     monkeypatch.setattr(license, "tunnel_kind_allowed", lambda kind: True)
+    monkeypatch.setattr(duel, "in_quiet_hours", lambda ts, off=210: night[0])
     monkeypatch.setattr(swap, "beside", lambda aid, snap, kind, why, before, revert=False, lossy=None, close=True: calls.append((kind, revert)) or swap.HOLD)
     doctor._run_retype(7, w.tid, "wssmux", "", "wssmux gave 1.6 times as much in the Doctor's tests", True)
-    assert calls == [] and "its users are fine" in w.said[-1] and "Its type is not changed to wssmux now" in w.said[-1]
-    doctor._run_retype(7, w.tid, "wssmux", "", "the users left the new type", True, True)          # the way back to the old type is not held
-    assert calls == [("wssmux", True)]
+    assert calls == [] and "its users are fine" in w.said[-1] and "waits for the quiet hours (01:00-07:00 Tehran)" in w.said[-1]          # by day: the users are fine, the better type waits
+    night[0] = True
+    doctor._run_retype(7, w.tid, "wssmux", "", "wssmux gave 1.6 times as much in the Doctor's tests", True)
+    assert calls == [("wssmux", False)]                                                             # at night it is taken, beside the tunnel
+    night[0] = False
+    doctor._run_retype(7, w.tid, "wssmux", "", "the users left the new type", True, True)          # the way back to the old type is not held at any hour
+    assert calls == [("wssmux", False), ("wssmux", True)]
     w.set(record={"port_mapping": "8075", "ux": {"grade": "poor"}})
-    doctor._run_retype(7, w.tid, "wssmux", "", "its users get a poor connection", True)
-    assert calls == [("wssmux", True), ("wssmux", False)]
+    doctor._run_retype(7, w.tid, "wssmux", "", "its users get a poor connection", True)            # users that are NOT fine: at once, whatever the hour
+    assert calls == [("wssmux", False), ("wssmux", True), ("wssmux", False)]
 
 
 def test_the_automatic_repair_does_not_touch_a_tunnel_whose_users_are_fine(monkeypatch):

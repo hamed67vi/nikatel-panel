@@ -416,6 +416,8 @@ Since 1.69.396 the Doctor asks `userq.users_fine` before it acts on its own idea
 `auto`, also after a duel) and a move for quality (`doctor.move_now`, the chronic and the slow tunnel) are not started while the users of the tunnel are fine - the tunnel is up or degraded and carries them itself,
 its grade is not poor or bad, its configs are up and passed their tests of the last half hour (three hours for a move). Not held: a tunnel that is down, one whose users stand on a standby, the way back to an
 old type, the moves of a crowded server, a failover, the return to the home server, and everything the owner starts by hand.
+Since 1.69.397 a better type IS taken for a tunnel whose users are fine (the owner: "it must take its place, but without a cut"): the automatic change of type waits for the quiet hours (01:00-07:00 Tehran,
+`duel.in_quiet_hours`) and is then the swap beside the tunnel as always. The repair and the move for quality stay held while the users are fine.
 config about every 30 seconds, so a cut is still felt for roughly 20 to 40 seconds before the users are carried on.
 ### The twin of a foreign server that is off (1.69.392)
 

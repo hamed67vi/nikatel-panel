@@ -674,12 +674,16 @@ def _run_retype(aid: int, tunnel_id: int, kind: str, was: str, why: str, auto: b
         raise ValueError(f"{snap['name']} runs as {cur} now, not as {was}: the suggestion is out of date")
 
     if auto and not revert:          # (1.69.396) the Doctor's own idea (a faster type, a steadier one, a duel it won): not while the users are fine. The way back to the old type (`revert`) is not held
-        from . import userq
+        from . import duel, userq
 
         fine = userq.users_fine(tunnel_id)
 
-        if fine:
-            say(f"{snap['name']}: {fine}. Its type is not changed to {kind} now ({why[:160]}): the Doctor does not change a tunnel whose users are fine.", done=True, ok=True)
+        # (1.69.397, the owner, 2026-12-24: "when there is a better type it MUST take its place - but without a cut: the customer must feel nothing") A better type is taken for a tunnel whose users are fine too,
+        # but only in the quiet hours (01:00-07:00 Tehran, the duel's own): the change is the swap beside the tunnel - new connections ride the new type at once, the old tunnel is removed only when the
+        # connections that are open on it have ended - and at night the fewest are open. A tunnel whose users are NOT fine is changed at any hour, as always.
+        if fine and not duel.in_quiet_hours(time.time(), duel._tz()):
+            say(f"{snap['name']}: {fine}. The change to {kind} ({why[:160]}) waits for the quiet hours ({duel.QUIET_HOURS[0]:02d}:00-{duel.QUIET_HOURS[1]:02d}:00 Tehran): a better type is taken while the fewest "
+                "users are on the tunnel, beside it and without a cut.", done=True, ok=True)
             return
 
     before = float(((snap["record"].get("bw") or {}).get("down")) or 0) if before_override is None else float(before_override)          # (1.69.290: the caller says what the speed bar is - 0 for a tunnel that is changed because its type is UNSTEADY, not because it is slow)
