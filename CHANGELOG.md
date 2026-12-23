@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.69.384 - Gaming DNS: "set up" is called "نحوه فعالسازی DNS" on the customers' page
+
+The owner, of the heading «راه‌اندازی»: «به جای اینم بنویس نحوه فعالسازی DNS» - first for the bot, then, asked whether the page should say the same: «بله، عوض کن».
+
+- The second button of the header and the heading of that part read "نحوه فعالسازی DNS".
+
 ## 1.69.383 - Gaming DNS: three buttons on top of the customers' page
 
 The owner, with a picture of the two lower parts of the page ("set up", "when it does not work"): «برای این دوتام 2 تا دکمه اون بالا تو هدر درست کن / تو هدر یه جام بزار برای ثبت آی پی».
