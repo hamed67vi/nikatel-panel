@@ -1,3 +1,3 @@
 """Nikatel panel."""
 
-__version__ = "1.69.378"
+__version__ = "1.69.379"

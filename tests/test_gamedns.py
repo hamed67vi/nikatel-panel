@@ -381,3 +381,63 @@ def test_the_page_is_in_the_menu_and_the_program_ships_with_the_panel():
     page = gd.PAGE.read_text(encoding="utf-8")
     assert "/gdns/me" in page and "/gdns/register" in page and "http://" not in page.replace("http://www.w3.org", "") and "https://" not in page          # the customer's page loads nothing from anywhere else
     compile(gd.CODE.read_text(encoding="utf-8"), "gamedns_node.py", "exec")
+
+
+def test_the_bot_is_read_on_the_server_it_runs_on_when_one_is_named(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    asked, old = [], gd.run_script
+
+    def script(node, name, params=None, timeout=0):
+        if name == "gdns_bot":
+            asked.append((node.host, dict(params)))
+            return "id\tuserid\tskey\tuntil_ts\tmax_ips\toff\n7\t5445\t" + "a" * 24 + f"\t{NOW + 86400}\t1\t0\n"
+
+        return old(node, name, params, timeout=timeout) if params is not None else old(node, name, timeout=timeout)
+
+    monkeypatch.setattr(gd, "run_script", script)
+    monkeypatch.setattr(gd.shopbot, "query", lambda sql: (_ for _ in ()).throw(AssertionError("the Shop bot section's host is not asked when a server is named")))
+
+    with pytest.raises(ValueError):
+        gd.configure(bot_server=987654)
+
+    with pytest.raises(ValueError):
+        gd.configure(bot_db="nikabot; id")
+
+    s = gd.configure(bot=True, bot_server=w["ex"], bot_db="shop_1")
+    assert s["bot"] is True and s["bot_server"] == w["ex"] and s["bot_db"] == "shop_1"
+    gd.run()
+    s = gd.state()
+    assert [p for _h, p in asked] == [{"DB": "shop_1"}] and [x["name"] for x in s["customers"]] == ["bot 5445 #7"] and s["bot_error"] == "" and s["bot_rows"] == 1
+    assert gd.configure(bot_server=0)["bot_server"] == 0
+
+
+def test_the_read_on_the_bots_server_is_one_fixed_select():
+    text, rules = ssh.SCRIPTS["gdns_bot"]
+    assert "gdns_bot" not in ssh.ACTIONS and re.fullmatch(rules["DB"], "nikabot") and not any(re.fullmatch(rules["DB"], x) for x in ("", "a b", "a'; id", "a-b", "x" * 41))
+    assert text.count("@DB@") == 1 and "'@DB@'" in text and "SELECT id, userid, skey, until_ts, max_ips, off FROM gdns_subs" in text and not re.search(r"\b(UPDATE|INSERT|DELETE|DROP|rm|mv)\b", text)
+    from pydantic import ValidationError
+
+    from nikatel.api.gamedns import ConfIn
+
+    with pytest.raises(ValidationError):
+        ConfIn(bot_db="a b")
+
+    with pytest.raises(ValidationError):
+        ConfIn(bot_server=-1)
+
+    assert ConfIn(bot=True, bot_server=62, bot_db="nikabot").bot_server == 62
+
+
+def test_one_person_of_the_bot_may_hold_several_subscriptions():
+    c = gd.conf({"customers": [{"id": 1, "name": "bot 5445", "key": "a" * 24, "max": 1, "until": NOW + 100, "ips": ["1.1.1.1"], "bot_uid": "5445"}], "next_id": 2})
+    rows = [{"id": "1", "userid": "5445", "skey": "a" * 24, "until_ts": str(NOW + 100), "max_ips": "1", "off": "0"},
+            {"id": "2", "userid": "5445", "skey": "b" * 24, "until_ts": str(NOW + 200), "max_ips": "1", "off": "0"},
+            {"id": "x", "userid": "5445", "skey": "c" * 24, "until_ts": "1", "max_ips": "1", "off": "0"}]
+    assert gd.merge_bot(c, rows, NOW) is True
+    a, b = c["customers"]
+    assert len(c["customers"]) == 2 and a["id"] == 1 and a["bot_sid"] == "1" and a["ips"] == ["1.1.1.1"] and a["name"] == "bot 5445"          # the one taken in before the rows had an id is the same customer still
+    assert b["name"] == "bot 5445 #2" and b["key"] == "b" * 24 and b["bot_uid"] == "5445" and b["bot_sid"] == "2" and b["until"] == NOW + 200
+    assert gd.merge_bot(c, rows, NOW) is False
+    assert gd.merge_bot(c, rows[:1], NOW) is True and b["off"] is True and not a.get("off")          # the second row is gone: only that one is switched off
+    assert gd.merge_bot(c, rows, NOW) is True and b["off"] is False and len(c["customers"]) == 2

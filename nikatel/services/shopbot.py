@@ -63,6 +63,9 @@ def _rows(out: str) -> list[dict]:
     return [dict(zip(head, (_unescape(v) for v in ln.split("\t")))) for ln in lines[1:]]
 
 
+rows = _rows          # (the gaming DNS reads the bot's table on the bot's own server with it, 1.69.379)
+
+
 def query(sql: str) -> list[dict]:
     """Read-only SELECT / SHOW against the bot's database."""
     s = str(sql or "").strip().rstrip(";")

@@ -68,9 +68,20 @@ window.gdOnOff = async () => {
 };
 
 window.gdBot = async () => {
-  const bot = !gd.d.bot;
-  if (!await gconfirm(bot ? "Take in the customers the shop bot sells? Its table is read every half minute; the time, the key and the number of addresses of such a customer are the bot's." : "Stop taking in what the shop bot sells? The customers it sold so far stay as they are now.")) return;
-  try { await gdSend("/api/gamedns", "PUT", {bot}); toast(bot ? "✓ The shop bot's customers are taken in" : "✓ The shop bot is not read any more", "ok"); refresh(); } catch (e) { gdErr(e); }
+  if (gd.d.bot) {
+    if (!await gconfirm("Stop taking in what the shop bot sells? The customers it sold so far stay as they are now.")) return;
+    try { await gdSend("/api/gamedns", "PUT", {bot: false}); toast("✓ The shop bot is not read any more", "ok"); refresh(); } catch (e) { gdErr(e); }
+    return;
+  }
+  const opt = gd.servers.map(s => `<option value="${s.id}"${s.id === gd.d.bot_server ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+  showModal("<b>Shop bot</b>", `<div class="mut">Take in the customers the shop bot sells: its table is read every half minute on the server the bot runs on; the time, the key and the number of addresses of such a customer are the bot's.</div>
+    <label style="display:block;margin:8px 0">The bot runs on<select id="gd-bs"><option value="0">the host of the Shop bot section</option>${opt}</select></label>
+    <label style="display:block;margin:8px 0">Its database<input id="gd-bd" value="${esc(gd.d.bot_db || "nikabot")}"></label>
+    <div class="row"><span class="sp"></span><button onclick="gdBotOn()">Switch on</button></div>`);
+};
+
+window.gdBotOn = async () => {
+  try { await gdSend("/api/gamedns", "PUT", {bot: true, bot_server: Number($("#gd-bs").value), bot_db: $("#gd-bd").value.trim()}); hideModal(); toast("✓ The shop bot's customers are taken in", "ok"); refresh(); } catch (e) { gdErr(e); }
 };
 
 window.gdSaveNames = async () => {

@@ -50,7 +50,7 @@ PAGE = Path(__file__).resolve().parent.parent / "gamedns_page.html"
 NAME_RE = r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}"
 _LOCK = threading.RLock()          # the job and the API both read, change and write the document
 _MEM: dict = {"nodes": {}, "failing": set(), "used": {}, "bot_at": 0, "bot_error": "", "bot_rows": 0}
-BOT_SQL = "SELECT userid, skey, until_ts, max_ips, off FROM gdns_subs ORDER BY userid LIMIT 2000"          # what the shop bot sold (its module game_dns.php keeps one row per customer)
+BOT_SQL = "SELECT id, userid, skey, until_ts, max_ips, off FROM gdns_subs ORDER BY id LIMIT 2000"          # what the shop bot sold (its module game_dns.php keeps one row per subscription; one person may hold several)
 
 
 # ------------------------------------------------------------------ pure
@@ -58,7 +58,7 @@ def conf(v: dict | None) -> dict:
     v = v or {}
     return {"on": bool(v.get("on", True)), "nodes": [dict(n) for n in v.get("nodes") or [] if isinstance(n, dict)], "names": [str(x) for x in v.get("names") or []], "direct": [str(x) for x in v.get("direct") or []],
             "upstream": [str(x) for x in v.get("upstream") or []], "always": [str(x) for x in v.get("always") or []], "customers": [dict(c) for c in v.get("customers") or [] if isinstance(c, dict)],
-            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
+            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}}
 
 
 def clean_names(names: list[str], what: str = "names") -> list[str]:
@@ -165,27 +165,35 @@ def merge_bot(c: dict, rows: list[dict], now: int) -> bool:
     adds what it learns itself (his addresses, his use). A row that is not well formed is passed over; a customer of the bot whose row is gone is switched off, never removed (his row may come back).
     True when something changed."""
     changed, seen = False, set()
-    mine = {str(x.get("bot_uid")): x for x in c["customers"] if x.get("bot_uid")}
+    mine = {_bot_ref(x.get("bot_uid"), x.get("bot_sid")): x for x in c["customers"] if x.get("bot_uid")}
 
     for r in rows:
-        uid, key = str(r.get("userid") or ""), str(r.get("skey") or "")
+        uid, key, sid = str(r.get("userid") or ""), str(r.get("skey") or ""), str(r.get("id") or "")
 
         try:
             want = {"key": key, "until": max(0, int(r.get("until_ts") or 0)), "max": max(1, min(10, int(r.get("max_ips") or 1))), "off": str(r.get("off") or "0") not in ("0", "")}
         except (TypeError, ValueError):
             continue
 
-        if not re.fullmatch(r"\d{3,20}", uid) or not re.fullmatch(r"[A-Za-z0-9_-]{16,48}", key):
+        if not re.fullmatch(r"\d{3,20}", uid) or not re.fullmatch(r"[A-Za-z0-9_-]{16,48}", key) or not re.fullmatch(r"\d{0,10}", sid):
             continue
 
-        seen.add(uid)
-        cust = mine.get(uid)
+        ref = _bot_ref(uid, sid)          # (1.69.379) one person may hold several subscriptions: the id of the row tells them apart
+        cust = mine.get(ref)
+
+        if cust is None and sid and uid in mine and mine[uid].get("key") == key and uid not in seen:          # taken in before the rows had an id: the same subscription, by its key
+            cust = mine.pop(uid)
+            cust["bot_sid"] = sid
+            mine[ref] = cust
+            changed = True
+
+        seen.add(ref)
 
         if cust is None:
             if len(c["customers"]) >= MAX_CUSTOMERS:
                 continue
 
-            cust = {"id": c["next_id"], "name": f"bot {uid}", "ips": [], "used": 0, "made": int(now), "note": "sold by the shop bot", "bot_uid": uid, **want}
+            cust = {"id": c["next_id"], "name": f"bot {uid} #{sid}" if sid else f"bot {uid}", "ips": [], "used": 0, "made": int(now), "note": "sold by the shop bot", "bot_uid": uid, **({"bot_sid": sid} if sid else {}), **want}
             c["customers"].append(cust)
             c["next_id"] += 1
             changed = True
@@ -196,12 +204,16 @@ def merge_bot(c: dict, rows: list[dict], now: int) -> bool:
             cust["ips"] = (cust.get("ips") or [])[-want["max"]:]
             changed = True
 
-    for uid, cust in mine.items():
-        if uid not in seen and not cust.get("off"):
+    for ref, cust in mine.items():
+        if ref not in seen and not cust.get("off"):
             cust["off"] = True
             changed = True
 
     return changed
+
+
+def _bot_ref(uid, sid) -> str:
+    return f"{uid}/{sid}" if sid else str(uid)
 
 
 def node_state(c: dict, node: dict, panel_ip: str = "") -> dict:
@@ -280,6 +292,19 @@ def _look(row: dict) -> dict:
     return parse_look(run_script(_node(row), "gdns_look", timeout=20))
 
 
+def _sold(c: dict) -> list[dict]:
+    """What the shop bot sold. `bot_server` = the server of the panel the bot really runs on (its database is read there, as root); 0 = the host of the panel's own Shop bot section."""
+    if not c["bot_server"]:
+        return shopbot.query(BOT_SQL)
+
+    row = _server(c["bot_server"])
+
+    if row is None:
+        raise ValueError("the server the shop bot was said to run on is not in the panel any more: choose it again")
+
+    return shopbot.rows(run_script(_node(row), "gdns_bot", {"DB": c["bot_db"]}, timeout=40))
+
+
 def _panel_ip() -> str:
     from .facts import _own_address  # (here: facts reads half the panel)
 
@@ -293,7 +318,7 @@ def _say(level: str, text: str, ref: str) -> None:
 
 
 def _save(c: dict) -> None:
-    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot")})
+    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db")})
 
 
 def _write_exit(c: dict, exit_server_id: int) -> None:
@@ -435,7 +460,7 @@ def run() -> None:
 
     if c0["bot"]:          # what the shop bot sold since the last look (one read of its table; a failed read changes nothing)
         try:
-            sold = shopbot.query(BOT_SQL)
+            sold = _sold(c0)
             _MEM.update(bot_at=_now(), bot_error="", bot_rows=len(sold))
         except (SSHError, RuntimeError, ValueError, OSError, KeyError, TypeError) as e:
             _MEM["bot_error"] = str(e)[:200]
@@ -524,9 +549,22 @@ def _tell(sid: int, name: str, error: str) -> None:
 
 
 # ------------------------------------------------------------------ the owner's word: the list and the customers
-def configure(on: bool | None = None, names: list[str] | None = None, direct: list[str] | None = None, upstream: list[str] | None = None, always: list[str] | None = None, bot: bool | None = None) -> dict:
+def configure(on: bool | None = None, names: list[str] | None = None, direct: list[str] | None = None, upstream: list[str] | None = None, always: list[str] | None = None, bot: bool | None = None, bot_server: int | None = None,
+              bot_db: str | None = None) -> dict:
     with _LOCK:
         c = conf(st.get("gamedns"))
+
+        if bot_server is not None:
+            if bot_server and _server(bot_server) is None:
+                raise ValueError("there is no such server")
+
+            c["bot_server"] = int(bot_server)
+
+        if bot_db is not None:
+            if not re.fullmatch(r"[A-Za-z0-9_]{1,40}", bot_db):
+                raise ValueError("the name of the bot's database: letters, digits and _ only")
+
+            c["bot_db"] = bot_db
 
         if bot is not None:
             c["bot"] = bool(bot)
@@ -668,7 +706,7 @@ def state() -> dict:
 
     customers = [{**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "live": bool(c["on"]) and not x.get("off") and not (x.get("until") and x["until"] < now)} for x in c["customers"]]
     return {"on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
-            "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
+            "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
 
 
 # the list a first node starts with (the owner changes it on the page). Names whose game talks on ports other than 80 and 443 do NOT belong here: such a name would be answered with our address and the game

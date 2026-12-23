@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.379 - Gaming DNS: what the shop bot sold is read on the server the bot really runs on
+
+> به زبان ساده: هر کاربر ربات حالا می‌تواند چند اشتراک DNS گیمینگ داشته باشد (برای دستگاه دیگر یا برای مشتری‌های یک همکار) و panel هر کدام را یک مشتری جدا می‌بیند. همچنین panel خریدهای DNS گیمینگ را از جایی می‌خواند که در بخش Shop bot نوشته شده بود، و آن‌جا یک نسخهٔ قدیمی ربات است نه ربات اصلی؛ برای همین خرید ربات به panel نمی‌رسید. حالا وقتی «Shop bot» را روشن می‌کنید، می‌پرسد ربات روی کدام سرور است و از همان سرور می‌خواند.
+> In short: the panel read the gaming DNS sales on the host of its Shop bot section, which is an old copy of the bot and not the bot that sells, so a purchase never arrived. Switching "Shop bot" on now asks which server the bot runs on and reads the sales there.
+
+The owner, 2026-12-23: "switch it on" - and the read failed: the table of the bot's sales is not on the host the Shop bot section points to.
+
+- The document `gamedns` gets `bot_server` (a server of the panel; 0 = the host of the Shop bot section, as before) and `bot_db` (the name of the bot's database there, "nikabot"). With a server named, the job reads the table with one fixed SELECT on that server (script `gdns_bot`: only the name of the database is put in, letters, digits and _).
+- `PUT /api/gamedns` takes `bot_server` and `bot_db`; the button "Shop bot: off" opens a small window that asks for both.
+- **One person may hold several subscriptions** (the owner: "somebody may want to add a new device - a partner who wants to sell accounts to several people"): the bot keeps one row per subscription, the read now takes the `id` of the row too, and each row is a customer of its own (`bot <user> #<id>`, with its own link, time and addresses). A customer taken in before the rows had an id stays the same customer (told by its key).
+- Nothing else changes: the bot is still the master of what it sold, and a read that fails changes nothing.
+
 ## 1.69.378 - The menu: "Services" holds PasarGuard, L2TP and the gaming DNS
 
 > به زبان ساده: بخش Panel در منوی کناری حالا Services نام دارد. زیرش دیگر General و Users و Configs و Admins نیست؛ فقط سه سرویس هست: PasarGuard برای مدیریت panel، سرویس L2TP و DNS گیمینگ. همان چهار بخش قبلی از بین نرفته‌اند و وقتی PasarGuard را باز می‌کنی بالای صفحه به شکل tab هستند. L2TP هم دیگر زیر Network نیست.

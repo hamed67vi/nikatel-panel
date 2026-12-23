@@ -1021,6 +1021,10 @@ echo END
 
     # the GAMING DNS (services/gamedns.py, 1.69.373), a read of one server every half minute: whether its two services run, the counters of the node, what customers registered on it since the panel
     # last took them in (one JSON object a line, at most 500), and the links of two (GRE) this server has: "GDNS_LINK <interface> <its inner address/len> <the public address of the other end>".
+    # the gaming DNS: what the shop bot sold, read on the server the bot runs on (1.69.379; a fixed SELECT, the name of the database is the only thing put in)
+    "gdns_bot": (r"""mysql --batch --default-character-set=utf8mb4 '@DB@' -e 'SELECT id, userid, skey, until_ts, max_ips, off FROM gdns_subs ORDER BY id LIMIT 2000' 2>&1 | head -c 400000
+""", {"DB": r"^[A-Za-z0-9_]{1,40}$"}),
+
     "gdns_look": (r"""echo "GDNS_ACTIVE $(systemctl is-active nikatel-gdns 2>/dev/null || echo unknown) $(systemctl is-active nikatel-gdns-exit 2>/dev/null || echo unknown)"
 echo "GDNS_STATS $(cat /run/nikatel-gdns/stats.json 2>/dev/null)"
 [ -f /var/lib/nikatel-gdns/reg.jsonl ] && head -500 /var/lib/nikatel-gdns/reg.jsonl | sed -e 's/^/GDNS_REG /'
