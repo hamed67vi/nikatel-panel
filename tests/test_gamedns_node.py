@@ -181,6 +181,7 @@ def test_a_full_customer_replaces_his_oldest_address_and_the_page_says_so(book):
     page = g.__loader__.get_data(g.__file__.replace("gamedns_node.py", "gamedns_page.html")).decode()
     assert "/gdns/remove" in page and "جایگزین کردن با آی‌پی فعلی" in page and "آی‌پی‌های ثبت‌شده" in page and "مطمئنید" in page
     assert "تا آی‌پی‌ت رو ثبت نکنی، DNS اصلاً کار نمی‌کنه و بازی باز نمی‌شه." in page and ".mine .none{justify-content:center;text-align:center;color:var(--warn)" in page          # the empty list says what it costs, in the warning colour
+    assert page.count("<section id=") == 3 and 'id="tabs"' in page and page.count("data-t=") >= 3 and "position:sticky" in page and '<section id="t-setup" hidden>' in page          # three buttons in a header that stays on top: register, set up, when it does not work
     assert page.count("<details>") >= 8 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
 
 

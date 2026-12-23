@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.69.383 - Gaming DNS: three buttons on top of the customers' page
+
+The owner, with a picture of the two lower parts of the page ("set up", "when it does not work"): «برای این دوتام 2 تا دکمه اون بالا تو هدر درست کن / تو هدر یه جام بزار برای ثبت آی پی».
+
+- The page has a header that stays on top while scrolling, with three buttons: "ثبت آی‌پی" (the address, the registered addresses, the DNS addresses), "راه‌اندازی" (the steps and the devices) and "اگر کار نکرد".
+  One part is shown at a time; the page opens on the first.
+
 ## 1.69.382 - Gaming DNS: the empty list of addresses says what it costs
 
 The owner, with a picture of the customers' page («هنوز آی‌پی‌ای ثبت نشده است»): «تا آی‌پی‌ت رو ثبت نکنی، DNS اصلاً کار نمی‌کنه و بازی باز نمی‌شه. اینو بنویس به جاش با یه رنگ دیگه».

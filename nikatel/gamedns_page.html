@@ -11,7 +11,12 @@
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 Vazirmatn,"Segoe UI",Tahoma,sans-serif}
 main{max-width:760px;margin:0 auto;padding:22px 16px 60px}
-h1{font-size:22px;margin:8px 0 2px}
+h1{font-size:22px;margin:8px 0 8px}
+.top{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0 10px;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.tabs{display:flex;gap:8px}
+.tabs button{flex:1;padding:10px 6px;font-size:14px;font-weight:700;background:transparent;color:var(--mut);border:1px solid var(--line)}
+.tabs button.on{color:#fff;border-color:transparent;background:linear-gradient(90deg,var(--acc),var(--acc2))}
+section[hidden]{display:none}
 h2{font-size:16px;margin:0 0 10px;display:flex;align-items:center;justify-content:space-between;gap:8px}
 h2 small{font-weight:500;font-size:13px;color:var(--mut)}
 .sub{color:var(--mut);margin:0 0 18px;font-size:14px}
@@ -55,9 +60,13 @@ details ol{padding-inline-start:20px}
 </head>
 <body>
 <main>
-  <h1>DNS گیمینگ</h1>
+  <div class="top">
+    <h1>DNS گیمینگ</h1>
+    <div class="tabs" id="tabs"><button data-t="ip" class="on">ثبت آی‌پی</button><button data-t="setup">راه‌اندازی</button><button data-t="fix">اگر کار نکرد</button></div>
+  </div>
   <p class="sub" id="who">آی‌پی اینترنت خودتان را ثبت کنید و بعد آدرس DNS را در دستگاه بگذارید.</p>
 
+  <section id="t-ip">
   <div class="card">
     <div class="ipbox"><small>آی‌پی فعلی شما</small><div class="ip" id="ip">…</div></div>
     <div class="state warn" id="state">در حال بررسی…</div>
@@ -77,6 +86,9 @@ details ol{padding-inline-start:20px}
     <div class="facts" id="facts"></div>
   </div>
 
+  </section>
+
+  <section id="t-setup" hidden>
   <div class="card">
     <h2><span>راه‌اندازی</span></h2>
     <ol class="steps">
@@ -91,6 +103,9 @@ details ol{padding-inline-start:20px}
     <details><summary>مودم (برای همهٔ دستگاه‌های خانه)</summary><p>وارد صفحهٔ تنظیمات مودم شوید و در بخش <span class="en">LAN</span> یا <span class="en">DHCP</span> دو خانهٔ DNS را با آدرس‌های بالا پر کنید، بعد مودم را ذخیره کنید و دستگاه‌ها را دوباره وصل کنید.</p></details>
   </div>
 
+  </section>
+
+  <section id="t-fix" hidden>
   <div class="card">
     <h2><span>اگر کار نکرد</span></h2>
     <details><summary>بازی باز نمی‌شود</summary><p>اول بالای همین صفحه را نگاه کنید: باید نوشته باشد آی‌پی شما ثبت است. اگر ثبت نیست، آی‌پی اینترنت شما عوض شده است؛ دکمهٔ ثبت را بزنید و دستگاه را دوباره به شبکه وصل کنید.</p></details>
@@ -98,12 +113,21 @@ details ol{padding-inline-start:20px}
     <details><summary>می‌نویسد این آی‌پی برای اشتراک دیگری ثبت شده است</summary><p>همین اینترنت قبلاً با یک اشتراک دیگر ثبت شده است. با همان اشتراک آن را حذف کنید، یا به پشتیبانی پیام بدهید.</p></details>
     <details><summary>آی‌پی نشان‌داده‌شده مال من نیست</summary><p>فیلترشکن یا پروکسی روشن است. آن را خاموش کنید و صفحه را دوباره باز کنید.</p></details>
   </div>
+  </section>
 </main>
 <script>
 (function () {
   var m = location.pathname.match(/^\/k\/([A-Za-z0-9_-]{8,80})$/), key = m ? m[1] : "";
   var $ = function (id) { return document.getElementById(id); };
   var busy = false;
+
+  function tab(t) {          // the three parts of the page: one is shown at a time, its button is lit
+    ["ip", "setup", "fix"].forEach(function (x) { $("t-" + x).hidden = x !== t; });
+    Array.prototype.forEach.call($("tabs").children, function (b) { b.className = b.getAttribute("data-t") === t ? "on" : ""; });
+    window.scrollTo(0, 0);
+  }
+
+  Array.prototype.forEach.call($("tabs").children, function (b) { b.onclick = function () { tab(b.getAttribute("data-t")); }; });
 
   function call(path, body) {
     return fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(function (r) { return r.json(); });
