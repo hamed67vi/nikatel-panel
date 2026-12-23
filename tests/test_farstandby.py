@@ -82,11 +82,11 @@ def test_what_is_done_for_one_tunnel():
     assert d(up, None, auto=False) == "wait" and d(down, None) == "wait" and d({**up, "created_at": now - 60}, None) == "wait"          # a tunnel that is cut or new gets none now
     assert d(up, f) == "wait"
     assert d(down, f) == "takeover"
-    assert d({**down, "state_since": now - 10}, f) == "wait"                                  # not down long enough: the warm standby has its seconds first
-    assert d(down, f, standby_carries=True) == "wait"                                         # the warm standby of the same server carries the users
+    assert d({**down, "state_since": now - 3}, f) == "wait"                                   # not down for five seconds yet
+    assert d(down, f, standby_carries=True) == "takeover" and d(down, f, standby_carries=True, theirs=True) == "wait"          # the far standby comes first; a handover by hand or of a swap is theirs
     assert d(down, {**f, "state": "down"}) == "wait" and d(down, f, auto=False) == "wait" and d(down, f, retry_at=now + 30) == "wait"
     assert d({**down, "iran_online": False}, f) == "wait"                                     # a server that is off cannot be asked: the DNS failover's work
-    assert d({**up, "state": "degraded"}, f) == "wait"                                        # it still carries its users
+    assert d({**up, "state": "degraded"}, f) == "wait" and d({**up, "state": "degraded"}, f, hard="nothing passes through it") == "takeover"          # it still carries its users - unless nothing passes
     assert d(down, f, routed=True) == "hold" and d(up, f, routed=True) == "hold"              # the way back is the detour's
     assert d(up, {**f, "state": "down", "state_since": now - 1000}) == "rebuild" and d(up, {**f, "state": "down", "state_since": now - 100}) == "wait"
     assert d(down, {**f, "state": "down", "state_since": now - 1000}) == "wait"               # never while the tunnel is cut
@@ -95,8 +95,9 @@ def test_what_is_done_for_one_tunnel():
     assert d(up, f, on=False) == "drop" and d(up, None, on=False) == "wait" and d(down, f, on=False, routed=True) == "hold"
 
 
-def test_a_warm_standby_that_is_no_cure_does_not_hold_the_far_standby_back():
-    """1.69.377 - seen on 2026-12-23: an Iran server lost 45 % toward the internet, the warm standby took the users 18 s after the cut and the far standby stood by for four minutes."""
+def test_the_far_standby_comes_first_and_the_standby_of_the_same_server_never_holds_it_back():
+    """1.69.395 - the owner, 2026-12-24: every config that is cut must get its standby at once, and the standby must be from another Iran server. (1.69.375 gave the warm standby of the same server the first word,
+    1.69.377 let the far one in only when the warm one was proven no cure - seen 2026-12-23: an Iran server lost 45 % toward the internet and the far standby stood by for four minutes.)"""
     now = 100_000
     down = {"state": "down", "state_since": now - 60, "created_at": now - 90_000, "iran_online": True}
     again = {**down, "state": "starting", "state_since": now - 30}          # the repair removed the tunnel and builds it again: its row does not say "down"
@@ -106,17 +107,24 @@ def test_a_warm_standby_that_is_no_cure_does_not_hold_the_far_standby_back():
     def d(p, f, **kw):
         return far.decide(p, f, **{"now": now, "on": True, "auto": True, **kw})
 
-    assert d(down, f, standby_carries=True, held_since=now - 40) == ("wait", "its warm standby carries the users")
-    assert d(down, f, standby_carries=True, held_since=now - 40, sick=sick) == ("takeover", "its warm standby on the same server is no cure - " + sick)
-    assert d(again, f, standby_carries=True, held_since=now - 40, sick=sick)[0] == "takeover"
-    assert d(again, f, standby_carries=True, held_since=now - 40)[0] == "wait" and d(again, f)[0] == "wait"                     # a tunnel that is being built and whose users nobody holds: nothing to take
-    assert d(down, f, standby_carries=True, held_since=now - 5, sick=sick)[0] == "wait"                                        # the warm standby has its seconds first
-    assert d(again, f, held_since=now - 40) == ("takeover", "its warm standby holds its users but is not up")                   # it holds their ports and is as dead as the tunnel
-    assert d({**down, "state": "degraded"}, f, standby_carries=True, held_since=now - 40, sick=sick)[0] == "takeover"           # handed over for its loss, on a line that loses as much
-    assert d({**down, "state": "up"}, f, standby_carries=True, held_since=now - 40, sick=sick)[0] == "wait"                     # the tunnel is back: the warm standby gives the users back itself
-    assert d(down, {**f, "state": "down"}, standby_carries=True, held_since=now - 40, sick=sick)[0] == "wait"                   # the same rails as any takeover
-    assert d(down, f, standby_carries=True, held_since=now - 40, sick=sick, auto=False)[0] == "wait"
-    assert d({**down, "iran_online": False}, f, standby_carries=True, held_since=now - 40, sick=sick)[0] == "wait"
+    assert d(down, f, standby_carries=True, held_since=now - 40) == ("takeover", "down for 60 s")                               # the warm standby holds the users: they go on to the other Iran server all the same
+    assert d(again, f, standby_carries=True, held_since=now - 40) == ("takeover", "its users stand on the standby of the same Iran server")
+    assert d(again, f, standby_carries=True, held_since=now - 40, sick=sick) == ("takeover", "its users stand on the standby of the same Iran server - " + sick)
+    assert d(again, f, held_since=now - 40) == ("takeover", "its users stand on the standby of the same Iran server, which is not up")
+    assert d(again, f)[0] == "wait" and d(again, f, standby_carries=True, held_since=now - 2)[0] == "wait"                      # nobody holds its users / held for two seconds only
+    assert d({**down, "state": "degraded"}, f, standby_carries=True, held_since=now - 40)[0] == "takeover"                      # handed over for its loss: not on the same server
+    assert d({**down, "state": "up"}, f, standby_carries=True, held_since=now - 40)[0] == "wait"                                # the tunnel is back: the warm standby gives the users back itself
+    assert d(down, f, standby_carries=True, held_since=now - 40, theirs=True) == ("wait", "its users were put on the standby of the same server by hand or by a swap: that is theirs")
+    assert d(down, {**f, "state": "down"}, standby_carries=True, held_since=now - 40)[0] == "wait"                              # the same rails as any takeover
+    assert d(down, f, standby_carries=True, held_since=now - 40, auto=False)[0] == "wait"
+    assert d({**down, "iran_online": False}, f, standby_carries=True, held_since=now - 40)[0] == "wait"
+
+    nothing = "port 8072 accepts connections but no data comes back through the tunnel"
+    assert far.hard_cut({"state": "degraded", "state_since": now - 10, "last_error": nothing}, now, 5) == f"nothing passes through it ({nothing})"
+    assert far.hard_cut({"state": "degraded", "state_since": now - 2, "last_error": nothing}, now, 5) == ""                     # for two seconds only
+    assert far.hard_cut({"state": "degraded", "state_since": now - 60, "last_error": "35% loss on the GRE link"}, now, 5) == ""  # it loses packets but carries: the repair's business
+    assert far.hard_cut({"state": "degraded", "state_since": now - 60, "last_error": "port 8075 answers on the server but not from abc02: blocked in front of the server"}, now, 5) == ""          # the users do not reach the server: no rule ON it helps
+    assert far.hard_cut({"state": "up", "state_since": now - 60, "last_error": nothing}, now, 5) == "" and far.hard_cut({"state": "degraded", "state_since": now - 60, "last_error": "port 8072 is not listening on the Iran server"}, now, 5)
 
     net = {"at": now - 100, "now": "bad", "level": "ok", "anchor": 45.0, "domestic": 0.0, "foreign": 2.5}
     assert far.line_sick(net, now, "abc01") == "the own line of abc01 is disturbed (it loses 45 % toward the internet, 2.5 % toward the foreign servers)"
@@ -124,7 +132,7 @@ def test_a_warm_standby_that_is_no_cure_does_not_hold_the_far_standby_back():
     assert far.line_sick({**net, "now": "ok", "level": "bad"}, now) == ""                    # the newest look is fine again
     assert far.line_sick({**net, "now": "weak"}, now) == "" and far.line_sick(None, now) == "" and far.line_sick({}, now) == ""
     assert far.line_sick({**net, "at": now - far.NET_FRESH - 5}, now) == ""                  # an old look says nothing about now
-    assert far.line_sick({**net, "domestic": 30.0}, now) == ""                               # it cannot reach the other Iran servers either: there is nowhere to send the users on to
+    assert far.line_sick({**net, "domestic": 30.0}, now) == ""                               # it cannot reach the other Iran servers either
 
     cfg = [{"name": "B", "status": "down", "checked_at": now - 10}, {"name": "A", "status": "down", "checked_at": now - 5}, {"name": "C", "status": "up", "checked_at": now - 5}]
     assert far.users_down(cfg, now - 60) == "A, B do not answer through it" and far.users_down(cfg[:1], now - 60) == "B does not answer through it"
@@ -283,7 +291,7 @@ def test_every_tunnel_gets_a_far_standby_on_an_iran_server_of_another_provider(m
     assert len(w.builds) == 1 and w.calls == []                                            # one far standby per tunnel, and nothing is carried anywhere while the tunnel is up
     assert any("Far standby of t1 is ready: t1-fs (wssmux) on xyz01" in e for e in w.events())
     j = far.state()
-    assert j["on"] is True and j["tunnels"] == 1 and j["ready"] == 1 and j["in_use"] == 0 and j["after"] == 20 and j["hold_minutes"] == 10
+    assert j["on"] is True and j["tunnels"] == 1 and j["ready"] == 1 and j["in_use"] == 0 and j["after"] == 5 and j["hold_minutes"] == 10
     assert j["rows"][0] == {**j["rows"][0], "tunnel": "t1", "server": "abc01", "far": "t1-fs", "far_server": "xyz01", "far_kind": "wssmux", "far_state": "up", "in_use": False}
     assert standby._view("t1")["s"] is None                                                # it is not THE warm standby of the tunnel
     assert w.checked == []                                                                 # looked at once a minute, not at every turn
@@ -343,7 +351,7 @@ def test_a_cut_tunnel_hands_its_users_to_the_far_standby_and_gets_them_back_when
     w = World(monkeypatch)
     assert w.built() is not None
     now = int(time.time())
-    w.set(state="down", state_since=now - 10)
+    w.set(state="down", state_since=now - 2)
     far.run()
     assert w.calls == []                                                                   # not down for twenty seconds yet
     w.set(state="down", state_since=now - 25)
@@ -410,10 +418,11 @@ def test_no_takeover_when_the_far_standby_is_down_the_target_does_not_answer_or_
     assert len(w.calls) == 2 and sorted(w.route()["ports"]) == ["11433", "8075"] and len(w.told) == 1
 
 
-def test_the_warm_standby_of_the_same_server_has_the_first_word(monkeypatch):
+def test_the_far_standby_takes_the_users_although_the_standby_of_the_same_server_holds_them(monkeypatch):
     w = World(monkeypatch)
     w.built()
     now = int(time.time())
+    assert far.ready("t1") is True and far.ready("nobody") is False                        # what the warm standby asks before it takes the users itself
 
     with session() as db:
         db.add(Tunnel(name="t1-sb", enabled=False, type="backhaul", transport="tcp", iran_server_id=w.ids["abc01"], foreign_server_id=w.ids["fo1"], state="up", state_since=now - 900,
@@ -421,10 +430,10 @@ def test_the_warm_standby_of_the_same_server_has_the_first_word(monkeypatch):
 
     w.set(state="down", state_since=now - 60)
     far.run()
-    assert w.calls == [] and "warm standby carries" in far._NOTE["t1"]
-    w.set("t1-sb", state="down", state_since=now - 5)                                      # the warm standby is as sick as the tunnel (the whole server loses packets): the far one takes over
-    far.run()
-    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on"
+    assert w.calls == [("203.0.113.5", "detour_on", {"MAP": "8075:203.0.113.9:58075,11433:203.0.113.9:61433"})]          # (1.69.395) the standby must be from another Iran server: the far one comes first
+    assert len(w.told) == 1 and "is cut (down for" in w.told[0] and "t1" in tun.HANDED
+    far._RETRY["t1"] = time.time() + 30
+    assert far.ready("t1") is False                                                        # a takeover that failed a moment ago: the warm standby is what is left
 
 
 def _warm(w, since, **use):
@@ -441,28 +450,37 @@ def _line(w, level, age=30, domestic=0.0):
         db.get(Server, w.ids["abc01"]).extra = {"net": {"at": int(time.time()) - age, "now": level, "level": "ok", "anchor": 45.0, "domestic": domestic, "foreign": 2.5}}
 
 
-def test_the_far_standby_takes_over_from_a_warm_standby_on_a_server_whose_own_line_is_disturbed(monkeypatch):
-    """1.69.377 - the warm standby rides the same line as the tunnel: when the look at that line says it is disturbed, the users go on to the other Iran server."""
+def test_a_tunnel_through_which_nothing_passes_hands_its_users_over_before_it_is_called_down(monkeypatch):
+    """1.69.395 - "down" needs four failed data probes in a row (half a minute in the fast lane), and the users are cut from the first one."""
+    w = World(monkeypatch)
+    w.built()
+    now = int(time.time())
+    nothing = "port 8075 accepts connections but no data comes back through the tunnel"
+    w.set(state="degraded", state_since=now - 30, last_error="35% loss on the GRE link")
+    far.run()
+    assert w.calls == []                                                                   # it loses packets but carries: the repair's business
+    w.set(state="degraded", state_since=now - 2, last_error=nothing)
+    far.run()
+    assert w.calls == []                                                                   # for two seconds only
+    w.set(state="degraded", state_since=now - 8, last_error=nothing)
+    far.run()
+    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on" and len(w.told) == 1 and "is cut (nothing passes through it (port 8075 accepts connections" in w.told[0]
+    far.run()
+    assert len(w.calls) == 1 and len(w.told) == 1                                          # it stands
+
+
+def test_the_users_do_not_stay_on_the_standby_of_the_same_server(monkeypatch):
+    """1.69.395 - the tunnel loses packets, the warm standby of the same server took its users: they go on to the other Iran server (1.69.377 asked for a proof that the warm one is no cure first)."""
     w = World(monkeypatch)
     w.built()
     now = int(time.time())
     _warm(w, now - 40)
-    w.set(state="down", state_since=now - 60)
-    far.run()
-    assert w.calls == [] and "warm standby carries" in far._NOTE["t1"]                      # nothing says the warm standby is no cure
-    _line(w, "bad", age=far.NET_FRESH + 60)
-    far.run()
-    assert w.calls == []                                                                   # an old look
-    _line(w, "bad", domestic=40.0)
-    far.run()
-    assert w.calls == []                                                                   # the other Iran servers are not reached from it either
     _line(w, "bad")
+    w.set(state="degraded", state_since=now - 60, last_error="35% loss on the GRE link")
     far.run()
     assert w.calls == [("203.0.113.5", "detour_on", {"MAP": "8075:203.0.113.9:58075,11433:203.0.113.9:61433"})]
-    assert len(w.told) == 1 and "its warm standby on the same server is no cure - the own line of abc01 is disturbed (it loses 45 % toward the internet" in w.told[0] and "t1-fs (wssmux) on xyz01" in w.told[0]
+    assert len(w.told) == 1 and "its users stand on the standby of the same Iran server - the own line of abc01 is disturbed (it loses 45 % toward the internet" in w.told[0] and "t1-fs (wssmux) on xyz01" in w.told[0]
     assert "t1" in tun.HANDED and st.get("farstandby")["use"]["t1"]["far"] == "t1-fs"
-    far.run()
-    assert len(w.calls) == 1 and len(w.told) == 1                                          # it stands
 
 
 def test_a_handover_of_the_owner_or_of_a_swap_is_left_alone(monkeypatch):
@@ -473,7 +491,7 @@ def test_a_handover_of_the_owner_or_of_a_swap_is_left_alone(monkeypatch):
     _line(w, "bad")
     w.set(state="down", state_since=now - 60)
     far.run()
-    assert w.calls == [] and "warm standby carries" in far._NOTE["t1"]
+    assert w.calls == [] and "by hand or by a swap" in far._NOTE["t1"]
 
     with session() as db:
         row = db.query(Tunnel).filter_by(name="t1-sb").one()
@@ -483,8 +501,8 @@ def test_a_handover_of_the_owner_or_of_a_swap_is_left_alone(monkeypatch):
     assert w.calls == []
 
 
-def test_the_far_standby_takes_over_when_a_config_stays_down_on_the_warm_standby_while_the_tunnel_is_built_again(monkeypatch):
-    """1.69.377 - 2026-12-23: the repair removed the cut tunnel and built it again (three builds failed), its row said "starting", and the config was down on the warm standby for four minutes."""
+def test_the_far_standby_takes_over_while_the_cut_tunnel_is_built_again(monkeypatch):
+    """1.69.377 / 1.69.395 - 2026-12-23: the repair removed the cut tunnel and built it again (three builds failed), its row said "starting", and the config was down on the warm standby for four minutes."""
     w = World(monkeypatch)
     w.built()
     now = int(time.time())
@@ -492,17 +510,10 @@ def test_the_far_standby_takes_over_when_a_config_stays_down_on_the_warm_standby
     w.set(state="starting", state_since=now - 30)
 
     with session() as db:
-        db.add(Config(name="C1", tunnel="t1", status="down", status_since=now - 130, checked_at=now - 115))          # tested before the warm standby could have carried it
-        db.add(Config(name="C2", tunnel="", status="down", status_since=now - 50, checked_at=now - 10))               # rides no tunnel anybody knows of
+        db.add(Config(name="C1", tunnel="t1", status="down", status_since=now - 130, checked_at=now - 10))          # tested on the warm standby: still down
 
     far.run()
-    assert w.calls == [] and "warm standby carries" in far._NOTE["t1"]
-
-    with session() as db:
-        db.query(Config).filter_by(name="C1").one().checked_at = now - 10                  # ... and tested again on the warm standby: still down
-
-    far.run()
-    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on" and len(w.told) == 1 and "no cure - C1 does not answer through it" in w.told[0]
+    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on" and len(w.told) == 1 and "its users stand on the standby of the same Iran server - C1 does not answer through it" in w.told[0]
     w.set(state="up", state_since=int(time.time()) - 601)                                 # the build came through and has held for ten minutes: the users go home
     w.age_route(on_since=700, at=700)
     detour.run()

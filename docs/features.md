@@ -407,6 +407,12 @@ server lost 45 % toward the internet, the warm standby took the users of one tun
 
 It needs the tunnel's Iran server to answer (a server that is off is the DNS failover's work), and the bytes of a takeover cross Iran twice. `GET /api/farstandby` shows every tunnel with its far standby,
 `PUT /api/farstandby` takes `{"on", "after", "hold_minutes"}`. No page yet.
+Since 1.69.395 the far standby comes FIRST (the owner, 2026-12-24: every config that is cut must get its standby at once, and the standby must be from another Iran server). A tunnel that is down for five seconds
+(`AFTER`, it was twenty; the job runs every five seconds, it was fifteen) hands its users to the far standby even when the warm standby of the same server holds them, and so does a tunnel that is only DEGRADED
+because nothing passes through it (`hard_cut`: "no data comes back", "is not listening") - the checks call such a tunnel "down" only after four failed data probes. The warm standby asks `farstandby.ready` before
+it takes the users and waits when the far one can; it is what is left when there is no far standby or its takeover failed. A handover by the button or of a swap is left alone. And the first sign comes sooner:
+the quick read of the configs (every 15 s) puts the tunnel of a config whose newest test failed in the fast lane of the tunnel checks (`configs.suspect_tunnels`, `tunnels.suspect`). What stays: the probe tests a
+config about every 30 seconds, so a cut is still felt for roughly 20 to 40 seconds before the users are carried on.
 ### The twin of a foreign server that is off (1.69.392)
 
 Nothing inside Iran cures a foreign server that is off: the warm standby, the far standby and the temporary tunnels of a failover all end at the same dead server (2026-12-20: one server off for four hours, its

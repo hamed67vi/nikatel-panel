@@ -968,6 +968,15 @@ FAST_DEGRADED = ("no data comes back", "blocked in front of the server", "is not
 SUSPECT_WITHIN = 150          # a tunnel that is still "up" but whose last check FAILED this recently is checked again in the fast lane (CONFIRM_CHECKS agreeing checks are needed to call it degraded)
 
 
+SUSPECT_NOW: dict[int, float] = {}          # (1.69.395) tunnel id -> until when the fast lane looks at it although its own last check passed: a config through it just failed a test (`suspect`, called by the quick read of the configs)
+HOT_FOR = 45
+
+
+def suspect(tunnel_id: int, seconds: int = HOT_FOR) -> None:
+    """(1.69.395) A config that rides this tunnel just failed its test: the fast lane (every ~8 s) looks at the tunnel now, instead of at its next turn of the slow cycle (up to a minute later)."""
+    SUSPECT_NOW[int(tunnel_id)] = time.time() + seconds
+
+
 def suspected(now: int) -> list[int]:
     """The ids of the tunnels that are "up" in the list but whose newest check failed (within SUSPECT_WITHIN): the first failed check of a tunnel that was fine is not yet a verdict (CONFIRM_CHECKS), and the second
     one used to wait for the next turn of the slow cycle - a whole minute (the owner, 2026-10-21: the tunnel to the US was cut and the panel did not say so for two minutes). They are looked at again after ~8 s instead."""
@@ -997,6 +1006,14 @@ def check_unhealthy() -> None:
                if (t.state != "degraded" or any(w in (t.last_error or "") for w in FAST_DEGRADED)) and now - int(t.last_check_at or 0) >= 6]
 
     ids += [i for i in suspected(now) if i not in ids]
+    hot = [i for i, until in list(SUSPECT_NOW.items()) if until > now and i not in ids]
+
+    for i in [i for i, until in list(SUSPECT_NOW.items()) if until <= now]:
+        SUSPECT_NOW.pop(i, None)
+
+    if hot:
+        with session() as db:
+            ids += [t.id for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True), Tunnel.id.in_(hot))) if now - int(t.last_check_at or 0) >= 6]
 
     if ids:
         with ThreadPoolExecutor(max(1, min(4, len(ids)))) as ex:

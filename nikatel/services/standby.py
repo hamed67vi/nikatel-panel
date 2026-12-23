@@ -1308,6 +1308,12 @@ def _step(name: str) -> None:
     act, why = decide(p, s, now=now, auto=auto, storm=autopilot.storm_now() if needs_calm or better else False, repairing=name in autopilot.repairing_names(), building=name in _BUILDS, wait_until=wait_until,
                       after=after_seconds(), better=better, swap_running=name in _swap_names())
 
+    if act == "handover":          # (1.69.395, the owner: "the standby must be from another Iran server") the far standby takes the users when it can; this one is what is left when it cannot
+        from . import farstandby
+
+        if farstandby.ready(name):
+            act, why = "wait", "its far standby on another Iran server takes its users"
+
     from . import trident
 
     if act == "handover" and trident.owns(name):          # (only the handover: a handover that stands is always given back when the tunnel has held - it would shadow the Trident)

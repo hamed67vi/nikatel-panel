@@ -263,6 +263,33 @@ def sync() -> None:
         log.exception("reach check failed")
 
 
+SUSPECT_FRESH = 40          # (1.69.395) a failed read of the probe newer than this puts the tunnel of the config in the fast lane of the tunnel checks ...
+SUSPECT_MANY = 6            # ... unless more configs than this failed at once: that is the probe's own path, not a tunnel
+
+
+def suspect_tunnels(now: int | None = None) -> list[int]:
+    """(1.69.395) The tunnels of the configs whose NEWEST test failed (one failed read is not yet a verdict on the config): each is looked at by the fast lane of the tunnel checks now (`tunnels.suspect`), so a cut is
+    seen within seconds of the first sign the users' path gives, not at the tunnel's next turn of the slow cycle. Returns their ids."""
+    now = int(time.time()) if now is None else now
+
+    with session() as db:
+        hot = [c.name for c in db.scalars(select(Config).where(Config.enabled.is_(True)))
+               if ((c.meta or {}).get("pend") or {}).get("status") == "down" and now - int(((c.meta or {}).get("pend") or {}).get("at") or 0) <= SUSPECT_FRESH]
+
+        if not hot or len(hot) > SUSPECT_MANY:
+            return []
+
+        from . import tunnels, userq
+
+        _cfgs, placed = userq._placement(db)
+        ids = sorted({int(placed[n]["tunnel"]) for n in hot if n in placed and placed[n].get("tunnel")})
+
+    for i in ids:
+        tunnels.suspect(i)
+
+    return ids
+
+
 def sync_fast() -> None:
     """The quick read (every QUICK_READ seconds): only the probe's answer and the statuses, nothing that asks a server. A direct TCP config the probe calls down does
     not turn down here before the Iran servers said whether its port opens: the full round is asked to run now."""
@@ -273,6 +300,11 @@ def sync_fast() -> None:
         held = _sync(fast=True)
     finally:
         _SYNC_LOCK.release()
+
+    try:
+        suspect_tunnels()
+    except Exception:
+        log.exception("the tunnels of the configs that just failed could not be put in the fast lane")
 
     if held and time.time() - _HELD["at"] >= 20:
         _HELD["at"] = time.time()

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.395 - A cut tunnel hands its users to the standby on ANOTHER Iran server first, and sooner
+
+> به زبان ساده: وقتی یک tunnel قطع می‌شود، مشتری‌ها اول و زودتر روی standby سرور ایران دیگر می‌روند. قبلاً standby همان سرور اول می‌گرفت و standby سرور دیگر ۲۰ ثانیه صبر می‌کرد؛ الان ۵ ثانیه است، هر ۵ ثانیه نگاه می‌شود، و tunnel ای که هیچ چیز از آن رد نمی‌شود هم منتظر کلمهٔ «قطع» نمی‌ماند. اولین نشانهٔ قطعی هم زودتر دیده می‌شود.
+> In short: when a tunnel is cut its customers go to the standby on another Iran server first, and sooner. Until now the standby of the same server had the first word and the far one waited twenty seconds; now it is five, looked at every five seconds, and a tunnel through which nothing passes does not wait to be called "down". The first sign of a cut is also seen sooner.
+
+The owner, 2026-12-24: «هر کانفیگی قطع شد بلافاصله باید استندبایش جایگزین بشه تا مشتری قطعی حس نکنه - حتما استندبای از یه سرور ایران دیگه باشه». A week of records: from the cut to the takeover took one to two minutes.
+
+- **The far standby first.** `farstandby.decide`: down for `after` seconds (5; the stored 20 is moved to 5 once, a value the owner sets stays) -> takeover, also when the warm standby of the same server holds the
+  users; a tunnel that is not up whose users stand on the warm standby -> takeover; `standby._step` asks `farstandby.ready` and waits when the far standby can take them. A handover by the button or of a swap is
+  left alone. The warm standby stays the way when there is no far standby or its takeover failed.
+- **Without waiting for "down".** A tunnel that is degraded because nothing passes (`hard_cut`) hands over after five seconds; the checks need four failed data probes (half a minute) to say "down".
+- **The first sign sooner.** The quick read of the configs puts the tunnel of a config whose newest test failed in the fast lane of the tunnel checks at once (`configs.suspect_tunnels`); not when more than six
+  configs fail together (the probe's own path). The job of the far standby runs every 5 s (15 before).
+- **What stays.** The probe tests a config about every 30 seconds: a real cut is still felt for roughly 20 to 40 seconds. The connections that are open at the moment of the cut end; new ones ride the standby.
+- Tests: `tests/test_farstandby.py` (rewritten where the order changed), `tests/test_fast_cut.py` (new).
+- Nothing is limited for customers.
+
 ## 1.69.394 - Gaming DNS - the customer's page shows his subscription: user name, devices, time left
 
 > به زبان ساده: بالای صفحهٔ ثبت آی‌پی مشتری، به جای یک خط ساده، یک داشبورد کوچک آمد: نام کاربری، وضعیت، تعداد دستگاه (آی‌پی هم‌زمان)، زمان مانده، تاریخ پایان و حجم. نام کاربری از شمارهٔ اشتراک ساخته می‌شود (مثل NIKA-0007) و در پنل هم با همین نام می‌شود مشتری را پیدا کرد.

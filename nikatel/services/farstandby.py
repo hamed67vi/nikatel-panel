@@ -44,10 +44,11 @@ from .events import emit
 
 log = get_logger("farstandby")
 
-EVERY = 15                    # the job
+EVERY = 5                     # the job (1.69.395: five seconds, it was fifteen - a takeover waits for a turn of the job)
 SUFFIX = "-fs"
 SHIFTS = (50000, 45000, 35000)        # the users' port P is the first of these + P that is free on the other Iran server (the warm standby uses 20000, the strands of a Trident 30000 and 40000)
-AFTER = 20                    # seconds a tunnel is DOWN before its users are carried on to the far standby (setting `after`; the warm standby had its 5 seconds first)
+AFTER = 5                     # seconds a tunnel is DOWN before its users are carried on to the far standby (setting `after`; 1.69.395: five, it was twenty - the far standby comes FIRST now, the warm one waits for it)
+HARD = ("no data comes back", "is not listening on the Iran server")          # (1.69.395) a tunnel that is DEGRADED for one of these carries nothing: its users go over without waiting for the checks that call it "down"
 HOLD = 600                    # the tunnel must have been UP this long before its users go back (setting `hold`; the owner: "until its Iran server is stable")
 BUILD_EVERY = 300             # one far standby is built at most this often
 YOUNG = 900                   # a tunnel younger than this gets none yet (the temporary tunnel of a move is renamed or removed within minutes)
@@ -169,8 +170,20 @@ def users_down(configs: list[dict], held_since: int, after: int = USERS_AFTER) -
     return f"{', '.join(bad[:3])}{' and others' if len(bad) > 3 else ''} {'do' if len(bad) > 1 else 'does'} not answer through it"
 
 
+def hard_cut(p: dict, now: int, after: int = AFTER) -> str:
+    """Pure (1.69.395): '' unless the tunnel has been DEGRADED for `after` seconds because nothing passes through it (`HARD`) - then the sentence. The checks call such a tunnel "down" only after four failed data
+    probes in a row (half a minute in the fast lane); its users are cut from the first one. A tunnel that only loses packets still carries; one that is "blocked in front of the server" cannot be helped by a rule
+    ON that server."""
+    err = str(p.get("last_error") or "")
+
+    if p.get("state") != "degraded" or now - int(p.get("state_since") or now) < after or not any(w in err for w in HARD):
+        return ""
+
+    return f"nothing passes through it ({err[:120]})"
+
+
 def decide(p: dict, f: dict | None, *, now: int, on: bool, auto: bool, routed: bool = False, routed_since: int = 0, standby_carries: bool = False, building: bool = False, calm: bool = True,
-           wait_until: int = 0, built_at: float = 0, retry_at: float = 0, after: int = AFTER, every: int = BUILD_EVERY, held_since: int = 0, sick: str = "") -> tuple[str, str]:
+           wait_until: int = 0, built_at: float = 0, retry_at: float = 0, after: int = AFTER, every: int = BUILD_EVERY, held_since: int = 0, sick: str = "", hard: str = "", theirs: bool = False) -> tuple[str, str]:
     """What to do for one tunnel now: (build | takeover | drop | rebuild | hold | wait, why). `p`: the tunnel, `f`: its far standby (None = none); `routed`: its users are carried by the far standby now
     (since `routed_since`); `standby_carries`: the warm standby of the same server holds the users and is up; `calm`: no storm, no failover; `wait_until`: the wait after a failed build;
     `held_since`: when the warm standby took the users (0 = it does not hold them); `sick`: why the warm standby that carries them is no cure ('' = nothing says so)."""
@@ -214,13 +227,18 @@ def decide(p: dict, f: dict | None, *, now: int, on: bool, auto: bool, routed: b
     held_for = now - int(held_since) if held_since else 0
     cut = ""
 
-    if down_for >= after and not standby_carries:
-        cut = f"down for {down_for} s"
-    elif p["state"] != "up" and (down_for >= after or held_for >= after):          # (the users are on the warm standby: the tunnel is cut, or the repair builds it again and its row does not say "down")
-        if standby_carries and (not sick or held_for < after):
-            return "wait", "its warm standby carries the users"
+    # (1.69.395, the owner, 2026-12-24: "every config that is cut must get its standby AT ONCE ... and the standby must be from another Iran server") The far standby comes FIRST: the warm standby of the
+    # same server no longer has the first word (1.69.375) and need not be proven "no cure" (1.69.377) - whenever the tunnel is cut, or carries nothing, or its users stand on the standby of the same server,
+    # they go on to the other Iran server. `theirs`: a handover the owner made by the button, or of the swap beside the tunnel, is left to them.
+    if theirs and p["state"] != "up":
+        return "wait", "its users were put on the standby of the same server by hand or by a swap: that is theirs"
 
-        cut = f"its warm standby on the same server is no cure - {sick}" if standby_carries else "its warm standby holds its users but is not up"
+    if down_for >= after:
+        cut = f"down for {down_for} s"
+    elif hard:
+        cut = hard
+    elif p["state"] != "up" and held_for >= after:
+        cut = "its users stand on the standby of the same Iran server" + (f" - {sick}" if sick else "" if standby_carries else ", which is not up")
 
     if cut:
         if not auto:
@@ -278,6 +296,7 @@ def configure(on: bool | None = None, after: int | None = None, hold_minutes: in
             raise ValueError("the wait before a takeover is 5 to 600 seconds")
 
         changes["after"] = int(after)
+        changes["fast"] = True          # (the owner chose it: the move from the old twenty seconds to five leaves it alone)
 
     if hold_minutes is not None:
         if not 1 <= int(hold_minutes) <= 120:
@@ -359,7 +378,7 @@ def _pview(t: Tunnel) -> dict:
     ports = [int(x) for x in (t.forwarded_ports or []) if str(x).isdigit()]
     return {"id": t.id, "name": t.name, "state": t.state, "state_since": int(t.state_since or 0), "created_at": int(t.created_at or 0), "iran_id": t.iran_server_id, "foreign_id": t.foreign_server_id,
             "kind": autopilot.kind_of(t.type, t.transport, rec), "mapping": rec.get("port_mapping") or ",".join(str(x) for x in ports), "ports": ports, "iran_name": t.iran.name, "iran_host": t.iran.host,
-            "iran_online": t.iran.online is True and t.iran.enabled is not False, "label": f"{t.name} ({t.iran.name} ⇄ {t.foreign.name})"}
+            "iran_online": t.iran.online is True and t.iran.enabled is not False, "last_error": str(t.last_error or ""), "label": f"{t.name} ({t.iran.name} ⇄ {t.foreign.name})"}
 
 
 def _fview(t: Tunnel) -> dict:
@@ -591,6 +610,20 @@ def remove(f: dict, far_now: dict | None = None) -> list[str]:
 
 
 # ------------------------------------------------------------------ the takeover
+def ready(name: str) -> bool:
+    """(1.69.395) Can the far standby of this tunnel take its users right now - switched on, up, and no takeover that failed a moment ago? The warm standby of the same server asks this before it takes them
+    itself (`standby._step`): the far standby comes first."""
+    if not enabled() or time.time() < _RETRY.get(name, 0):
+        return False
+
+    with session() as db:
+        for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(False), Tunnel.state == "up")):
+            if (t.record or {}).get("far_of") == name:
+                return True
+
+    return False
+
+
 def takeover(name: str, p: dict, f: dict, why: str, conf: dict) -> bool:
     """Carry the users of the tunnel on to its far standby: the detour rules on the tunnel's own Iran server. True when at least one port is carried."""
     from . import detour, tunnels
@@ -690,7 +723,8 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
     if use and int(use.get("server_id") or 0) != p["iran_id"] and now - int(use.get("at") or now) >= STALE_HOLD and env["far"].get((int(use["server_id"]), str(use.get("far") or ""))):
         detour.end_far(int(use["server_id"]), str(use["far"]))          # (the tunnel was moved to another Iran server while its users were carried from the old one: that has lasted long enough)
     cut = p["state"] == "down" and now - p["state_since"] >= env["after"]
-    carries, held_since, sick = False, 0, ""
+    carries, held_since, sick, theirs = False, 0, "", False
+    hard = hard_cut(p, now, env["after"])
 
     if p["state"] != "up" and f is not None and not routed:
         held: dict = {}
@@ -700,6 +734,7 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
             held = dict((s or {}).get("use") or {})
             held_since = (int(held.get("since") or held.get("at") or 0) or 1) if held else 0          # (a handover that does not say when it was made is an old one)
             carries = bool(held and s.get("state") == "up")
+            theirs = bool(held.get("manual") or held.get("by"))
         except Exception:
             log.exception("far standby: the warm standby of %s could not be read", name)
 
@@ -707,7 +742,7 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
             sick = _no_cure(p, held_since, now)          # (a handover the owner made by the button, or the swap beside the tunnel, is theirs: nobody takes it from them)
 
     if f is not None and not f["stale"] and not routed:
-        f = _look(f, FRESH if cut or sick else CHECK_FAST if p["state"] != "up" else CHECK_EVERY)
+        f = _look(f, FRESH if cut or sick or hard or held_since else CHECK_FAST if p["state"] != "up" else CHECK_EVERY)
 
     b = _BUILDS.get(name)
 
@@ -720,7 +755,7 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
     wait_until = max(int(fail.get("at") or 0) + standby.retry_wait(int(fail.get("n") or 0)) if fail.get("n") else 0, int(_NOBUILD.get(name, 0)))
     act, why = decide(p, f, now=now, on=env["on"], auto=env["auto"], routed=routed, routed_since=int(use.get("at") or 0), standby_carries=carries, building=name in _BUILDS,
                       calm=env["calm"]() if f is None and p["state"] == "up" else True, wait_until=wait_until, built_at=_STATE["built_at"], retry_at=_RETRY.get(name, 0), after=env["after"],
-                      held_since=held_since, sick=sick)
+                      held_since=held_since, sick=sick, hard=hard, theirs=theirs)
 
     if act == "takeover":
         takeover(name, p, f, why, conf)
@@ -789,6 +824,11 @@ def run() -> None:
     from . import actions, autopilot, detour
 
     conf = _conf()
+
+    if int(conf.get("after") or 0) == 20 and not conf.get("fast"):          # (1.69.395) the twenty seconds of 1.69.375, never changed by the owner: five now
+        st.put("farstandby", {"after": AFTER, "fast": True})
+        conf = _conf()
+
     _collect()
     views, loose = _views()
     calm: dict = {}
