@@ -1285,6 +1285,15 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
         _say(aid, f"{snap['name']}: connected but no service on the foreign port - the tunnel type is not swapped for this (no type can reach a port with no listener). Add the inbound there, or point the tunnel at a port that has one (Ports…).", done=finish, ok=False)
         return False
 
+    if source in ("auto", "doctor"):          # (1.69.396) a repair nobody asked for: a tunnel whose users are fine is not restarted, rebuilt, changed or moved for what its own link shows
+        from . import userq
+
+        fine = userq.users_fine(tunnel_id)
+
+        if fine:
+            _say(aid, f"{snap['name']}: {fine}. The Doctor does not restart, rebuild or change a tunnel whose users are fine; it looks again when they are not.", done=finish, ok=True)
+            return True
+
     steps = ladder_for(d["cause"], d["kind"], level, d.get("ext_blocked", False))
     protected = is_protected(snap["record"])
 

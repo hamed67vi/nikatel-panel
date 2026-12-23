@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.396 - The Doctor leaves a tunnel whose users are fine alone
+
+> به زبان ساده: Doctor دیگر به tunnel ای که مشتری‌هایش مشکلی ندارند دست نمی‌زند. قبل از هر تعمیر خودکار، تغییر نوع یا جابه‌جایی برای کیفیت، نگاه می‌کند که config های آن tunnel در نیم ساعت اخیر test هایشان را گذرانده‌اند یا نه؛ اگر گذرانده‌اند، کاری نمی‌کند.
+> In short: the Doctor no longer touches a tunnel whose customers have no problem. Before an automatic repair, a change of type or a move for quality it looks whether the configs of the tunnel passed their tests of the last half hour; when they did, it does nothing.
+
+The owner, 2026-12-24: «چرا باید دکتر تانل سالمو عوض کنه؟». A week of the panel's own records (2026-12-16 to 12-23): 22 of 34 changes of type, 15 of 36 repairs of a "flapping" link and 4 of 5 moves of a "chronic"
+tunnel were made on tunnels whose configs had not failed one test in the thirty minutes before.
+
+- **What is asked.** `userq.users_fine(tunnel)`: the tunnel is up or degraded and carries its users itself (no standby, far standby or twin holds them), its grade is not poor or bad, every config through it is up,
+  and they passed the tests of the window (one failed test in fifty is the probe's noise; fewer than ten tests say nothing).
+- **Who asks.** The automatic smart repair (the link flaps, GRE looks filtered, the speed dropped: no restart, rebuild, change or move), the automatic change of type (a faster or steadier type, also the verdict
+  of a duel), and the move for quality (three hours of fine users).
+- **Not held.** A tunnel that is down; one whose users stand on a standby (the tunnel carries nobody then, so it is repaired freely); the way back to an old type; the moves of a crowded server; a failover and
+  the return home; everything the owner starts.
+- Tests: `tests/test_healthy_tunnel_stays.py` (new).
+- Nothing is limited for customers.
+
 ## 1.69.395 - A cut tunnel hands its users to the standby on ANOTHER Iran server first, and sooner
 
 > به زبان ساده: وقتی یک tunnel قطع می‌شود، مشتری‌ها اول و زودتر روی standby سرور ایران دیگر می‌روند. قبلاً standby همان سرور اول می‌گرفت و standby سرور دیگر ۲۰ ثانیه صبر می‌کرد؛ الان ۵ ثانیه است، هر ۵ ثانیه نگاه می‌شود، و tunnel ای که هیچ چیز از آن رد نمی‌شود هم منتظر کلمهٔ «قطع» نمی‌ماند. اولین نشانهٔ قطعی هم زودتر دیده می‌شود.

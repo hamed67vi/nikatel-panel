@@ -412,6 +412,10 @@ Since 1.69.395 the far standby comes FIRST (the owner, 2026-12-24: every config 
 because nothing passes through it (`hard_cut`: "no data comes back", "is not listening") - the checks call such a tunnel "down" only after four failed data probes. The warm standby asks `farstandby.ready` before
 it takes the users and waits when the far one can; it is what is left when there is no far standby or its takeover failed. A handover by the button or of a swap is left alone. And the first sign comes sooner:
 the quick read of the configs (every 15 s) puts the tunnel of a config whose newest test failed in the fast lane of the tunnel checks (`configs.suspect_tunnels`, `tunnels.suspect`). What stays: the probe tests a
+Since 1.69.396 the Doctor asks `userq.users_fine` before it acts on its own idea: an automatic smart repair (`autopilot.smart_fix`, sources auto and doctor), an automatic change of type (`doctor._run_retype` with
+`auto`, also after a duel) and a move for quality (`doctor.move_now`, the chronic and the slow tunnel) are not started while the users of the tunnel are fine - the tunnel is up or degraded and carries them itself,
+its grade is not poor or bad, its configs are up and passed their tests of the last half hour (three hours for a move). Not held: a tunnel that is down, one whose users stand on a standby, the way back to an
+old type, the moves of a crowded server, a failover, the return to the home server, and everything the owner starts by hand.
 config about every 30 seconds, so a cut is still felt for roughly 20 to 40 seconds before the users are carried on.
 ### The twin of a foreign server that is off (1.69.392)
 

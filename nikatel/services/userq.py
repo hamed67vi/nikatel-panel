@@ -420,6 +420,46 @@ def _speed_of(c: Config, now: int, since: int = 0) -> dict | None:
     return {"down": float(c.down_mbps), "ref": ref, "age": age, "confirmed": speed_confirmed(hist, ref, now, since)}
 
 
+FINE_MINUTES = 30            # (1.69.396) the window of `users_fine`
+FINE_MIN_TESTS = 10          # fewer tests than this in the window say nothing
+
+
+def users_fine(tunnel_id: int, minutes: int = FINE_MINUTES, now: int | None = None) -> str:
+    """(1.69.396, the owner, 2026-12-24: "why should the Doctor change a healthy tunnel?") '' unless the USERS of this tunnel are fine right now - then the sentence that says so. Fine means: the tunnel is up or
+    degraded and carries its users ITSELF (nobody holds them for it: no warm standby, far standby or twin), its grade is not poor or bad, every config that rides it is up and they passed the tests of the last
+    `minutes` (one failed test in fifty is the probe's noise). The automatic repairs, changes of type and moves for quality ask this first: a week of records (2026-12-16 to 12-23) had 22 of 34 changes of type
+    and 15 of 36 repairs of a "flapping" link on tunnels whose configs had not failed one test in the half hour before."""
+    from ..models import ConfigSample
+    from . import tunnels
+
+    now = int(time.time()) if now is None else now
+
+    with session() as db:
+        t = db.get(Tunnel, tunnel_id)
+
+        if t is None or t.state not in ("up", "degraded") or t.name in tunnels.HANDED or ((t.record or {}).get("ux") or {}).get("grade") in ("poor", "bad"):
+            return ""
+
+        cfgs, placed = _placement(db)
+        mine = [c for c in cfgs if (placed.get(c.name) or {}).get("tunnel") == tunnel_id]
+
+        if not mine or any(c.status != "up" for c in mine):
+            return ""
+
+        tests = failed = 0
+
+        for c in mine:
+            for (up,) in db.execute(select(ConfigSample.up).where(ConfigSample.config_id == c.id, ConfigSample.ts >= now - minutes * 60)):
+                tests += 1
+                failed += 0 if up else 1
+
+    if tests < FINE_MIN_TESTS or failed > max(1, tests // 50):
+        return ""
+
+    return (f"its users are fine ({'its config passed' if len(mine) == 1 else f'its {len(mine)} configs passed'} {tests - failed} of {tests} tests in the last "
+            f"{minutes if minutes < 120 else minutes // 60} {'minutes' if minutes < 120 else 'hours'}, and nobody carries its users for it)")
+
+
 def _placement(db) -> tuple[list[Config], dict[str, dict]]:
     """The enabled configs and the tunnel each one rides (see `map_configs`)."""
     tunnels = [{"id": t.id, "name": t.name, "iran_id": t.iran_server_id, "ports": {int(p) for p in (t.forwarded_ports or []) if str(p).isdigit()}}

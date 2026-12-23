@@ -620,6 +620,14 @@ def move_now(tunnel_id: int, iran_id: int, reason: str = "manual", why: str = ""
     if not folders.same_pool(src, iran_id):          # (1.69.286: a tunnel never leaves its Servers folder by a move the panel makes)
         raise ValueError(f"{tname} is in another Servers folder than {name}: a tunnel is moved only inside its folder")
 
+    if reason == "quality":          # (1.69.396) a chronic or slow tunnel is moved for its users: not while they have been fine for three hours
+        from . import userq
+
+        fine = userq.users_fine(tunnel_id, minutes=180)
+
+        if fine:
+            raise ValueError(f"{name}: {fine}: a tunnel whose users are fine is not moved")
+
     if reason != "manual" and rails:
         block = may_move(name, _state()["moves"], int(time.time()))
 
@@ -664,6 +672,15 @@ def _run_retype(aid: int, tunnel_id: int, kind: str, was: str, why: str, auto: b
 
     if was and cur != was:
         raise ValueError(f"{snap['name']} runs as {cur} now, not as {was}: the suggestion is out of date")
+
+    if auto and not revert:          # (1.69.396) the Doctor's own idea (a faster type, a steadier one, a duel it won): not while the users are fine. The way back to the old type (`revert`) is not held
+        from . import userq
+
+        fine = userq.users_fine(tunnel_id)
+
+        if fine:
+            say(f"{snap['name']}: {fine}. Its type is not changed to {kind} now ({why[:160]}): the Doctor does not change a tunnel whose users are fine.", done=True, ok=True)
+            return
 
     before = float(((snap["record"].get("bw") or {}).get("down")) or 0) if before_override is None else float(before_override)          # (1.69.290: the caller says what the speed bar is - 0 for a tunnel that is changed because its type is UNSTEADY, not because it is slow)
 
