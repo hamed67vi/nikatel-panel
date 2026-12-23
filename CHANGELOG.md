@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.69.386 - Gaming DNS: the middle part of the customers' page is "آموزش وارد کردن DNS"
+
+The owner, with a picture of the middle button of the new menu («نحوه فعالسازی DNS»): «اینم بشه آموزش وارد کردن DNS».
+
+- The button and the heading of that part carry these words.
+
 ## 1.69.385 - Gaming DNS: the customers' page in glass, with pictures behind it
 
 The owner: «از فونتهای قشنگ استفاده کن و برای بکگراندشم هر سری یه تصویر گیمینگ خفن بزار 4K باشه», «منو رو هم خیلی گرافیکی طراحی کن ... همچیو 3D ... هرجاشم قشنگ میشه شیشه ای کن», an icon for the tab, a sunset neon mood.
