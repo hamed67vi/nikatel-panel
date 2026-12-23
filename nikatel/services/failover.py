@@ -2334,6 +2334,45 @@ def _temp_drop(plan_id) -> None:
         _put_temp([x for x in _state()["temp"] if str(x["id"]) != str(plan_id)])
 
 
+def _temp_note(plan_id, **facts) -> None:
+    """(1.69.389) Write a fact of the watch into its record, where a restart of the panel finds it. `dns_back`: when the records were sent back to the old server (0: they follow the temporary tunnels)."""
+    with _STATE_LOCK:
+        items = _state()["temp"]
+
+        for x in items:
+            if str(x["id"]) == str(plan_id):
+                x.update(facts)
+
+        _put_temp(items)
+
+
+def _temp_ids(e: dict) -> tuple[str, str, str]:
+    """The names under which a watch writes its DNS changes into the log: the plan itself, the records that went to the temporary tunnels AGAIN, and those pointed there before an old tunnel was removed."""
+    return str(e["id"]), f"{e['id']}-again", f"{e['id']}-stay"
+
+
+def _temp_strays(e: dict) -> list[dict]:
+    """(1.69.389) The records of a watch that point at the OLD server now: asked of the provider; when it cannot be asked, read from the log (every change this watch made to the record was put back)."""
+    with _STATE_LOCK:
+        mine = [x for x in _state()["dns_log"] if str(x.get("plan_id")) in _temp_ids(e)]
+
+    out = []
+
+    for d in e.get("dns") or []:
+        ips = _current_ips(d)
+
+        if ips is None:
+            rows = [x for x in mine if str(x.get("record_id")) == str(d.get("id"))]
+            at_old = bool(rows) and all(x.get("restored") for x in rows)
+        else:
+            at_old = bool(e.get("ip")) and e.get("ip") in ips
+
+        if at_old:
+            out.append(d)
+
+    return out
+
+
 def _temp_mark(plan_id, value: str) -> None:
     """What became of the temporary tunnels of a plan, in its line of the history: "kept" (they are the tunnels now) or "returned" (the old ones carry on; such a line does not count as a failover of the server)."""
     with _STATE_LOCK:
@@ -2404,14 +2443,23 @@ def _temp_wait(aid: int, e: dict) -> bool:
 def _temp_back(aid: int, e: dict) -> bool:
     """The server is back inside the time: the DNS goes back, the temporary tunnels are removed once it has settled, the old tunnels carry on as they were."""
     mins = max(1, int(_clock() - int(e.get("since") or e["at"])) // 60)
-    autopilot._say(aid, f"{e['server']} is back and its {len(e['items'])} tunnel(s) are up again, {mins} minute(s) after it went off: they carry on. The DNS goes back; the temporary tunnel(s) on {e['target']['name']} are removed once it has settled.")
+    resumed = int(e.get("dns_back") or 0)
+
+    if resumed:          # (1.69.389) the records had been sent back before the panel restarted: the watch goes on from THERE - judged anew, a time that is long over would remove the old tunnels the records point at
+        autopilot._say(aid, f"The DNS of {e['server']} was sent back to it {max(0, int(_clock() - resumed)) // 60} minute(s) ago, before the panel restarted: the watch goes on from there. When its old tunnel(s) work, the temporary one(s) on {e['target']['name']} are removed; "
+                            "when they do not, the records follow the temporary ones again.")
+    else:
+        autopilot._say(aid, f"{e['server']} is back and its {len(e['items'])} tunnel(s) are up again, {mins} minute(s) after it went off: they carry on. The DNS goes back; the temporary tunnel(s) on {e['target']['name']} are removed once it has settled.")
 
     with _STATE_LOCK:
-        todo = [x for x in _state()["dns_log"] if str(x.get("plan_id")) == str(e["id"]) and not x.get("restored")]
+        todo = sorted({str(x.get("plan_id")) for x in _state()["dns_log"] if str(x.get("plan_id")) in _temp_ids(e) and not x.get("restored")})
+
+    if not resumed:
+        _temp_note(e["id"], dns_back=int(_clock()))          # (written BEFORE the first record goes back: a restart in the middle puts the rest back and goes on)
 
     try:
         with _TEMP_UNDO:                            # (the parts of one server come back at the same moment: one puts its records back at a time)
-            back = undo(e["id"]) if todo else []    # (no record had followed: nothing to put back)
+            back = [x for pid in todo for x in undo(pid)]    # (no record had followed: nothing to put back)
     except (RuntimeError, ValueError) as ex:
         autopilot._say(aid, f"The DNS could not be put back ({str(ex)[:160]}): nothing is removed. Both the old and the temporary tunnels run; look at the records of {e['server']} under Tunnels → CDN.")
 
@@ -2423,12 +2471,16 @@ def _temp_back(aid: int, e: dict) -> bool:
     for x in back:
         autopilot._say(aid, f"DNS {x.get('fqdn')}: {x.get('new')} → {x.get('old')} again")
 
-    if back and e.get("grace"):
-        autopilot._say(aid, f"The temporary tunnels stay for {int(e['grace']) // 60} more minutes (the records' TTL + 5), so that nobody who still holds their address is cut…")
-        _sleep(int(e["grace"]))
+    grace = int(e.get("grace") or 0) if back else max(0, int(e.get("grace") or 0) - int(_clock() - resumed)) if resumed else 0          # (a watch taken up again waits only what is left of it)
+
+    if grace > 0:
+        autopilot._say(aid, f"The temporary tunnels stay for {max(1, grace // 60)} more minute(s) (the records' TTL + 5), so that nobody who still holds their address is cut…")
+        _sleep(grace)
 
     if temp_verdict(_temp_look(e), _clock(), 0, hold=0, slack=0) != "back":          # (it went off again while the DNS settled: the temporary tunnels are what works)
         autopilot._say(aid, f"{e['server']} went off again while the DNS settled: the records go to {e['target']['name']} again and the temporary tunnels stay.")
+
+        _temp_note(e["id"], dns_back=0)          # (the records follow the temporary tunnels again)
 
         if e.get("dns"):
             _d, _e, logged = _apply_dns(aid, {"id": f"{e['id']}-again", "server": e["server"], "ip": e["ip"], "target": e["target"], "dns": e["dns"]})
@@ -2473,6 +2525,29 @@ def _temp_stay(aid: int, e: dict) -> bool:
     mins = max(1, int(_clock() - int(e.get("since") or e["at"])) // 60)
     autopilot._say(aid, f"{e['server']} is not back {mins} minute(s) after it went off: the temporary tunnel(s) on {e['target']['name']} are the tunnels now, the old one(s) are removed.")
     names, leftover, errors = [], [], []
+    strays = _temp_strays(e)
+
+    if strays:          # (1.69.389) a record that points at the old server (sent back by a watch that was cut short, or by hand) follows the temporary tunnels BEFORE an old one is removed
+        autopilot._say(aid, f"{len(strays)} DNS record(s) of these tunnels point at {e['server']}: they are pointed at {e['target']['name']} before an old tunnel is removed.")
+        _done, bad, logged = _apply_dns(aid, {"id": f"{e['id']}-stay", "server": e["server"], "ip": e["ip"], "target": e["target"], "dns": strays})
+
+        with _STATE_LOCK:
+            s = _state()
+            s["dns_log"].extend(logged)
+            _save(s)
+
+        if bad:
+            autopilot._say(aid, f"{len(bad)} record(s) could not be pointed at {e['target']['name']}: NO old tunnel is removed. Both the old and the temporary tunnels stay in the list; look at the records of {e['server']} under Tunnels → CDN.")
+
+            with session() as db:
+                emit(db, "bad", "actions", f"Doctor: {e['server']} did not come back, but {len(bad)} DNS record(s) could not be pointed at {e['target']['name']}: its old tunnels are kept, look at the records by hand.", e["server"])
+
+            return False
+
+        if src_on and logged and e.get("grace"):
+            autopilot._say(aid, f"The old tunnels stay for {max(1, int(e['grace']) // 60)} more minute(s) (the records' TTL + 5), so that nobody who still holds the old address is cut…")
+            _sleep(int(e["grace"]))
+
 
     for it in e["items"]:
         with session() as db:
@@ -2540,7 +2615,7 @@ def _temp_end(aid: int, e: dict) -> bool:
     _TEMPING.add(key)
 
     try:
-        res = _temp_back(aid, e) if _temp_wait(aid, e) else _temp_stay(aid, e)
+        res = _temp_back(aid, e) if e.get("dns_back") or _temp_wait(aid, e) else _temp_stay(aid, e)          # (`dns_back`: taken up after a restart that fell into the wait for the DNS - see `_temp_back`)
     except Exception as ex:
         log.exception("the temporary tunnels of %s could not be brought to their end", e.get("server"))
         autopilot._say(aid, f"The watch of the temporary tunnels of {e.get('server')} stopped: {str(ex)[:160]}. Nothing more is removed: look at its tunnels by hand (the old ones and the temporary ones may both be in the list).")

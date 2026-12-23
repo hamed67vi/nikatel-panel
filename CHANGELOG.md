@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.69.389 - A restart of the panel in the middle of a failover no longer leaves the DNS on a server without its tunnels
+
+> به زبان ساده: اگر وسط جابه‌جایی tunnel های یک سرور ایران، panel با Update دوباره راه بیفتد، Doctor دیگر یادش نمی‌رود که DNS را به سرور قبلی برگردانده است. قبل از حذف هر tunnel قدیمی هم نگاه می‌کند که آدرس‌ها به سرور جدید اشاره کنند.
+> In short: when the panel is restarted (an Update) in the middle of the move of an Iran server's tunnels, the Doctor no longer forgets that it had already sent the DNS back to the old server. And before it removes an old tunnel it makes sure the names point at the new server.
+
+Seen on 2026-12-23: an Iran server was cut from abroad, the Doctor built temporary tunnels on another Iran server and the DNS followed them. The server came back, the watch sent the DNS back and waited for it to settle
+(the records' TTL + 5 minutes) - and an Update restarted the panel in that wait. The watch that was taken up again knew nothing of it: it judged the server anew against a time that was long over, said "did not come
+back" and removed the old tunnels - the very ones the DNS pointed at again. The temporary tunnels were up on the other server, so nothing looked broken; one config was down for 17 minutes, until the look at
+misdirected names (`dnsheal`, after its 15 minutes) pointed its name at the right server.
+
+- **The watch remembers.** It writes `dns_back` into its record before the first record goes back. Taken up after a restart, it goes on from there: it puts back what was left, waits what is left of the wait, then
+  removes the temporary tunnels when the old ones work - or points the records at the temporary ones again when they do not (and clears the mark).
+- **No old tunnel is removed under its own name.** When the time is over, every record of the watch that still points at the old server (asked of the provider; from the log when it cannot be asked) is pointed at the
+  temporary tunnels first, and the old tunnels of a server that is on stay for the TTL + 5 minutes. A record that cannot be pointed there: no old tunnel is removed, and the story says so.
+- A server that comes back after its records went to the temporary tunnels AGAIN gets those changes put back too (they are written under `<plan>-again` / `<plan>-stay`).
+- Tests: `tests/test_temp_tunnel.py` (four more). Names behind a CDN are not touched by `dnsheal`, as before.
+- Nothing is limited for customers.
+
 ## 1.69.388 - Gaming DNS: the customer sees the last ten addresses he registered
 
 The owner, with a picture of the list of registered addresses: «اینجام یه دکمه بزار که 10 تا آی پی آخری که ثبت شده رو وقتی بزنی روش نمایش بده».

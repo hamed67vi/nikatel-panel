@@ -232,6 +232,121 @@ def test_a_server_that_goes_off_again_while_the_dns_settles_loses_its_tunnels_af
     assert w.on("ir1") == [] and w.on("ir2") == ["t1", "t2", "t3"] and w.line()["temp"] == "kept"
 
 
+# ------------------------------------------------------------------ a restart of the panel while the DNS settles (1.69.389; seen 2026-12-23)
+def _grace(p):
+    return min(failover.TTL_WAIT_MAX, max((int(d.get("ttl") or 0) if int(d.get("ttl") or 0) > 1 else 300) for d in p["dns"]) + failover.TTL_GRACE)
+
+
+def _dies_while_the_dns_settles(monkeypatch, w, p):
+    """The server comes back, the records go back - and the process dies in the wait for them to settle. Returns the watch as `resume_temp` of the new process starts it."""
+    grace = _grace(p)
+    w.at(100, w.comes_back)
+
+    def sleep(secs):
+        if secs == grace:
+            raise KeyboardInterrupt
+
+        w.sleep(secs)
+
+    monkeypatch.setattr(failover, "_sleep", sleep)
+
+    with pytest.raises(KeyboardInterrupt):
+        failover._work(7, p)
+
+    assert st.get("failover")["temp"][0]["dns_back"] and len(w.on("ir2")) == 3 and all(x["restored"] for x in st.get("failover")["dns_log"])
+    failover._TEMPING.clear()                                                                              # the new process knows of no watch
+    monkeypatch.setattr(failover, "_sleep", w.sleep)
+    w.t += 20 * 60                                                                                         # ... and it starts long after the time of the watch was over
+    started = []
+    monkeypatch.setattr(autopilot, "_start", lambda label, fn, *a, **kw: started.append((fn, a)) or 9)
+    failover.resume_temp()
+    assert len(started) == 1
+    return started[0]
+
+
+def test_a_restart_while_the_dns_settles_does_not_cost_the_old_tunnels(monkeypatch):
+    w = World(monkeypatch, dns=True)
+    p = w.plan(minutes_left=4)
+    n = len(p["dns"])
+    fn, args = _dies_while_the_dns_settles(monkeypatch, w, p)
+    assert fn(9, *args) is True
+    assert w.on("ir1") == ["t1", "t2", "t3"] and w.on("ir2") == []                                         # the old tunnels, the ones the records point at again, carry on
+    assert len(w.removed) == 3 and all(x[0] not in w.old for x in w.removed)                               # only the temporary ones were removed
+    assert [c[0] for c in FakeProv.calls] == ["update"] * n + ["back"] * n                                 # the records were not touched a third time
+    assert _grace(p) not in w.slept                                                                        # (the wait was over long ago: nothing more to wait for)
+    assert w.line()["temp"] == "returned" and st.get("failover")["temp"] == [] and failover._TEMPING == set()
+    assert any("before the panel restarted" in x for x in w.said)
+
+
+def test_a_restart_while_the_dns_settles_and_the_server_is_off_again(monkeypatch):
+    w = World(monkeypatch, dns=True)
+    p = w.plan(minutes_left=4)
+    n = len(p["dns"])
+    fn, args = _dies_while_the_dns_settles(monkeypatch, w, p)
+
+    with session() as db:
+        db.get(Server, w.ids["ir1"]).online = False
+
+    assert fn(9, *args) is True
+    assert [c[0] for c in FakeProv.calls] == ["update"] * n + ["back"] * n + ["update"] * n                 # there, back, and there again: the records never stay on a server without its tunnels
+    assert w.on("ir1") == [] and w.on("ir2") == ["t1", "t2", "t3"] and w.line()["temp"] == "kept" and st.get("failover")["temp"] == []
+
+
+class SeenProv(FakeProv):
+    """A provider that can also be asked where its records point (`_current_ips`)."""
+    ips: dict = {}          # noqa: RUF012  shared on purpose, like the calls
+    refuse = False
+
+    def records(self, domain):
+        return [{"id": rid, "ips": list(v)} for rid, v in SeenProv.ips.items()]
+
+    def update(self, domain, rid, name, ips, ttl, cloud):
+        if SeenProv.refuse:
+            raise RuntimeError("the provider said no")
+
+        SeenProv.ips[str(rid)] = list(ips)
+        return super().update(domain, rid, name, ips, ttl, cloud)
+
+
+def _seen_world(monkeypatch):
+    w = World(monkeypatch, dns=True)
+    p = w.plan(minutes_left=4)
+    SeenProv.ips, SeenProv.refuse = {str(d["id"]): [p["ip"]] for d in p["dns"]}, False
+    monkeypatch.setattr(failover.dnsprov, "provider", lambda acc: SeenProv(acc))
+    return w, p
+
+
+def test_no_old_tunnel_is_removed_while_a_record_points_at_its_server(monkeypatch):
+    w, p = _seen_world(monkeypatch)
+    n = len(p["dns"])
+
+    def someone_points_them_back():
+        for rid in SeenProv.ips:
+            SeenProv.ips[rid] = [p["ip"]]
+
+    w.at(120, someone_points_them_back)                                                                    # (a watch of an older version that was cut short, or a hand)
+    assert failover._work(7, p) is True
+    assert [c[0] for c in FakeProv.calls] == ["update"] * n + ["update"] * n                               # pointed at the temporary tunnels again, BEFORE the old ones went
+    assert all(p["ip"] not in v for v in SeenProv.ips.values())
+    assert w.on("ir1") == [] and w.on("ir2") == ["t1", "t2", "t3"] and w.line()["temp"] == "kept"
+    assert any("before an old tunnel is removed" in x for x in w.said)
+
+
+def test_a_record_that_cannot_follow_keeps_the_old_tunnels(monkeypatch):
+    w, p = _seen_world(monkeypatch)
+
+    def back_and_stuck():
+        for rid in SeenProv.ips:
+            SeenProv.ips[rid] = [p["ip"]]
+
+        SeenProv.refuse = True
+
+    w.at(120, back_and_stuck)
+    assert failover._work(7, p) is False
+    assert w.removed == [] and w.on("ir1") == ["t1", "t2", "t3"] and len(w.on("ir2")) == 3                 # both run: nothing is removed under a name that points at it
+    assert any("NO old tunnel is removed" in x for x in w.said) and st.get("failover")["temp"] == []
+
+
 # ------------------------------------------------------------------ a restart of the panel, and the parts of one server
 def test_a_restart_of_the_panel_does_not_lose_the_watch(monkeypatch):
     w = World(monkeypatch)

@@ -279,6 +279,10 @@ of one outage once); a return that failed waits three hours and is tried three t
 
 Three faults of that evening, fixed with it: `failover.reserve_name` (one book of the names being built, for every plan - two plans chose the same name and the second build broke the first tunnel),
 `failover.alive_again` (a move that waited for its turn does not replace a tunnel that is up again on a server that came back), and the plan of a cut tunnel keeps its list of records that stay behind.
+The temporary tunnels of an Iran server that went off (`failover._temp_end`: the old tunnels are kept for `temp_minutes`; back in time - the DNS goes back and the temporary ones are removed; not back - the old ones
+are removed) are watched over a restart of the panel (`resume_temp`). Since 1.69.389 the watch writes down the moment it sends the records back (`dns_back` in its record). A watch that a restart of the panel cut short in the wait for the DNS goes on from there: it waits what is left,
+then removes the temporary tunnels when the old ones work, or points the records at the temporary ones again when they do not - it is not judged anew against a time that is long over. And before the watch removes
+an old tunnel because the time is over, every record of its that still points at the old server is pointed at the temporary tunnels first (`_temp_strays`); when that cannot be done, no old tunnel is removed.
 
 ## A few servers carry everybody: the speed cap and the light type (1.69.352)
 
