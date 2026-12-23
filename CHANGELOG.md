@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.394 - Gaming DNS - the customer's page shows his subscription: user name, devices, time left
+
+> به زبان ساده: بالای صفحهٔ ثبت آی‌پی مشتری، به جای یک خط ساده، یک داشبورد کوچک آمد: نام کاربری، وضعیت، تعداد دستگاه (آی‌پی هم‌زمان)، زمان مانده، تاریخ پایان و حجم. نام کاربری از شمارهٔ اشتراک ساخته می‌شود (مثل NIKA-0007) و در پنل هم با همین نام می‌شود مشتری را پیدا کرد.
+> In short: the top of the customer's page is a small dashboard instead of one line: user name, state, devices, time left, end date and traffic. The user name is made of the subscription's number (like NIKA-0007), and the panel finds a customer by it.
+
+The owner, 2026-12-24, with a picture of the line "your subscription: up to 1 address at a time": make this part a tidy dashboard too and write the subscription's data, like the user name and the number of devices.
+
+- `gamedns_node.py`: `/gdns/me` and `/gdns/register` answer `user` = `NIKA-<number, four digits>`. It is made of the number on purpose: the name the owner gave a customer in the panel may be a note of his own and never leaves the panel.
+- `gamedns_page.html`: the card `#dash` (hidden until the link is known to be good) with six tiles; the end date and the days left moved there from the foot of the DNS card.
+- `web/gamedns.js`: the search finds `NIKA-0007`, and a customer's window says what he is called on his page.
+- Tested: `tests/test_gamedns_node.py`, `tests/test_gamedns.py`.
+
 ## 1.69.393 - Gaming DNS - a smaller page with the customers first, every customer's use day by day, and what holds misuse back
 
 > به زبان ساده: صفحهٔ Gaming DNS جمع‌وجور شد: یک نوار وضعیت بالا و چهار tab (مشتری‌ها، node ها، بازی‌ها، محافظت). مصرف هر مشتری برای امروز و ۳۰ روز دیده می‌شود و با کلیک روی او نمودار روزانه‌اش باز می‌شود. برای جلوگیری از سوءاستفاده، سقف درخواست DNS و سقف تعویض آی‌پی در روز آمد و مشتری‌های پرمصرف یا مشکوک علامت می‌خورند. سقف حجم روزانه هم هست ولی خاموش است تا خودتان عدد بدهید.

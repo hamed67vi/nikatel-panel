@@ -73,6 +73,14 @@ button.del.sure{color:#fff;background:linear-gradient(180deg,#ff7d92,#d81f49);bo
 .addr{display:flex;align-items:center;justify-content:space-between;gap:8px;direction:ltr}
 .addr span{font:700 17px Unbounded,ui-monospace,Consolas,monospace}
 .locked{opacity:.45;filter:blur(3px);pointer-events:none}
+.dash{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:14px}
+@media (max-width:560px){.dash{grid-template-columns:repeat(2,1fr)}}
+.dash[hidden]{display:none}
+.dash div{border-radius:16px;padding:10px 12px;text-align:center;border:1px solid var(--line);background:rgba(5,8,22,.42);box-shadow:inset 0 2px 8px rgba(0,0,0,.45)}
+.dash small{display:block;color:var(--mut);font-size:12.5px;margin-bottom:2px}
+.dash b{display:block;font-size:16px;line-height:1.7;color:#fff4e4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash b.en{font-family:Poppins,ui-monospace,Consolas,monospace;direction:ltr;letter-spacing:.5px}
+.dash b.ok{color:var(--ok)}.dash b.warn{color:var(--warn)}
 .facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .facts span{border:1px solid var(--line);border-radius:999px;padding:3px 13px;font-size:13px;color:#dfe5fa;background:rgba(255,255,255,.08);box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
 .facts span.low{color:var(--warn);border-color:var(--warn)}
@@ -94,6 +102,14 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     <div class="tabs" id="tabs"><button data-t="ip" class="on"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8ff4ff"/><stop offset="1" stop-color="#1673e6"/></linearGradient></defs><ellipse cx="24" cy="43" rx="11" ry="3" fill="#000" opacity=".35"/><path d="M24 5c9 0 15 6.500 15 15 0 10-15 23-15 23S9 30 9 20C9 11.500 15 5 24 5z" fill="#0a3a86" transform="translate(0 1.500)"/><path d="M24 4c9 0 15 6.500 15 15 0 10-15 23-15 23S9 29 9 19C9 10.500 15 4 24 4z" fill="url(#g1)"/><circle cx="24" cy="19" r="6.500" fill="#fff"/><path d="M13 15c2-5 6-8 11-8 3 0 6 1 8 3-7-1-14 1-19 5z" fill="#fff" opacity=".5"/></svg><span>ثبت آی‌پی</span></button><button data-t="setup"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="g2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe48a"/><stop offset="1" stop-color="#ff7a1a"/></linearGradient></defs><path d="M27 5 10 27h11l-3 17 19-24H25z" fill="#8f3400" transform="translate(1.500 2)"/><path d="M27 3 10 25h11l-3 17 19-24H25z" fill="url(#g2)"/><path d="M25 7 14 22h5z" fill="#fff" opacity=".6"/></svg><span>آموزش وارد کردن DNS</span></button><button data-t="fix"><svg viewBox="0 0 48 48" aria-hidden="true"><defs><linearGradient id="g3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff9ec4"/><stop offset="1" stop-color="#d8216b"/></linearGradient></defs><circle cx="24" cy="26" r="18" fill="#6d0c36"/><circle cx="24" cy="23" r="18" fill="url(#g3)"/><circle cx="24" cy="23" r="8" fill="#1a1238"/><g stroke="#fff" stroke-width="5"><path d="M12 11l6 6M36 11l-6 6M12 35l6-6M36 35l-6-6"/></g><path d="M11 15c3-5 8-8 13-8s10 3 13 8c-8-4-18-4-26 0z" fill="#fff" opacity=".4"/></svg><span>اگر کار نکرد</span></button></div>
   </div>
   <p class="sub" id="who">آی‌پی اینترنت خودتان را ثبت کنید و بعد آدرس DNS را در دستگاه بگذارید.</p>
+  <div class="card dash" id="dash" hidden>
+    <div><small>نام کاربری</small><b class="en" id="d-user">—</b></div>
+    <div><small>وضعیت</small><b id="d-state">—</b></div>
+    <div><small>تعداد دستگاه</small><b id="d-dev">—</b></div>
+    <div><small>زمان مانده</small><b id="d-left">—</b></div>
+    <div><small>پایان اعتبار</small><b id="d-until">—</b></div>
+    <div><small>حجم</small><b>نامحدود</b></div>
+  </div>
 
   <section id="t-ip">
   <div class="card">
@@ -202,7 +218,17 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
     var ips = d.ips || [], full = ips.length >= d.max;
 
-    $("who").textContent = "اشتراک شما: تا " + d.max + " آی‌پی هم‌زمان";
+    var left = d.until ? Math.ceil((d.until * 1000 - Date.now()) / 86400000) : 0;          // his subscription at a glance: who, is it on, how many lines of internet, how long
+
+    $("who").hidden = true;
+    $("dash").hidden = false;
+    $("d-user").textContent = d.user || "—";
+    $("d-state").textContent = d.registered ? "فعال" : "منتظر ثبت آی‌پی";
+    $("d-state").className = d.registered ? "ok" : "warn";
+    $("d-dev").textContent = ips.length.toLocaleString("fa-IR") + " از " + Number(d.max).toLocaleString("fa-IR");
+    $("d-left").textContent = !d.until ? "بدون پایان" : left > 0 ? left.toLocaleString("fa-IR") + " روز" : "امروز تمام می‌شود";
+    $("d-left").className = d.until && left <= 3 ? "warn" : "";
+    $("d-until").textContent = d.until ? new Date(d.until * 1000).toLocaleDateString("fa-IR") : "—";
     $("reg").disabled = !!d.registered;
     $("reg").textContent = d.registered ? "آی‌پی فعلی شما ثبت است" : (full ? "جایگزین کردن با آی‌پی فعلی" : "ثبت آی‌پی فعلی");
     $("reghint").textContent = d.registered ? "اگر آی‌پی اینترنت شما عوض شد، دوباره همین صفحه را باز کنید و ثبت را بزنید."
@@ -261,14 +287,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
     $("facts").innerHTML = "";
 
-    if (d.until) {
-      var days = Math.ceil((d.until * 1000 - Date.now()) / 86400000);
-
-      $("facts").appendChild(el("span", "", "اعتبار تا " + new Date(d.until * 1000).toLocaleDateString("fa-IR")));
-      $("facts").appendChild(el("span", days <= 3 ? "low" : "", days > 0 ? days.toLocaleString("fa-IR") + " روز مانده" : "امروز تمام می‌شود"));
-    }
-
-    $("facts").appendChild(el("span", "", "مصرف نامحدود"));
+    $("facts").appendChild(el("span", "", "هر دو آدرس را در دستگاه بگذارید"));
   }
 
   function fail() { state("bad", "ارتباط با سرور برقرار نشد؛ دوباره تلاش کنید."); }

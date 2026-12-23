@@ -10,6 +10,7 @@ const gdBytes = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : b >
 const gdDay = ts => ts ? new Date(ts * 1000).toLocaleDateString(undefined, {year: "numeric", month: "short", day: "numeric"}) : "no end";
 const gdLeft = c => !c.until ? "" : c.until < Date.now() / 1000 ? "ran out" : Math.ceil((c.until - Date.now() / 1000) / 86400) + " d left";
 const gdAgo = ts => { if (!ts) return "never"; const s = Date.now() / 1000 - ts; return s < 120 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : s < 86400 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
+const gdUser = c => "NIKA-" + String(c.id).padStart(4, "0");          // the name the customer sees on his own page (the node makes it the same way)
 const gdSend = (path, method, body) => api(path, {method, body: body == null ? undefined : JSON.stringify(body)});
 const GD_FLAG = {heavy: ["heavy", "Carried much today (the number is on the tab Protection)"], capped: ["capped", "Used up his share of today: his games go his own way until tomorrow"],
   moves: ["addresses", "Changed his address often today: a link that is passed around looks like this"], limited: ["held back", "A limit held him back many times today: a flood, or a program that asks without end"]};
@@ -59,7 +60,7 @@ function gdState(c, d) {
 
 function gdCustomers(d) {
   const q = gd.q.trim().toLowerCase(), pick = (GD_FILTER[gd.filter] || GD_FILTER.all)[1];
-  const list = d.customers.filter(c => pick(c) && (!q || c.name.toLowerCase().includes(q) || (c.ips || []).some(ip => ip.includes(q)) || String(c.id) === q || String(c.bot_uid || "").includes(q) || (c.note || "").toLowerCase().includes(q)))
+  const list = d.customers.filter(c => pick(c) && (!q || c.name.toLowerCase().includes(q) || (c.ips || []).some(ip => ip.includes(q)) || String(c.id) === q || gdUser(c).toLowerCase().includes(q) || String(c.bot_uid || "").includes(q) || (c.note || "").toLowerCase().includes(q)))
     .sort((GD_SORT[gd.sort] || GD_SORT.new)[1]);
   const opt = (set, cur) => Object.entries(set).map(([k, v]) => `<option value="${k}"${k === cur ? " selected" : ""}>${v[0]}</option>`).join("");
   const rows = list.slice(0, gd.show).map(c => `<tr class="${c.live ? "up" : "down"}" style="cursor:pointer" onclick="gdOpen(${c.id})">
@@ -72,7 +73,7 @@ function gdCustomers(d) {
     <td class="num mut">${gdAgo(c.last)}</td>
     <td><button class="sm" onclick="event.stopPropagation();gdCopy(${c.id})" title="Copy his personal link: the page where he registers the address of his line">Link</button></td></tr>`).join("");
   return `<div class="card"><h3>Customers <span class="pill">${list.length === d.customers.length ? list.length : list.length + " of " + d.customers.length}</span><span class="sp"></span>
-    <input id="gd-q" style="width:210px" placeholder="Name, address, Telegram id, note" value="${esc(gd.q)}" oninput="gdSearch(this.value)">
+    <input id="gd-q" style="width:210px" placeholder="Name, NIKA-0001, address, Telegram id" value="${esc(gd.q)}" oninput="gdSearch(this.value)">
     <select onchange="gd.filter=this.value;gd.show=100;this.blur();gdDraw()" title="Which customers">${opt(GD_FILTER, gd.filter)}</select>
     <select onchange="gd.sort=this.value;this.blur();gdDraw()" title="In which order">${opt(GD_SORT, gd.sort)}</select>
     <button class="sm" onclick="gdBot()" title="${d.bot ? (d.bot_error ? esc(d.bot_error) : `Read every half minute: ${d.bot_rows} sold by the bot`) : "Off: what the shop bot sells is not taken in"}">${d.bot ? (d.bot_error ? "Shop bot: not read" : "Shop bot: on") : "Shop bot: off"}</button><button class="sm" onclick="gdEdit(0)">＋ Add</button></h3>
@@ -221,7 +222,7 @@ window.gdOpen = async id => {
   showModal(`<b>${esc(c.name)}</b> <span class="mut">#${c.id}</span> ${gdState(c, gd.d)}${(c.flags || []).map(f => ` <span class="pill err" title="${esc((GD_FLAG[f] || [f, ""])[1])}">${esc((GD_FLAG[f] || [f])[0])}</span>`).join("")}`, `
     <div style="display:flex;gap:10px;flex-wrap:wrap">${tile("Today", gdBytes(c.today))}${tile("7 days", gdBytes(c.d7))}${tile("30 days", gdBytes(c.d30))}${tile("All", gdBytes(c.used || 0))}${tile("Questions today", gdN(c.questions))}${tile("Seen", gdAgo(c.last))}</div>
     ${gdBars(c.days)}
-    <div class="mut" style="margin:6px 0 10px">Until ${esc(gdDay(c.until))} ${esc(gdLeft(c))} · address changes today ${c.moves} · held back by a limit today ${gdN(c.limited)}${bot ? ` · Telegram id <b class="num">${esc(c.bot_uid)}</b>, his time and link are kept by the shop bot` : ""}</div>
+    <div class="mut" style="margin:6px 0 10px">On his page he is <b class="num">${gdUser(c)}</b> · until ${esc(gdDay(c.until))} ${esc(gdLeft(c))} · address changes today ${c.moves} · held back by a limit today ${gdN(c.limited)}${bot ? ` · Telegram id <b class="num">${esc(c.bot_uid)}</b>, his time and link are kept by the shop bot` : ""}</div>
     <label style="display:block;margin:8px 0">Name<input id="gd-name" maxlength="60" value="${esc(c.name)}"></label>
     <div style="display:flex;gap:10px"><label style="flex:1">Days to add (30 = one renewal)<input id="gd-days" type="number" value="0"${lock}></label><label style="flex:1">Addresses at a time<input id="gd-max" type="number" min="1" max="10" value="${c.max}"${lock}></label></div>
     <label style="display:block;margin:8px 0">His addresses (one to a line; he registers them himself on his page)<textarea id="gd-ips" rows="2" spellcheck="false" style="width:100%;min-height:52px;font-family:var(--mono)">${esc((c.ips || []).join("\n"))}</textarea></label>

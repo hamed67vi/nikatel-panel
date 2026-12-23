@@ -506,3 +506,11 @@ def test_a_customer_registers_only_so_many_new_addresses_a_day(book, monkeypatch
     book.load(_state(limits={"reg_day": 0}))
     g.DAY_REG.clear()
     assert all(g.may_register(8) for _ in range(500))                                    # 0 from the panel: no such limit
+
+
+# ------------------------------------------------------------------ 1.69.394: the customer's page shows his subscription
+def test_the_page_tells_a_customer_the_name_of_his_subscription(book):
+    assert g.user_name(7) == "NIKA-0007" and g.user_name("12345") == "NIKA-12345"
+    code, d = g.page_call("POST", "/gdns/me", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.40")
+    assert code == 200 and d["user"] == "NIKA-0008" and d["max"] == 1 and "name" not in d          # made of the number: the owner's own name for him (which may be a note) never leaves the panel
+    assert "user" not in g.page_call("POST", "/gdns/me", json.dumps({"key": "wrong"}).encode(), "198.51.100.40")[1]

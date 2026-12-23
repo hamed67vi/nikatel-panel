@@ -162,6 +162,11 @@ def public_v4(ip: str) -> bool:
     return a.version == 4 and a.is_global
 
 
+def user_name(cid) -> str:
+    """The name a customer sees for his subscription on his page (and the owner in the panel): made of its number, so it tells nothing about him and nothing of the owner's own notes."""
+    return f"NIKA-{int(cid):04d}"
+
+
 def key_hash(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:32]
 
@@ -742,7 +747,7 @@ def _page_hit(peer: str) -> bool:
 
 def _mine(c: dict, peer: str) -> dict:
     ips = list(BOOK.ips.get(int(c["id"]), []))
-    return {"ok": True, "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
+    return {"ok": True, "user": user_name(c["id"]), "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
 
 
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:

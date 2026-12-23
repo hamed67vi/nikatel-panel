@@ -656,3 +656,11 @@ def test_the_page_is_a_strip_and_four_tabs_with_the_customers_first():
     assert 'tab: "customers"' in js and all(k in js for k in ('["customers", "Customers"]', '["nodes", "Nodes"]', '["games", "Games"]', '["guard", "Protection"]'))
     assert all(k in js for k in ("gdOpen", "gdBars", "gdBlock", "gdGuardSave", "GD_FILTER", "GD_SORT", "/api/gamedns/customers/")) and "<th><button" not in js and "<th><input" not in js
     assert all("gd-l-" in js and k in js for k in gd.LIMITS)          # every number of the limits can be set on the page
+
+
+def test_the_customers_page_shows_his_subscription_as_a_small_dashboard():          # (1.69.394; the owner, 2026-12-24: "make this part a tidy dashboard, write the subscription's data, like the user name and the number of devices")
+    page = gd.PAGE.read_text(encoding="utf-8")
+    assert 'id="dash" hidden' in page and all(f'id="{k}"' in page for k in ("d-user", "d-state", "d-dev", "d-left", "d-until")) and "نام کاربری" in page and "تعداد دستگاه" in page
+    assert 'd.user' in page and '$("dash").hidden = false' in page
+    js = (WEB / "gamedns.js").read_text(encoding="utf-8")
+    assert 'const gdUser = c => "NIKA-" + String(c.id).padStart(4, "0")' in js          # the panel names him as his page does, so the owner finds who writes "I am NIKA-0007"
