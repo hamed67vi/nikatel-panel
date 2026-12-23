@@ -12,6 +12,10 @@ the DNS by itself); in "fix" the Doctor says it once an hour and leaves the reco
 What it never touches: a name behind a CDN, a name with no record of its own (a wildcard serves it), an address that is a number, a name that another host of a panel dials on a port this tunnel does not
 carry. Rails: one repair of one name in six hours, six repairs in 24 hours for the whole panel, the copy of the DNS records must be fresh. Every change is in the Changes box (dns_log) with Restore.
 
+(1.69.390) A config that rides no tunnel is judged after four minutes (ORPHAN_DOWN; it was fifteen: one config waited 17 minutes on 2026-12-23). And the names behind a CDN are SEEN: a CDN record carries its origin port, so
+no config is needed to know what it serves - `cdn_strays` finds the CDN records that point at an Iran server on which no tunnel forwards that port. They are said (a warning, once in six hours a name), not changed: several
+tunnels usually forward the same origin port, so the port alone does not tell which server is the right one.
+
 The pure part (`stale_names`) carries the decisions and is tested."""
 from __future__ import annotations
 
@@ -34,7 +38,11 @@ FRESH = 900               # the copy of the DNS records must be this fresh (the 
 GAP = 6 * 3600            # one repair of one name in this time: a name that was changed and is still down has another problem, the Doctor must not flap it
 PER_DAY = 6               # repairs of names for the whole panel in 24 hours
 BLOCKED_GAP = 3600        # a tunnel with something to repair that the mode does not allow is looked at (and said) again after this long
-ORPHAN_DOWN = 900         # (1.69.243) a config that rides NO tunnel is judged only after it has been down this long
+ORPHAN_DOWN = 240         # (1.69.243) a config that rides NO tunnel is judged only after it has been down this long (1.69.390: four minutes, it was fifteen; the tunnel must still have been up for UP_FOR)
+CDN_AFTER = 300           # (1.69.390) a CDN name that points at a server without its port is said after it has been seen so for this long (a move changes the records one after the other) ...
+CDN_GAP = 6 * 3600        # ... and again after this long while it stays so
+_CDN_SEEN: dict[str, float] = {}
+_CDN_SAID: dict[str, float] = {}
 _LOOKED: dict[int, float] = {}
 
 
@@ -147,6 +155,69 @@ def misdirected(configs: list[dict], tunnels: list[dict], servers: list[dict], r
     return out
 
 
+def cdn_strays(records: list[dict], tunnels: list[dict], servers: list[dict]) -> list[dict]:
+    """Pure (1.69.390): the CDN records (`cloud` with an origin `port`) that point at an Iran server on which no tunnel forwards that port - whoever dials such a name reaches a closed port.
+    records: the rows of the DNS copy; tunnels: [{"name", "iran_id", "ports": set}] (every tunnel that is switched on, temporary ones too: a move builds beside); servers (Iran): [{"id", "name", "host"}].
+    A record that points at no Iran server we know (an origin abroad) is not this look's business. Returns [{"fqdn", "port", "server", "holders": [names of the tunnels that forward the port]}]."""
+    by_host = {s["host"]: s for s in servers}
+    out = []
+
+    for r in records:
+        if str(r.get("type") or "A").upper() != "A" or not r.get("cloud") or not str(r.get("port") or "").isdigit() or not r.get("fqdn"):
+            continue
+
+        port = int(r["port"])
+        here = [by_host[ip] for ip in (r.get("ips") or []) if ip in by_host]
+
+        if not here or any(t["iran_id"] == s["id"] and port in t["ports"] for s in here for t in tunnels):
+            continue
+
+        out.append({"fqdn": str(r["fqdn"]).lower().strip("."), "port": port, "server": here[0]["name"], "holders": sorted(t["name"] for t in tunnels if port in t["ports"])})
+
+    return out
+
+
+def _cdn_now() -> list[dict]:
+    """`cdn_strays` read from the panel now."""
+    with session() as db:
+        tunnels = [{"name": t.name, "iran_id": t.iran_server_id, "ports": {int(p) for p in (t.forwarded_ports or []) if str(p).isdigit()}} for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True)))]
+        servers = [{"id": s.id, "name": s.name, "host": s.host} for s in db.scalars(select(Server).where(Server.role == "iran"))]
+
+    return cdn_strays(list(dnscache.CACHE.get("rows") or []), tunnels, servers)
+
+
+def cdn_look(now: float | None = None) -> list[str]:
+    """(1.69.390) Say the CDN names that have pointed at a server without their port for CDN_AFTER seconds (once in CDN_GAP a name). Nothing is changed. Returns the names said now."""
+    now = time.time() if now is None else now
+
+    if now - float(dnscache.CACHE.get("at") or 0) > FRESH or autopilot.mass_on():          # (an old copy of the records proves nothing; while a failover runs the records change one after the other)
+        return []
+
+    strays = {x["fqdn"]: x for x in _cdn_now()}
+
+    for f in [f for f in _CDN_SEEN if f not in strays]:
+        _CDN_SEEN.pop(f, None)
+        _CDN_SAID.pop(f, None)
+
+    said = []
+
+    for f, x in strays.items():
+        first = _CDN_SEEN.setdefault(f, now)
+
+        if now - first < CDN_AFTER or (f in _CDN_SAID and now - _CDN_SAID[f] < CDN_GAP):
+            continue
+
+        _CDN_SAID[f] = now
+        said.append(f)
+        where = ("it is forwarded by " + ", ".join(x["holders"][:6])) if x["holders"] else "no tunnel forwards it"
+
+        with session() as db:
+            emit(db, "warn", "tunnels", f"DNS {f} (behind the CDN, origin port {x['port']}) points at {x['server']}, where no tunnel forwards that port: whoever uses this name cannot connect. Port {x['port']}: {where}. "
+                 "Point the name at the right server (Tunnels → CDN); the Doctor does not change a CDN name by itself.", f)
+
+    return said
+
+
 def _orphans_now(now: int | None = None) -> dict[int, list[str]]:
     """{tunnel id: [config names]} read from the panel now - see `misdirected`."""
     from . import userq
@@ -228,6 +299,11 @@ def look(ux_by_tunnel: dict[int, dict]) -> None:
             wanted.setdefault(tid, []).extend(n for n in names if n not in wanted.get(tid, []))
     except Exception:
         log.exception("dns look at the configs that ride no tunnel failed")
+
+    try:
+        cdn_look()
+    except Exception:
+        log.exception("dns look at the names behind a CDN failed")
 
     for tid, down in wanted.items():
         try:

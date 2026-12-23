@@ -171,3 +171,42 @@ def test_the_story_points_the_names_at_the_tunnels_server_and_checks_the_port(mo
     assert calls == [(["tr2ss.example.test"], 2, "heal")]
     assert "Turkey-2" in said[1][0] and OLD in said[1][0] and NEW in said[1][0] and said[2][0] == f"reach {NEW}:11422"
     assert said[-1][1] == {"done": True, "ok": True} and "1 record(s) changed" in said[-1][0]
+
+
+# ------------------------------------------------------------------ the names behind a CDN are seen (1.69.390)
+def test_a_cdn_name_that_points_at_a_server_without_its_port_is_found():
+    servers = [{"id": 1, "name": "ir1", "host": "203.0.113.5"}, {"id": 2, "name": "ir2", "host": "203.0.113.9"}]
+    tunnels = [{"name": "it-ir2", "iran_id": 2, "ports": {8072, 11435}}, {"name": "tr-ir2", "iran_id": 2, "ports": {8072}}, {"name": "de-ir1", "iran_id": 1, "ports": {8078}}]
+
+    def rec(name, ip, port=8072, cloud=True, kind="A"):
+        return {"fqdn": f"{name}.example.test", "type": kind, "ips": [ip], "port": port, "cloud": cloud}
+
+    found = dnsheal.cdn_strays([rec("its", "203.0.113.5"),                    # its tunnel moved to ir2, the name stayed on ir1
+                                rec("de", "203.0.113.5", 8078),               # ir1 forwards 8078: right
+                                rec("ok", "203.0.113.9"),                     # ir2 forwards 8072: right
+                                rec("far", "198.51.100.7"),                   # an origin abroad: not this look's business
+                                rec("plain", "203.0.113.5", None, False),     # not behind a CDN: the other look's business
+                                rec("txt", "203.0.113.5", 8072, True, "TXT")], tunnels, servers)
+    assert found == [{"fqdn": "its.example.test", "port": 8072, "server": "ir1", "holders": ["it-ir2", "tr-ir2"]}]
+
+
+def test_a_cdn_name_is_said_after_five_minutes_once_in_six_hours_and_never_changed(monkeypatch):
+    strays, told = [{"fqdn": "its.example.test", "port": 8072, "server": "ir1", "holders": ["it-ir2", "tr-ir2"]}], []
+    monkeypatch.setattr(dnsheal, "_cdn_now", lambda: list(strays))
+    monkeypatch.setattr(dnsheal, "emit", lambda db, level, domain, text, ref="": told.append((level, text)))
+    monkeypatch.setattr(dnsheal.autopilot, "mass_on", lambda: False)
+    monkeypatch.setitem(dnsheal.dnscache.CACHE, "at", 10_000.0)
+    dnsheal._CDN_SEEN.clear()
+    dnsheal._CDN_SAID.clear()
+    assert dnsheal.cdn_look(10_000.0) == [] and told == []                                            # seen for the first time: a move may be changing the records
+    assert dnsheal.cdn_look(10_000.0 + dnsheal.CDN_AFTER) == ["its.example.test"]
+    assert told[0][0] == "warn" and "points at ir1, where no tunnel forwards that port" in told[0][1] and "it-ir2, tr-ir2" in told[0][1] and "does not change a CDN name" in told[0][1]
+    assert dnsheal.cdn_look(10_000.0 + dnsheal.CDN_AFTER + 600) == [] and len(told) == 1              # not every five minutes
+    monkeypatch.setitem(dnsheal.dnscache.CACHE, "at", 10_000.0 + dnsheal.CDN_GAP + 400)
+    assert dnsheal.cdn_look(10_000.0 + dnsheal.CDN_AFTER + dnsheal.CDN_GAP + 1) == ["its.example.test"]
+    monkeypatch.setattr(dnsheal.autopilot, "mass_on", lambda: True)                                   # while a failover runs nothing is judged
+    assert dnsheal.cdn_look(10_000.0 + 3 * dnsheal.CDN_GAP) == []
+    monkeypatch.setattr(dnsheal.autopilot, "mass_on", lambda: False)
+    strays.clear()                                                                                    # the name was pointed right: it is forgotten
+    monkeypatch.setitem(dnsheal.dnscache.CACHE, "at", 10_000.0 + 3 * dnsheal.CDN_GAP)
+    assert dnsheal.cdn_look(10_000.0 + 3 * dnsheal.CDN_GAP) == [] and dnsheal._CDN_SEEN == {} and dnsheal._CDN_SAID == {}

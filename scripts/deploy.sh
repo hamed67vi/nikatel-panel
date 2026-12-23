@@ -9,7 +9,10 @@
 # `step` keeps $PROGRESS - one small file - up to date: the Update button of the panel shows it (nikatel/services/updater.py), so a page that is refreshed, or the restart of the panel itself, loses nothing.
 # Before the restart: a PasarGuard update of the panel (the night run, the Safe update buttons) may have a command running on a node right now - the panel writes $STEP_FILE while one does (services/pg_safe.py); the
 # restart would kill it in the middle (2026-11-04: the owner's Update cut the first real night while a node was updating). The restart waits until the note is gone, up to NODE_WAIT seconds (a note older than 20 minutes is stale).
-# The environment variables VENV, STATE_DIR, ENV_FILE, UNIT, SYSTEMCTL, HEALTH_TRIES, HEALTH_SLEEP, NODE_WAIT and NODE_POLL are for the tests of this script (tests/test_deploy_script.py).
+# Before the restart, too (1.69.390): the Doctor may be building or removing a tunnel right now - a move, a failover, a repair. A restart in the middle leaves a tunnel half built, or a move without its end (2026-12-23: four
+# Updates in half an hour, a failover cut twice, one config down for 17 minutes). scripts/doctor_busy.py asks the live database (read-only) for the builds and removals that run; the restart waits until none has run
+# for DOCTOR_CALM looks in a row, up to DOCTOR_WAIT seconds. The long waits of a move (for the DNS, for the users to leave) are NOT waited for: the panel takes them up again after a restart.
+# The environment variables VENV, STATE_DIR, ENV_FILE, UNIT, SYSTEMCTL, HEALTH_TRIES, HEALTH_SLEEP, NODE_WAIT, NODE_POLL, DOCTOR_DB, DOCTOR_WAIT, DOCTOR_POLL and DOCTOR_CALM are for the tests of this script (tests/test_deploy_script.py).
 set -euo pipefail
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 VENV=${VENV:-/opt/nikatel/venv}
@@ -44,6 +47,20 @@ wait_node_step() {      # the restart waits for a command on a node to finish (u
     local end=$(( $(date +%s) + ${NODE_WAIT:-600} ))
     while [ -n "$who" ] && [ "$(date +%s)" -lt "$end" ]; do sleep "${NODE_POLL:-5}"; who=$(node_step); done
     if [ -n "$who" ]; then echo "still working on $who after ${NODE_WAIT:-600} s: restarting anyway (the night run goes on after the restart)"; else echo "the node is done"; fi
+}
+doctor_busy() {      # what the Doctor does right now that a restart would cut in the middle ("" when nothing, or when it cannot be asked)
+    "$VENV/bin/python" scripts/doctor_busy.py "${DOCTOR_DB:-$STATE_DIR/data/nikatel.db}" 2>/dev/null | head -n 1 || true
+}
+wait_doctor() {      # the restart waits while the Doctor builds or removes a tunnel (up to DOCTOR_WAIT seconds), and for DOCTOR_CALM quiet looks in a row: between two steps of one move nothing runs for a moment
+    local what; what=$(doctor_busy); [ -n "$what" ] || return 0
+    echo "== the Doctor is in the middle of its work: $what - waiting for it before the restart (up to ${DOCTOR_WAIT:-300} s)"
+    step wait "the Doctor is $what: the restart waits for it"
+    local end=$(( $(date +%s) + ${DOCTOR_WAIT:-300} )); local calm=0
+    while [ "$calm" -lt "${DOCTOR_CALM:-2}" ] && [ "$(date +%s)" -lt "$end" ]; do
+        sleep "${DOCTOR_POLL:-5}"; what=$(doctor_busy)
+        if [ -n "$what" ]; then calm=0; else calm=$((calm + 1)); fi
+    done
+    if [ "$calm" -lt "${DOCTOR_CALM:-2}" ]; then echo "the Doctor is still at work after ${DOCTOR_WAIT:-300} s: restarting anyway (it takes its work up again after the restart)"; else echo "the Doctor is done"; fi
 }
 deps_changed() { [ -z "${1:-}" ] || ! git diff --quiet "$1" "$2" -- pyproject.toml 2>/dev/null; }      # true when the last good commit is not known, or pyproject.toml is not the same in the two commits
 deps() { echo "== libraries: pyproject.toml changed, installing"; "$VENV/bin/pip" install -q -e "$SRC[dev]"; }
@@ -98,6 +115,7 @@ echo "== migrations on a copy of the live database"; PYTHONPATH="$SRC${PYTHONPAT
 WHY="the unit file could not be installed"
 echo "== install $(git rev-parse --short HEAD)"; unit_file
 wait_node_step
+wait_doctor
 step restart
 if "$SYSTEMCTL" restart nikatel && { step health; health; }; then
     git rev-parse HEAD > "$STATE"; step done; echo "DEPLOY OK $(git rev-parse --short HEAD)"

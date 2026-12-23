@@ -283,6 +283,11 @@ The temporary tunnels of an Iran server that went off (`failover._temp_end`: the
 are removed) are watched over a restart of the panel (`resume_temp`). Since 1.69.389 the watch writes down the moment it sends the records back (`dns_back` in its record). A watch that a restart of the panel cut short in the wait for the DNS goes on from there: it waits what is left,
 then removes the temporary tunnels when the old ones work, or points the records at the temporary ones again when they do not - it is not judged anew against a time that is long over. And before the watch removes
 an old tunnel because the time is over, every record of its that still points at the old server is pointed at the temporary tunnels first (`_temp_strays`); when that cannot be done, no old tunnel is removed.
+Three more things since 1.69.390, after a look at a week of cuts. (1) The panel's own Update waits before its restart while the Doctor builds or removes a tunnel (`scripts/doctor_busy.py` asks the live database, read-only;
+`scripts/deploy.sh` waits for two quiet looks in a row, five minutes at the most, and the Update box says what it waits for). The long waits of a move are not waited for - they are taken up again after the restart.
+(2) The end of a move (`failover._finish_old`) removes the old tunnel only when the new one is up: a new tunnel that is degraded gets ten minutes (`_wait_new`), one that is down keeps the old one in the list.
+(3) `dnsheal`: a config that rides no tunnel is judged after four minutes (it was fifteen), and a CDN record that points at an Iran server on which no tunnel forwards its origin port is said as a warning (`cdn_strays`;
+never changed: several tunnels forward the same origin port).
 
 ## A few servers carry everybody: the speed cap and the light type (1.69.352)
 

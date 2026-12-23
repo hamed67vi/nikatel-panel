@@ -181,3 +181,58 @@ def test_the_manual_rollback_moves_the_branch_back_and_leaves_no_detached_head(b
     r = box.deploy("--rollback")
     assert r.returncode == 0 and "rolled back to" in r.stdout, r.stdout + r.stderr
     assert box.head() == good and box.git("symbolic-ref", "HEAD") == "refs/heads/main"      # (a detached head would stop the next `git pull --ff-only`)
+
+
+def test_the_restart_waits_while_the_doctor_builds_or_removes_a_tunnel(box):
+    """(1.69.390) The Doctor builds or removes a tunnel (a move, a failover, a repair): the restart of an Update would cut it in the middle (2026-12-23: four Updates in half an hour, a failover cut twice, a config down for
+    17 minutes). scripts/doctor_busy.py reads the builds and removals that run from the live database; the restart waits until two looks in a row found none (up to DOCTOR_WAIT). A test tunnel of a survey and a row that
+    was left behind long ago hold nothing."""
+    import sqlite3
+    import threading
+    import time
+
+    box.commit({"nikatel/__init__.py": VERSION_FILE.format(note="")})
+    path, seen = box.tmp / "doctor.db", []
+    db = sqlite3.connect(path)
+    db.execute("create table action_log (id integer primary key, ts integer, ref text, action text, source text, dry_run integer default 0, ok integer, story text, finished_at integer default 0)")
+    add = "insert into action_log (ts, ref, action, source, ok) values (?, ?, ?, 'manual', null)"
+    db.execute(add, (int(time.time()), "test-1", "build"))                               # a test tunnel of a survey
+    db.execute(add, (int(time.time()) - 2000, "uk-east2", "delete"))                     # a row that was left behind long ago
+    db.execute(add, (int(time.time()), "it-north3-sb", "standby"))                       # a standby build
+    db.commit()
+    r = box.deploy(DOCTOR_DB=str(path), DOCTOR_POLL="1", DOCTOR_WAIT="5")
+    assert r.returncode == 0 and "the Doctor is in the middle" not in r.stdout and "DEPLOY OK" in r.stdout
+    db.execute(add, (int(time.time()), "it-north3-mv", "build"))
+    db.commit()
+
+    def build_ends():      # (the build ends a moment after the script began to wait for it)
+        for _ in range(240):
+            time.sleep(0.5)
+
+            try:
+                p = box.progress()
+            except (OSError, ValueError):
+                continue
+
+            if p.get("step") == "wait":
+                seen.append(p)
+                time.sleep(1.5)
+                mine = sqlite3.connect(path)
+                mine.execute("update action_log set ok = 1 where ref = 'it-north3-mv'")
+                mine.commit()
+                mine.close()
+                return
+
+    threading.Thread(target=build_ends, daemon=True).start()
+    r = box.deploy(DOCTOR_DB=str(path), DOCTOR_POLL="1", DOCTOR_WAIT="30")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "the Doctor is in the middle of its work: building it-north3-mv - waiting for it before the restart (up to 30 s)" in r.stdout and "the Doctor is done" in r.stdout and "restarting anyway" not in r.stdout
+    assert seen and seen[0]["step"] == "wait" and "building it-north3-mv" in seen[0]["reason"] and box.progress()["step"] == "done"      # (the page saw the wait; the restart came after the build)
+    assert r.stdout.index("waiting for it") < r.stdout.index("DEPLOY OK")
+    db.execute(add, (int(time.time()), "fr-west1", "delete"))
+    db.commit()
+    r = box.deploy(DOCTOR_DB=str(path), DOCTOR_POLL="1", DOCTOR_WAIT="2")
+    assert r.returncode == 0 and "removing fr-west1" in r.stdout and "the Doctor is still at work after 2 s: restarting anyway" in r.stdout and "DEPLOY OK" in r.stdout
+    db.close()
+    r = box.deploy(DOCTOR_DB=str(box.tmp / "no-such.db"), DOCTOR_POLL="1", DOCTOR_WAIT="5")                                              # a database that cannot be asked holds no Update
+    assert r.returncode == 0 and "the Doctor is in the middle" not in r.stdout and "DEPLOY OK" in r.stdout

@@ -1693,6 +1693,31 @@ def _new_is_up(name: str) -> bool:
         return row is not None and row.state == "up"
 
 
+NEW_WAIT = 600                # (1.69.390) the old tunnel of a move is not removed while the NEW one is not up: it gets this long to come up ...
+NEW_POLL = 15                 # ... looked at this often
+
+
+def _wait_new(aid: int, temp: str, name: str) -> str:
+    """(1.69.390) Before the old tunnel of a move is removed: the state of the new one, after it got up to NEW_WAIT seconds to be "up" ("" when it is not in the list: nothing to wait for).
+    Seen 2026-12-23: the users had left the old tunnel, it was removed - 31 seconds after the new one had shown 40 % loss; the new one went down 19 seconds later and the config was cut. The old tunnel costs nothing
+    while it waits; the DNS points at the new one already, so nobody is sent to the old one."""
+    end, said = _clock() + NEW_WAIT, False
+
+    while True:
+        with session() as db:
+            row = db.scalar(select(Tunnel).where(Tunnel.name == temp))
+            state = str(row.state or "") if row is not None else ""
+
+        if state in ("up", "") or _clock() >= end:
+            return state
+
+        if not said:
+            autopilot._say(aid, f"{name}: the new tunnel {temp} is {state} now: the old one is not removed until the new one is up (up to {NEW_WAIT // 60} minutes).")
+            said = True
+
+        _sleep(NEW_POLL)
+
+
 # ------------------------------------------------------------------ the end of a move, and a tunnel that mends itself (the next version)
 # The owner, 2026-12-02, with a picture of a tunnel and the new tunnel side by side: «why is the tunnel duplicated? if it moved, wasn't the old one deleted?». On 2026-12-01 a tunnel was cut for three seconds, the smart
 # repair still went on to the Doctor's own move (the tunnel gave 0 Mb/s only because of those seconds), the new tunnel was built, the DNS followed, and the last step - wait for the users to leave the old tunnel, remove it,
@@ -1801,6 +1826,16 @@ def _finish_old(aid: int, server: str, target: str, old_id: int, temp: str, name
 
         autopilot._say(aid, f"{name}: users still use the old tunnel on {server} {QUIET_LIMIT // 60} minutes after the DNS changed (clients that hold the old address, or a config that has the address itself): it is removed now, "
                        f"as the owner decided - an old tunnel lives on for half an hour at the most. Those users reconnect through the new tunnel {temp}; a copy of the old one is kept in the trash.")
+
+    state = _wait_new(aid, temp, name)
+
+    if state == "down":
+        autopilot._say(aid, f"{name}: the new tunnel {temp} is down, so the old one on {server} is NOT removed (its users would have nowhere to go). Both stay in the list: remove one by hand when it is clear which works.")
+        errors.append(f"{name}: the new tunnel is down, the old one is kept")
+        return None
+
+    if state not in ("up", ""):
+        autopilot._say(aid, f"{name}: the new tunnel {temp} is still {state} after {NEW_WAIT // 60} minutes, but it carries: the old one is removed now.")
 
     try:
         res = builder.delete_tunnel(old_id, trash=True)

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.69.390 - The Update waits for the Doctor, a move waits for its new tunnel, wrong names are seen sooner
+
+> به زبان ساده: سه اصلاح در Doctor بعد از بررسی قطعی‌های یک هفته. اگر Doctor وسط ساختن یا حذف یک tunnel باشد، Update تا پنج دقیقه صبر می‌کند و بعد restart می‌کند. در پایان جابه‌جایی، tunnel قدیمی تا وقتی tunnel جدید سالم نیست حذف نمی‌شود. آدرس اشتباه یک config به جای ۱۵ دقیقه بعد از ۴ دقیقه دیده می‌شود و آدرس‌های پشت CDN هم هشدار می‌گیرند.
+> In short: three fixes of the Doctor after a look at a week of cuts. The Update waits up to five minutes while the Doctor builds or removes a tunnel. At the end of a move the old tunnel is not removed while the new one is not healthy. A config's wrong name is seen after 4 minutes instead of 15, and names behind a CDN get a warning.
+
+A week of the panel's own records (2026-12-16 to 12-23): 30 restarts of the panel cut 29 stories of the Doctor short (10 builds, 7 moves, 2 failovers); a move removed its old tunnel 31 seconds after the new one showed
+40 % loss; a config whose name pointed at the wrong server waited 17 minutes for the look that repairs it.
+
+- **The Update waits for the Doctor.** Before the restart `scripts/deploy.sh` asks the live database (`scripts/doctor_busy.py`, read-only) whether a build, a removal or the replacement of a server runs. While one does,
+  and until two looks in a row found none, the restart waits - five minutes at the most (`DOCTOR_WAIT`), then it restarts anyway. The Update box shows "the Doctor is building ...: the restart waits for it". Test
+  tunnels of a survey, standby builds and rows older than 15 minutes hold nothing; the long waits of a move (the DNS, the users leaving) are not waited for, the panel takes them up again.
+- **A move waits for its new tunnel.** `failover._finish_old` looks at the new tunnel before it removes the old one: degraded - it gets up to ten minutes to be up (`_wait_new`), then the old one goes; down - the old
+  one stays in the list and the story says so. The DNS points at the new tunnel already, so the wait sends nobody to the old one.
+- **Wrong names.** `dnsheal.ORPHAN_DOWN` is four minutes (it was fifteen); the tunnel must still have been up for ten. `dnsheal.cdn_strays`: a CDN record carries its origin port, so the look finds the CDN names that
+  point at an Iran server on which no tunnel forwards that port, and says them (a warning, once in six hours a name, not while a failover runs). They are not changed: several tunnels forward the same origin port.
+- Tests: `tests/test_deploy_script.py` (one more), `tests/test_move_waits_for_new.py` (new), `tests/test_dns_heal.py` (two more).
+- Nothing is limited for customers.
+
 ## 1.69.389 - A restart of the panel in the middle of a failover no longer leaves the DNS on a server without its tunnels
 
 > به زبان ساده: اگر وسط جابه‌جایی tunnel های یک سرور ایران، panel با Update دوباره راه بیفتد، Doctor دیگر یادش نمی‌رود که DNS را به سرور قبلی برگردانده است. قبل از حذف هر tunnel قدیمی هم نگاه می‌کند که آدرس‌ها به سرور جدید اشاره کنند.
