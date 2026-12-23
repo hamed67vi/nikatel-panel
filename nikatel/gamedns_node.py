@@ -338,7 +338,39 @@ def _save_local() -> None:
         print("registrations not saved:", e, flush=True)
 
 
+HIST: dict = {}           # customer id -> [[moment, address], ...]: the last ten addresses he registered on this node's page, the newest last
+
+
+def _remember(cid: int, ip: str) -> None:
+    """Keep the registration for the customer's own look at his last ten (the page shows them). Only here: the panel needs no history, and a document of a node has no room for one."""
+    h = HIST.setdefault(str(int(cid)), [])
+    h.append([int(time.time()), ip])
+    del h[:-10]
+
+    try:
+        os.makedirs(VAR, exist_ok=True)
+
+        with open(VAR + "/hist.json.tmp", "w", encoding="utf-8") as f:
+            json.dump(HIST, f)
+
+        os.replace(VAR + "/hist.json.tmp", VAR + "/hist.json")
+    except OSError as e:
+        print("history not saved:", e, flush=True)
+
+
+def _load_hist() -> None:
+    HIST.clear()
+
+    try:
+        with open(VAR + "/hist.json", encoding="utf-8") as f:
+            HIST.update({str(k): [[int(t), str(ip)] for t, ip in v][-10:] for k, v in json.load(f).items()})
+    except (OSError, ValueError, TypeError, AttributeError):
+        HIST.clear()
+
+
 def _load_local() -> None:
+    _load_hist()
+
     try:
         with open(VAR + "/reg.jsonl", encoding="utf-8") as f:
             BOOK.local = [json.loads(ln) for ln in f if ln.strip()]
@@ -658,7 +690,7 @@ def _page_hit(peer: str) -> bool:
 
 def _mine(c: dict, peer: str) -> dict:
     ips = list(BOOK.ips.get(int(c["id"]), []))
-    return {"ok": True, "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or []}
+    return {"ok": True, "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
 
 
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:
@@ -690,6 +722,7 @@ def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict
         if peer not in BOOK.ips.get(int(c["id"]), []):
             BOOK.register(int(c["id"]), peer)
             _save_local()
+            _remember(int(c["id"]), peer)
             STATS["registered"] += 1
 
         return 200, _mine(c, peer)

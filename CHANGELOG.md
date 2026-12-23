@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.69.388 - Gaming DNS: the customer sees the last ten addresses he registered
+
+The owner, with a picture of the list of registered addresses: «اینجام یه دکمه بزار که 10 تا آی پی آخری که ثبت شده رو وقتی بزنی روش نمایش بده».
+
+- Under the registered addresses a button opens the last ten addresses registered on the page, the newest first, each with its date and time.
+- The node keeps them itself (`hist.json` in its state folder, ten per customer); the panel and the documents of the nodes are not touched. The list starts with this version: older registrations were not kept.
+
 ## 1.69.387 - Gaming DNS: the two addresses are called PRIMARY and SECONDARY
 
 The owner, with a picture of the two words as a device shows them: «توی توضیحات و تو بات و سایت اینطوری اسم بزار».

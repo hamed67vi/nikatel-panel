@@ -184,9 +184,31 @@ def test_a_full_customer_replaces_his_oldest_address_and_the_page_says_so(book):
     assert page.count("<section id=") == 3 and 'id="tabs"' in page and page.count("data-t=") >= 3 and "position:sticky" in page and '<section id="t-setup" hidden>' in page          # three buttons in a header that stays on top: register, set up, when it does not work
     assert page.count("آموزش وارد کردن DNS") == 2 and "راه‌اندازی" not in page and "نحوه فعالسازی" not in page          # the owner's own words for that part, on its button and its heading
     assert 'rel="icon"' in page and "backdrop-filter" in page and "prefers-reduced-motion" in page and "function art(" in page          # its own icon, glass, still for who asks for it, a picture behind it
-    assert g._mine({"id": 8}, "198.51.100.1")["art"] == []
+    assert g._mine({"id": 8}, "198.51.100.1")["art"] == [] and isinstance(g._mine({"id": 8}, "198.51.100.1")["hist"], list)
     assert '"PRIMARY" : "SECONDARY"' in page and "DNS اصلی" not in page and "PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم" in page          # the two addresses by the names a device shows
     assert page.count("<details>") >= 8 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
+
+
+def test_the_page_shows_a_customer_the_last_ten_addresses_he_registered(book, monkeypatch):
+    monkeypatch.setattr(g, "HIST", {})
+    now = [1000]
+    monkeypatch.setattr(g.time, "time", lambda: now[0])
+    reg = lambda key, peer: g.page_call("POST", "/gdns/register", json.dumps({"key": key}).encode(), peer)[1]
+
+    for i in range(12):
+        now[0] += 60
+        d = reg("key-of-eight", f"198.51.100.{100 + i}")
+
+    assert [h[1] for h in d["hist"]] == [f"198.51.100.{100 + i}" for i in range(11, 1, -1)] and d["hist"][0][0] == 1000 + 12 * 60          # ten, the newest first, each with its moment
+    assert reg("key-of-eight", "198.51.100.111")["hist"] == d["hist"]          # the one he already has is not written again
+    assert reg("key-of-seven", "198.51.100.90")["hist"] == [[now[0], "198.51.100.90"]]          # nobody sees the addresses of another
+    kept = json.loads((__import__("pathlib").Path(g.VAR) / "hist.json").read_text())
+    assert len(kept["8"]) == 10 and kept["7"] == [[now[0], "198.51.100.90"]]
+    g.HIST.clear()
+    g._load_local()          # after a restart of the service they are still there
+    assert g.page_call("POST", "/gdns/me", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.1")[1]["hist"] == d["hist"]
+    page = g.__loader__.get_data(g.__file__.replace("gamedns_node.py", "gamedns_page.html")).decode()
+    assert 'id="hb"' in page and 'id="hist" hidden' in page and "d.hist" in page
 
 
 def test_only_the_address_a_customer_comes_from_is_registered_never_one_he_names(book):

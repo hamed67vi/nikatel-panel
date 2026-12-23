@@ -62,6 +62,8 @@ button.del.sure{color:#fff;background:linear-gradient(180deg,#ff7d92,#d81f49);bo
 .mine li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;margin-top:8px}
 .mine .a{direction:ltr;display:inline-block;font:700 16px Unbounded,ui-monospace,Consolas,monospace}
 .mine .tag{font-size:12px;color:var(--ok);border:1px solid rgba(63,240,168,.6);border-radius:999px;padding:1px 9px;margin-inline-start:8px;white-space:nowrap}
+#hb{margin-top:14px}
+.mine .when{font-size:13px;color:var(--mut);white-space:nowrap}
 .mine .none{justify-content:center;text-align:center;color:var(--warn);border-color:var(--warn);font-size:15px;font-weight:700;border-style:dashed}
 .dns{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .dns .one{padding:12px 14px}
@@ -104,6 +106,8 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
   <div class="card">
     <h2><span>آی‌پی‌های ثبت‌شده</span><small id="count"></small></h2>
     <ul class="mine" id="ips"></ul>
+    <button class="line" id="hb" hidden>نمایش ۱۰ آی‌پی آخر</button>
+    <ul class="mine" id="hist" hidden></ul>
     <p class="hint"><b>تغییر آی‌پی:</b> با اینترنت تازه همین صفحه را باز کنید و دکمهٔ ثبت را بزنید؛ اگر جا نباشد، قدیمی‌ترین آی‌پی خودکار کنار می‌رود. <b>حذف:</b> دکمهٔ «حذف» کنار هر آی‌پی، DNS را برای آن اینترنت می‌بندد.</p>
   </div>
 
@@ -206,6 +210,18 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     state(d.registered ? "ok" : "warn", d.registered ? "آی‌پی شما ثبت است و DNS برایتان فعال است." : (ips.length ? "این اینترنت ثبت نیست؛ آی‌پی ثبت‌شدهٔ شما چیز دیگری است." : "آی‌پی شما ثبت نشده است؛ برای فعال‌شدن DNS ثبت کنید."));
 
     $("count").textContent = ips.length + " از " + d.max;
+    $("hb").hidden = false;          // the last ten addresses he registered here, the newest first
+    $("hist").innerHTML = "";
+
+    if (!(d.hist || []).length) $("hist").appendChild(el("li", "", "هنوز آی‌پی‌ای از این صفحه ثبت نشده است."));
+
+    (d.hist || []).forEach(function (h) {
+        var li = el("li");
+
+        li.appendChild(el("span", "a", h[1]));
+        li.appendChild(el("span", "when", new Date(h[0] * 1000).toLocaleString("fa-IR", {dateStyle: "short", timeStyle: "short"})));
+        $("hist").appendChild(li);
+    });
     $("ips").innerHTML = "";
 
     if (!ips.length) $("ips").appendChild(el("li", "none", "تا آی‌پی‌ت رو ثبت نکنی، DNS اصلاً کار نمی‌کنه و بازی باز نمی‌شه."));
@@ -264,6 +280,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     call("/gdns/register", {key: key}).then(draw, fail).then(function () { busy = false; });
   }
 
+  $("hb").onclick = function () { var h = $("hist"); h.hidden = !h.hidden; $("hb").textContent = h.hidden ? "نمایش ۱۰ آی‌پی آخر" : "بستن لیست"; };
   $("reg").onclick = register;
 
   if (!key) { state("bad", "این صفحه را با لینک شخصی خودتان باز کنید."); $("ip").textContent = "—"; return; }
