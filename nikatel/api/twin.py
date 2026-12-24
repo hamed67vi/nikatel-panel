@@ -13,6 +13,7 @@ class TwinIn(BaseModel):
     on: bool | None = None
     after: int | None = None
     hold_minutes: int | None = None
+    other: bool | None = None
 
 
 @router.get("/twin")
@@ -30,6 +31,6 @@ def twin_put(body: TwinIn):
         raise HTTPException(403, "the panel is read-only")
 
     try:
-        return {"ok": True, **twin.configure(body.on, body.after, body.hold_minutes)}
+        return {"ok": True, **twin.configure(body.on, body.after, body.hold_minutes, body.other)}
     except ValueError as e:
         raise HTTPException(400, str(e))

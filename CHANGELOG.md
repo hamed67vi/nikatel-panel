@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.401 - A foreign server that is off: a location with one server is carried by another location
+
+> به زبان ساده: تا حالا وقتی سرور خارج یک کشور خاموش می‌شد، فقط کشورهایی که دو سرور دارند (ترکیه و آلمان) جایگزین داشتند. از این نسخه، مشتری‌های کشوری که یک سرور دارد موقت از سرور یک کشور دیگر بیرون می‌روند تا سرور خودشان برگردد؛ وصل می‌مانند ولی در آن مدت IP کشور دیگری دارند. قبل از Update شدن Xray روی هر node هم اتصال‌های تازهٔ مشتری‌های آن چند دقیقه روی سرور دیگری می‌روند تا کسی که با restart قطع می‌شود همان لحظه دوباره وصل شود.
+> In short: until now only the locations with two servers had a stand-in when their foreign server went off. From this version the customers of a location with one server leave through a server of another country until theirs is back; they stay connected, with an address of that country meanwhile. And before the Xray of a node is updated, the new connections of its customers ride another server for a few minutes, so a customer the restart drops connects again at once.
+
+The owner, 2026-12-24, asked whether the customers of a server that is off may leave through another country: «بله، بساز». A week of the panel's own records put 45 % of the downtime of the tunnel configs at
+the foreign server, its node or its Xray; 15 of the 17 locations have one server.
+
+- **Another location.** `twin.pick_twin(..., other=True)`: a server of the same location first, as before; else a tunnel of another location that shares a port of the foreign side (every node runs the same
+  inbounds for the same users), the most ports first, then a tunnel whose own users are fine, then the one that answers fastest from Iran. The AI configs find each other this way (the same AI inbound on both servers). The notice names the country the users leave
+  through. `PUT /api/twin {"other": false}` takes it back; `GET /api/twin` shows `away` for every tunnel.
+- **The drain.** `twin.drain(server)` before `pg-node update` / `core-update` of a node (`pg_safe._node_steps`): the tunnels that end on that server hand their NEW connections to another server for three
+  minutes (`DRAIN_HOLD`). The connections that are open on the node end with its restart, as before; the reconnect works at once. Events only, no notice.
+- Tests: `tests/test_twin.py` (three more). Not seen on a real outage yet.
+- Nothing is limited for customers.
+
 ## 1.69.400 - A takeover of the watchdog stands for its ten minutes
 
 > به زبان ساده: اولین انتقال واقعی نگهبان خوب بود: ۱۳ ثانیه بعد از قطع شدن tunnel مشتری‌ها را برد و هیچ تست config ای ناموفق نشد. ولی panel بیست‌ودو ثانیه بعد مشتری‌ها را برگرداند، چون خودش قطعی را ندیده بود. از این نسخه، مشتری‌ها ده دقیقه روی standby می‌مانند، و نگهبان هم هر دور نگاه می‌کند که قانون‌هایش سر جایشان هستند.

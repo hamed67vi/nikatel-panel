@@ -134,7 +134,7 @@ def test_a_tunnel_whose_foreign_server_is_off_hands_its_users_to_the_tunnel_of_t
     assert len(w.put) == 1 and len(w.told) == 1                                                          # once: the carry stands
     s = twin.state()
     row = next(r for r in s["rows"] if r["tunnel"] == "tr3-abc01")
-    assert s["in_use"] == 1 and row["in_use"]["twin"] == "tr2-xyz01" and next(r for r in s["rows"] if r["tunnel"] == "de1-abc01")["twin"] == ""
+    assert s["in_use"] == 1 and row["in_use"]["twin"] == "tr2-xyz01" and next(r for r in s["rows"] if r["tunnel"] == "de1-abc01")["away"] is True
     w.set("up", 700, TR3=True)                                                                           # the server is back; the detour's job lets the ports go when the tunnel has held
     w.far.clear()
     twin.run()
@@ -159,7 +159,7 @@ def test_the_switch_the_times_and_the_preview(monkeypatch, client):
     w = World(monkeypatch)
     r = client.get("/api/twin").json()
     row = next(x for x in r["rows"] if x["tunnel"] == "tr3-abc01")
-    assert r["ok"] and r["on"] is True and r["after"] == 120 and r["hold_minutes"] == 10 and r["with_twin"] == 2
+    assert r["ok"] and r["on"] is True and r["after"] == 120 and r["hold_minutes"] == 10 and r["with_twin"] == 3
     assert row["twin"] == "tr2-xyz01" and row["ports"] == {"1822": 1821, "11422": 11421} and row["left"] == [8072] and row["place"] == "TR"          # what WOULD happen, read without an outage
     assert client.put("/api/twin", json={"after": 5}).status_code == 400 and client.put("/api/twin", json={"hold_minutes": 500}).status_code == 400
     r = client.put("/api/twin", json={"on": False, "after": 300, "hold_minutes": 20}).json()
@@ -167,3 +167,71 @@ def test_the_switch_the_times_and_the_preview(monkeypatch, client):
     w.set("down", 400, TR3=False)
     twin.run()
     assert w.put == []                                                                                   # switched off: nobody is carried on
+
+
+# ------------------------------------------------------------------ another location, and the drain (1.69.401)
+def test_a_location_with_one_server_is_carried_by_another_location_when_the_owner_allows_it():
+    """1.69.401 - the owner, 2026-12-24: the customers of a server that is off may leave through a server of another country until theirs is back."""
+    p = _t(1, "fr-a", "FR", 30, 1, "down", 500, "8075,1827:1820,11427:8680")
+    de = _t(2, "de1-b", "DE", 20, 2, mapping="8078:8072,1823:1820,11423:8680", rtt=85.0)
+    it = _t(3, "it-c", "IT", 40, 3, mapping="8072,1841:1820,11435:8680", rtt=60.0)
+    ai = _t(4, "de3-d", "DE", 50, 4, mapping="1830", rtt=10.0)
+    pick = twin.pick_twin
+    assert pick(p, [p, de, it, ai], 1000) is None                                                        # not without the owner's yes
+    got = pick(p, [p, de, it, ai], 1000, other=True)
+    assert got[0]["name"] == "it-c" and got[1] == {1827: 1841, 11427: 11435}                              # as many ports as the other one, and it answers faster from Iran
+    assert pick(p, [p, de, ai], 1000, other=True)[0]["name"] == "de1-b"
+    fr2 = _t(5, "fr2-e", "FR", 60, 5, mapping="11447:8680", rtt=900.0)
+    assert pick(p, [p, de, it, fr2], 1000, other=True)[0]["name"] == "fr2-e"                              # a server of its own location always comes first, however far it is
+    us = _t(6, "us-f", "US", 70, 6, "down", 500, "1818,1819,1830")
+    assert pick(us, [us, de, it, ai], 1000, other=True) == (ai, {1830: 1830})                             # the AI configs find each other: the same AI inbound on both servers
+    assert pick(p, [p, {**it, "state": "degraded"}, {**de, "foreign_online": False}], 1000, other=True) is None
+
+
+def test_the_users_of_a_dead_server_leave_through_another_country_and_the_notice_says_so(monkeypatch):
+    w = World(monkeypatch)
+    w.set("down", 200, TR3=False)
+
+    with session() as db:
+        db.query(Tunnel).filter(Tunnel.name == "tr2-xyz01").one().state = "degraded"                     # the other server of its location has no tunnel that could take them
+
+    twin.run()
+    assert w.put == []                                                                                   # de1 rides the SAME Iran server: its rules would lead to itself
+
+    with session() as db:
+        de = db.query(Tunnel).filter(Tunnel.name == "de1-abc01").one()
+        de.iran_server_id = w.ids["xyz01"]
+
+    twin.run()
+    assert len(w.put) == 1 and w.put[0]["tunnel"] == "de1-abc01" and w.put[0]["pairs"] == {1822: 1823, 11422: 11423}
+    assert len(w.told) == 1 and "a server of ANOTHER location (DE): TR has no second server, so they leave through DE meanwhile" in w.told[0]
+    assert st.get("twin")["use"]["tr3-abc01"]["away"] is True and next(r for r in twin.state()["rows"] if r["tunnel"] == "tr3-abc01")["in_use"]["by"] == "DE1"
+    assert twin.configure(other=False)["other"] is False
+    w.far.clear()
+    twin.run()                                                                                           # the first carry is over (told), and no new one: the owner took the yes back
+    assert len(w.put) == 1
+
+
+def test_a_node_that_is_updated_is_drained_first_quietly(monkeypatch):
+    w = World(monkeypatch)
+    assert twin.drain(w.ids["TR3"], "the node TR3 is updated: its Xray restarts") == ["tr3-abc01"]
+    assert len(w.put) == 1 and w.put[0]["tunnel"] == "tr2-xyz01" and w.put[0]["hold"] == twin.DRAIN_HOLD
+    assert w.told == [] and any("is drained (the node TR3 is updated" in x for x in w.events())           # an event, not a notice: nineteen nodes a night
+    assert twin.drain(w.ids["TR3"], "again") == []                                                       # it is carried already
+    twin.run()
+    assert len(w.put) == 1                                                                               # the job leaves a carry that stands alone
+    w.far.clear()
+    twin.run()
+    assert st.get("twin")["use"] == {} and w.told == [] and any("are off tr2-xyz01" in x for x in w.events())
+    assert twin.drain(w.ids["DE1"], "the node DE1 is updated") == ["de1-abc01"] and w.put[-1]["tunnel"] == "tr2-xyz01"          # a location with one server: another location takes its new connections
+    twin.configure(on=False)
+    assert twin.drain(w.ids["TR3"], "switched off") == []
+
+
+def test_of_two_other_locations_the_one_whose_own_users_are_fine_comes_before_the_nearer_one():
+    p = _t(1, "fr-a", "FR", 30, 1, "down", 500, "8075,1827:1820,11427:8680")
+    near_but_weak = _t(2, "us-b", "US", 20, 2, mapping="8079:8075,1829:1820,11429:8680", rtt=20.0, weak=True)          # its own users get a poor connection
+    fine = _t(3, "de1-c", "DE", 40, 3, mapping="8078:8072,1823:1820,11423:8680", rtt=85.0)
+    assert twin.pick_twin(p, [p, near_but_weak, fine], 1000, other=True)[0]["name"] == "us-b"                # three ports in common beat two ...
+    same_ports = {**near_but_weak, "mapping": "1829:1820,11429:8680"}
+    assert twin.pick_twin(p, [p, same_ports, fine], 1000, other=True)[0]["name"] == "de1-c"                  # ... and with as many, the tunnel whose users are fine

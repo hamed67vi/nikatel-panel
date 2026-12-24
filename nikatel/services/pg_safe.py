@@ -400,6 +400,14 @@ def _node_steps(aid: int, i: int, total: int, row: dict, node_tag: str, xray_tag
     do_sw = pg_update.newer(node_tag, before.get("version")) is True
     do_core = pg_update.newer(xray_tag, before.get("xray")) is True
 
+    if do_sw or do_core:          # (1.69.401) the node restarts: the NEW connections of its users are carried on to another server first, so a user the restart drops connects again at once
+        from . import twin
+
+        moved = twin.drain(int(row["server"]["id"]), f"the node {name} is updated: its Xray restarts")
+
+        if moved:
+            say(aid, f"    before the restart: the new connections of {', '.join(moved)} ride another server for a few minutes, so a user who is dropped connects again at once.")
+
     if do_sw:
         say(aid, f"    software {before.get('version') or '?'} → {node_tag}: its old image is kept, then pg-node update (the node restarts: its users drop for 10-20 s)…")
         _begin(mark, name, "software")

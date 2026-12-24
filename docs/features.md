@@ -429,6 +429,10 @@ down for `after` seconds (120) AND its foreign server does not answer the panel,
 Iran server): the customer's address stays, nothing waits for the DNS, and the detour's job gives each port back when the tunnel has been up for `hold` seconds (600). The users leave through the address of the
 twin meanwhile. A route that is cut while the server answers is not this job's business. `GET /api/twin` shows for every tunnel which twin would carry it and which ports (a preview, without an outage);
 `PUT /api/twin` takes `{"on", "after", "hold_minutes"}`. No page yet.
+Since 1.69.401 (the owner's yes, 2026-12-24) a location with ONE server is covered too: when no server of the same location has a tunnel that can take the users, `pick_twin` takes a tunnel of ANOTHER location
+(the most ports in common, then one whose own users are fine, then the nearest by its delay from Iran). The users stay connected and leave through that country until their own server has been up for the hold; the notice says which.
+`{"other": false}` on `PUT /api/twin` takes it back. And a node that is about to restart for an update is DRAINED first (`twin.drain`, called by `pg_safe`): the new connections of its tunnels ride another
+server for three minutes, so a user the restart drops connects again at once (quiet: events only).
 ### The watchdog on an Iran server (1.69.398)
 
 The panel sits abroad: it tests a config about every 30 seconds, and it cannot reach an Iran server that is cut from abroad. `services/watch.py` puts a small loop ON the Iran servers the owner chooses
