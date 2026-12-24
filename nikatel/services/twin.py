@@ -26,6 +26,7 @@ from ..config import get_settings
 from ..db import session
 from ..log import get_logger
 from ..models import Tunnel, is_protected, is_standby, is_temp
+from ..ssh import SSHError
 from . import settings as st
 from .events import emit
 
@@ -35,6 +36,9 @@ AFTER = 120                   # seconds a tunnel is DOWN, its foreign server off
 HOLD = 600                    # the tunnel must have been UP this long before its users go back (setting `hold`; the detour's job does it)
 TWIN_UP = 120                 # the twin's tunnel must have been up this long
 RETRY = 60                    # a carry that could not be put is tried again after this long
+CARRIER_DOWN = 60             # (1.69.402) the tunnel that carries the users of another one is down this long: another tunnel takes them
+GONE_AFTER = 900              # (1.69.402) a carry whose tunnel is not on its Iran server any more (deleted, moved) is taken off after this long
+_GONE: dict[str, float] = {}
 _LOCK = threading.Lock()
 _RETRY: dict[str, float] = {}
 _NOTE: dict[str, str] = {}
@@ -89,6 +93,38 @@ def pick_twin(p: dict, tunnels: list[dict], now: int, up_for: int = TWIN_UP, oth
             away = (t, pairs)
 
     return same or away
+
+
+def repick(p: dict, u: dict, tunnels: list[dict], now: int, other: bool = False) -> tuple[dict, dict[int, int], str] | None:
+    """Pure (1.69.402; the owner, 2026-12-24: "when the server of that location is back, or replaced, the Doctor must put the locations right itself"). The users of `p` ride the tunnel `u["twin"]`: is
+    there a tunnel that should carry them INSTEAD, now? Yes when the one that carries them is gone or has been down for CARRIER_DOWN seconds, and when they left through ANOTHER location while a server of
+    their OWN location can take them now (a second server that came back, a new one). Never between two equals, never for the short drain of an update, never while the tunnel itself is up again (the way
+    home is the detour's: the users' port goes back to whatever tunnel forwards it on that Iran server once that has been up for the hold - the same server, or the one that replaced it).
+    -> (the tunnel, the ports, why) or None."""
+    if p["state"] == "up" or u.get("quiet"):
+        return None
+
+    found = pick_twin(p, tunnels, now, other=other)
+
+    if not found or found[0]["name"] == u.get("twin"):
+        return None
+
+    cur = next((t for t in tunnels if t["name"] == u.get("twin")), None)
+
+    if cur is None or (cur["state"] == "down" and now - int(cur.get("state_since") or now) >= CARRIER_DOWN):
+        return found[0], found[1], f"{u.get('twin')}, which carried its users, is " + ("gone" if cur is None else "down itself")
+
+    if u.get("away") and found[0].get("place") == p.get("place"):
+        return found[0], found[1], f"a server of its own location ({p['place']}) can take its users now"
+
+    return None
+
+
+def orphan(name: str, u: dict, tunnels: list[dict]) -> bool:
+    """Pure (1.69.402): nothing on the Iran server of this carry can ever take its ports back - no tunnel of that name there and none that forwards one of its ports (the tunnel was deleted, or moved to
+    another Iran server with its DNS records: the users dial that server now and the rules here carry nobody)."""
+    sid, ports = int(u.get("server_id") or 0), {int(x) for x in u.get("ports") or []}
+    return not any(t["iran_id"] == sid and (t["name"] == name or ports & set(foreign_map(t["mapping"]))) for t in tunnels)
 
 
 def decide(p: dict, twin: dict | None, *, now: int, on: bool, auto: bool, routed: bool = False, retry_at: float = 0, after: int = AFTER) -> tuple[str, str]:
@@ -225,7 +261,7 @@ def _tell(level: str, text: str, ref: str) -> None:
 
 
 # ------------------------------------------------------------------ the carry and its end
-def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict, hold: int | None = None, quiet: bool = False) -> bool:
+def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict, hold: int | None = None, quiet: bool = False, move: str = "") -> bool:
     """Carry the users of the tunnel on to the tunnel of its twin: the detour's rules on the tunnel's own Iran server. True when at least one port is carried. `hold` / `quiet` (1.69.401): the drain of a
     node that is being updated holds them for a few minutes only and is an event, not a notice."""
     from . import detour, tunnels
@@ -251,7 +287,7 @@ def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict, hold
     _NOTE.pop(name, None)
     _set_use(name, {"at": now, "server_id": p["iran_id"], "server": p["iran_name"], "twin": twin["name"], "to": twin["iran_name"], "to_id": twin["iran_id"], "foreign": p["foreign_name"],
                     "by": twin["foreign_name"], "ports": ports, "left": left, "away": away, "quiet": quiet})
-    text = (f"Twin: {p['label']} " + (f"is drained ({why})" if quiet else f"is cut ({why})") + f" - its users (port{'s' if len(ports) > 1 else ''} {', '.join(str(x) for x in ports)}) are carried on inside Iran to {twin['name']} "
+    text = (f"Twin: {p['label']} " + (f"is drained ({why})" if quiet else f"is still cut and {move}" if move else f"is cut ({why})") + f" - its users (port{'s' if len(ports) > 1 else ''} {', '.join(str(x) for x in ports)}) are carried on inside Iran to {twin['name']} "
             f"({twin['iran_name']} ⇄ {twin['foreign_name']}), " + (f"a server of ANOTHER location ({twin.get('place')}): {p['place']} has no second server, so they leave through {twin.get('place')} meanwhile." if away
                                                                  else f"the other server of {p['place']}.")
             + (f" Port{'s' if len(left) > 1 else ''} {', '.join(str(x) for x in left)} lead{'' if len(left) > 1 else 's'} to an inbound that tunnel does not carry and stay{'' if len(left) > 1 else 's'} down." if left else "")
@@ -299,18 +335,46 @@ def drain(server_id: int, why: str) -> list[str]:
         return []
 
 
-def _ended(conf: dict) -> None:
-    """The carries that are over (the detour's job let their ports go, or another route took them): told once."""
-    from . import detour, tunnels
+def _ended(conf: dict, views: list[dict] | None = None) -> None:
+    """The carries that are over (the detour's job let their ports go, or another route took them): told once. And (1.69.402) the carry whose tunnel is not on its Iran server any more: its rules are taken
+    off after GONE_AFTER seconds (not while a replacement runs: it deletes the tunnel and builds it again under its own name)."""
+    from . import detour, replace, tunnels
 
     far_now = detour.far_all()
 
     for name, u in list((conf.get("use") or {}).items()):
-        if far_now.get((int(u.get("server_id") or 0), str(u.get("twin") or ""))):
+        key = (int(u.get("server_id") or 0), str(u.get("twin") or ""))
+        gone = False
+
+        if far_now.get(key):
             tunnels.HANDED.add(name)          # (also after a restart of the panel)
+
+            if views is None or not orphan(name, u, views) or replace.active():
+                _GONE.pop(name, None)
+                continue
+
+            if time.time() - _GONE.setdefault(name, time.time()) < GONE_AFTER:
+                continue
+
+            try:
+                detour.end_far(*key)
+            except (SSHError, ValueError, RuntimeError) as e:
+                log.warning("twin: the rules of %s on %s could not be taken off: %s", name, u.get("server"), str(e)[:120])
+                continue
+
+            gone = True
+
+        _GONE.pop(name, None)
+        _set_use(name, None)
+
+        if gone:
+            tunnels.HANDED.discard(name)
+
+            with session() as db:
+                emit(db, "info", "tunnels", f"Twin: {name} is not on {u.get('server')} any more (deleted, or moved to another server): the rules that carried its users on to {u.get('twin')} ({u.get('by')}) are off.", name)
+
             continue
 
-        _set_use(name, None)
         other = False
 
         try:
@@ -360,6 +424,13 @@ def run() -> None:
                 continue
 
             try:
+                if routed and on and auto and now >= _RETRY.get(name, 0):          # (1.69.402) a carry that stands is looked at again: a better tunnel takes the users - their own location first
+                    better = repick(p, u, views, now, other_ok(conf))
+
+                    if better:
+                        carry(p, better[0], better[1], "", conf, move=better[2])
+                        continue
+
                 found = None if routed else pick_twin(p, views, now, other=other_ok(conf))
                 act, why = decide(p, found[0] if found else None, now=now, on=on, auto=auto, routed=routed, retry_at=_RETRY.get(name, 0), after=after_seconds(conf))
 
@@ -371,7 +442,7 @@ def run() -> None:
                 log.exception("twin: %s", name)
 
     try:
-        _ended(_conf())
+        _ended(_conf(), views)
     except Exception:
         log.exception("twin: the end of the turn")
 

@@ -235,3 +235,91 @@ def test_of_two_other_locations_the_one_whose_own_users_are_fine_comes_before_th
     assert twin.pick_twin(p, [p, near_but_weak, fine], 1000, other=True)[0]["name"] == "us-b"                # three ports in common beat two ...
     same_ports = {**near_but_weak, "mapping": "1829:1820,11429:8680"}
     assert twin.pick_twin(p, [p, same_ports, fine], 1000, other=True)[0]["name"] == "de1-c"                  # ... and with as many, the tunnel whose users are fine
+
+
+# ------------------------------------------------------------------ a carry that stands puts itself right (1.69.402)
+def test_a_carry_is_moved_to_the_own_location_or_off_a_dead_carrier_and_never_between_equals():
+    """1.69.402 - the owner, 2026-12-24: when the server of the location is back or replaced, the Doctor itself must fix the locations."""
+    p = _t(1, "fr-a", "FR", 30, 1, "down", 500, "1827:1820,11427:8680")
+    de = _t(2, "de1-b", "DE", 20, 2, mapping="1823:1820,11423:8680", rtt=85.0)
+    it = _t(3, "it-c", "IT", 40, 3, mapping="1841:1820,11435:8680", rtt=60.0)
+    fr2 = _t(4, "fr2-d", "FR", 50, 4, mapping="11447:8680", rtt=300.0)
+    away = {"twin": "de1-b", "away": True, "ports": [1827, 11427]}
+    re = twin.repick
+    assert re(p, away, [p, de, it], 1000, True) is None                                                  # another country is nearer now: the users are not moved from one stranger to the next
+    got = re(p, away, [p, de, it, fr2], 1000, True)
+    assert got[0]["name"] == "fr2-d" and got[1] == {11427: 11447} and got[2] == "a server of its own location (FR) can take its users now"
+    assert re(p, {**away, "twin": "fr2-d", "away": False}, [p, de, it, fr2], 1000, True) is None         # they are home
+    dead = {**de, "state": "down", "state_since": 1000 - twin.CARRIER_DOWN}
+    assert re(p, away, [p, {**dead, "state_since": 990}, it], 1000, True) is None                        # down for ten seconds: a lost check
+    assert re(p, away, [p, dead, it], 1000, True)[0]["name"] == "it-c" and "de1-b, which carried its users, is down itself" in re(p, away, [p, dead, it], 1000, True)[2]
+    assert re(p, away, [p, it], 1000, True)[2] == "de1-b, which carried its users, is gone"
+    assert re(p, away, [p, dead], 1000, True) is None and re(p, away, [p, dead, it], 1000, False) is None          # nobody else / the owner took the yes back
+    assert re({**p, "state": "up"}, away, [p, de, it, fr2], 1000, True) is None                          # its own tunnel is up again: the way home is the detour's
+    assert re(p, {**away, "quiet": True}, [p, de, it, fr2], 1000, True) is None                          # the three minutes of an update
+    assert twin.orphan("fr-a", {"server_id": 1, "ports": [1827]}, [p]) is False and twin.orphan("fr-a", {"server_id": 1, "ports": [1827]}, [de, it]) is True
+    assert twin.orphan("fr-a", {"server_id": 1, "ports": [1827]}, [_t(9, "fr-new", "FR", 77, 1, mapping="1827:1820")]) is False          # another name, the same users' port on that server: it takes them back
+    assert twin.orphan("fr-a", {"server_id": 1, "ports": [1827]}, [_t(9, "fr-a", "FR", 77, 5)]) is True                                 # the tunnel lives on ANOTHER Iran server now
+
+
+def test_users_who_left_through_another_country_are_moved_home_as_soon_as_their_own_location_has_a_server(monkeypatch):
+    w = World(monkeypatch)
+    w.set("down", 200, TR3=False)
+
+    with session() as db:
+        db.query(Tunnel).filter(Tunnel.name == "tr2-xyz01").one().state = "degraded"                     # the second server of the location cannot take them yet
+        db.query(Tunnel).filter(Tunnel.name == "de1-abc01").one().iran_server_id = w.ids["xyz01"]
+
+    twin.run()
+    assert len(w.put) == 1 and w.put[0]["tunnel"] == "de1-abc01" and st.get("twin")["use"]["tr3-abc01"]["away"] is True
+    twin.run()
+    assert len(w.put) == 1                                                                               # nothing better: the carry stands
+
+    with session() as db:
+        t = db.query(Tunnel).filter(Tunnel.name == "tr2-xyz01").one()
+        t.state, t.state_since = "up", int(time.time()) - 300
+
+    twin.run()
+    assert len(w.put) == 2 and w.put[1]["tunnel"] == "tr2-xyz01" and w.put[1]["pairs"] == {1822: 1821, 11422: 11421}
+    use = st.get("twin")["use"]["tr3-abc01"]
+    assert use["twin"] == "tr2-xyz01" and use["away"] is False and use["by"] == "TR2"
+    assert len(w.told) == 2 and "is still cut and a server of its own location (TR) can take its users now" in w.told[1] and "the other server of TR" in w.told[1]
+    twin.run()
+    assert len(w.put) == 2                                                                               # home: no more moves
+
+
+def test_a_carrier_that_dies_hands_the_users_on_and_a_carry_nobody_can_take_back_is_taken_off(monkeypatch):
+    w = World(monkeypatch)
+    ended = []
+    monkeypatch.setattr(detour, "end_far", lambda sid, name: ended.append((sid, name)) or w.far.pop((sid, name), None) or [])
+    w.set("down", 200, TR3=False)
+
+    with session() as db:
+        db.query(Tunnel).filter(Tunnel.name == "de1-abc01").one().iran_server_id = w.ids["xyz01"]
+
+    twin.run()
+    assert w.put[-1]["tunnel"] == "tr2-xyz01"
+
+    with session() as db:
+        t = db.query(Tunnel).filter(Tunnel.name == "tr2-xyz01").one()
+        t.state, t.state_since = "down", int(time.time()) - 20
+
+    twin.run()
+    assert len(w.put) == 1                                                                               # twenty seconds
+
+    with session() as db:
+        db.query(Tunnel).filter(Tunnel.name == "tr2-xyz01").one().state_since = int(time.time()) - 90
+
+    twin.run()
+    assert len(w.put) == 2 and w.put[1]["tunnel"] == "de1-abc01" and "tr2-xyz01, which carried its users, is down itself" in w.told[1] and "ANOTHER location (DE)" in w.told[1]
+    w.far.pop((w.ids["abc01"], "tr2-xyz01"), None)                                                       # (the real rules of a port are replaced; the fake keeps both)
+
+    with session() as db:                                                                                # the owner deletes the dead tunnel: nothing on abc01 forwards its ports any more
+        db.delete(db.query(Tunnel).filter(Tunnel.name == "tr3-abc01").one())
+
+    twin.run()
+    assert ended == [] and "tr3-abc01" in st.get("twin")["use"]                                          # not at once: a replacement deletes a tunnel and builds it again
+    twin._GONE["tr3-abc01"] -= twin.GONE_AFTER + 5
+    twin.run()
+    assert ended == [(w.ids["abc01"], "de1-abc01")] and st.get("twin")["use"] == {} and "tr3-abc01" not in tun.HANDED
+    assert any("tr3-abc01 is not on abc01 any more" in x for x in w.events()) and len(w.told) == 2       # an event, not a notice

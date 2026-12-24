@@ -341,3 +341,37 @@ def test_the_temporary_tunnels_of_a_cut_server_get_their_detour(monkeypatch):
     assert sorted(a[2] for a in asked) == ["t1", "t2", "t3"] and {a[0] for a in asked} == {tw.ids["ir1"]} and {a[1] for a in asked} == {tw.ids["ir2"]} and all(a[3] and a[3] != a[2] for a in asked)
     failover._TEMPING.clear()
     failover._HOLD.items = None
+
+
+def test_a_port_carried_to_another_tunnel_goes_home_to_whatever_tunnel_forwards_it_again_also_one_to_a_new_foreign_server(monkeypatch):
+    """1.69.402 - the owner, 2026-12-24: "whenever the server of that location is back, or replaced, the Doctor itself must fix the locations". The way home hangs on the users' PORT of the Iran server, not
+    on the name of the tunnel or on its foreign server: a tunnel to the server that REPLACED the dead one takes its users back like the old one would."""
+    w = World(monkeypatch)
+    now = int(time.time())
+
+    with session() as db:
+        db.get(Server, w.ids["ir-x"]).last_error = ""                                                    # the Iran server is fine: the FOREIGN server of t1 is off
+
+    w.twin("elsewhere", [9072, 9822])
+    assert detour.put_far(w.ids["ir-x"], w.target, {8072: 9072, 1822: 9822}, "elsewhere", 600) == ([1822, 8072], "")
+    detour.run()
+    assert sorted(w.route()["ports"]) == ["1822", "8072"]                                                # t1 is down: its users stay where they are carried
+
+    with session() as db:                                                                                # the owner replaces the server: the old tunnel goes, a tunnel to the NEW server forwards the same ports
+        new = Server(name="fo-new", host="198.51.100.9", role="foreign", online=True)
+        db.add(new)
+        db.flush()
+        db.delete(db.query(Tunnel).filter_by(name="t1").one())
+        db.add(Tunnel(name="t1-again", type="backhaul", transport="tcpmux", iran_server_id=w.ids["ir-x"], foreign_server_id=new.id, state="up", state_since=now - 200, forwarded_ports=[8072, 1822]))
+
+    key = str(w.ids["ir-x"])
+    r = w.route()
+    st.put("detour", {"routes": {key: {**r, "on_since": now - 5000, "ports": {p: {**v, "at": now - 5000} for p, v in r["ports"].items()}}}})
+    detour.run()
+    assert sorted(w.route()["ports"]) == ["1822", "8072"]                                                # up for 200 seconds: the hold of the carry is ten minutes
+
+    with session() as db:
+        db.query(Tunnel).filter_by(name="t1-again").one().state_since = now - 700
+
+    detour.run()
+    assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "1822,8072", "PARK": "1"}) and w.route()["ports"] == {}

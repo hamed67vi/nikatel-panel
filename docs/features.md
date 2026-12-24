@@ -433,6 +433,10 @@ Since 1.69.401 (the owner's yes, 2026-12-24) a location with ONE server is cover
 (the most ports in common, then one whose own users are fine, then the nearest by its delay from Iran). The users stay connected and leave through that country until their own server has been up for the hold; the notice says which.
 `{"other": false}` on `PUT /api/twin` takes it back. And a node that is about to restart for an update is DRAINED first (`twin.drain`, called by `pg_safe`): the new connections of its tunnels ride another
 server for three minutes, so a user the restart drops connects again at once (quiet: events only).
+Since 1.69.402 a carry that stands is looked at again at every turn (`twin.repick`): users who left through ANOTHER location are moved to a server of their OWN location as soon as one can take them, and a
+carrier that has been down for a minute is replaced by the next best tunnel. The way home needs nothing new: the detour gives a users' port back to WHATEVER tunnel forwards it on that Iran server once it
+has been up for the hold - the same foreign server, or the one that replaced it (the Replace button, or a new tunnel on the same ports). A carry whose tunnel is not on its Iran server any more is taken off
+after a quarter of an hour (`twin.orphan`).
 ### The watchdog on an Iran server (1.69.398)
 
 The panel sits abroad: it tests a config about every 30 seconds, and it cannot reach an Iran server that is cut from abroad. `services/watch.py` puts a small loop ON the Iran servers the owner chooses

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.402 - Users who left through another location go home by themselves, whatever happened to their server
+
+> به زبان ساده: وقتی سرور خارج یک کشور خاموش است و مشتری‌هایش موقت از کشور دیگری بیرون می‌روند، Doctor خودش کشورها را درست می‌کند: سرور همان کشور برگشت یا جایگزین شد، مشتری‌ها بعد از ده دقیقه سالم بودن tunnel خودشان برمی‌گردند. اگر در این فاصله سرور دیگری از همان کشور آماده شد، همان لحظه روی آن می‌روند. اگر tunnel ای که آن‌ها را می‌برد خودش قطع شد، tunnel بعدی جایش را می‌گیرد.
+> In short: while the foreign server of a country is off and its customers leave through another country, the Doctor puts the countries right by itself: the server is back or was replaced - the customers go home once their own tunnel has been fine for ten minutes. A second server of their own country that becomes ready takes them at once. And when the tunnel that carries them dies itself, the next one takes over.
+
+The owner, 2026-12-24: "when the foreign server of a config is cut it goes to another location for the time being; whenever the server of that location is back, or replaced, the Doctor itself must fix
+the locations".
+
+- **Home again, also after a replacement** - already so, now proven by a test (`tests/test_detour.py`): the detour gives a users' port back to whatever tunnel forwards it on that Iran server once it has
+  been up for the hold. It hangs on the port, not on the tunnel's name or its foreign server: the server that came back, the one the Replace button put in its place, or a new tunnel on the same ports.
+- **Their own location first, as soon as it can** (`twin.repick`): users who ride a tunnel of ANOTHER location are moved to a tunnel of their own location when one can take them (the second server came
+  back; a new server). Only new connections move; the open ones run on until they end.
+- **A carrier that dies** (down for a minute) hands the users to the next best tunnel instead of leaving them down until their own server is back.
+- **No stale rules** (`twin.orphan`): a carry whose tunnel was deleted, or moved to another Iran server, is taken off after fifteen minutes (never while a replacement runs).
+- Tests: three more in `tests/test_twin.py`, one in `tests/test_detour.py`. Not seen on a real outage yet.
+- Nothing is limited for customers.
+
 ## 1.69.401 - A foreign server that is off: a location with one server is carried by another location
 
 > به زبان ساده: تا حالا وقتی سرور خارج یک کشور خاموش می‌شد، فقط کشورهایی که دو سرور دارند (ترکیه و آلمان) جایگزین داشتند. از این نسخه، مشتری‌های کشوری که یک سرور دارد موقت از سرور یک کشور دیگر بیرون می‌روند تا سرور خودشان برگردد؛ وصل می‌مانند ولی در آن مدت IP کشور دیگری دارند. قبل از Update شدن Xray روی هر node هم اتصال‌های تازهٔ مشتری‌های آن چند دقیقه روی سرور دیگری می‌روند تا کسی که با restart قطع می‌شود همان لحظه دوباره وصل شود.
