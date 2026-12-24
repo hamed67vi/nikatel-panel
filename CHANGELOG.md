@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.405 - The watchdog installs itself on a new Iran server
+
+> به زبان ساده: تا حالا نگهبان فقط روی سرورهای ایرانی بود که اسمشان در فهرست آمده بود. از این نسخه، وقتی کلیدش روشن است روی همهٔ سرورهای ایران panel هست و هر سرور ایران تازه‌ای که اضافه شود، یا با دکمهٔ Replace جایگزین شود، خودش در کمتر از یک دقیقه نگهبان می‌گیرد.
+> In short: until now the watchdog ran only on the Iran servers that were named in its list. From this version, while its switch is on it runs on every Iran server of the panel, and an Iran server that is added later - or put in place of another with the Replace button - gets its watchdog by itself within a minute.
+
+The owner, 2026-12-24: "when a new server is added the watchdog must be installed automatically". The list held ten server ids; a server added tomorrow, or the new row a replacement makes, was not in it.
+
+- `watch.chosen` / `auto_on`: `auto` (setting `watch.auto`, default true) = every enabled Iran server. A panel that already has a list and no `auto` (the live one) counts as `auto`: it holds exactly its ten Iran
+  servers, so nothing changes there. `PUT /api/watch {"servers": [...]}` without `auto` ends it; `{"auto": true}` goes back. `GET /api/watch` shows `auto`.
+- What the job noted for a server whose row is gone (deleted, replaced) is forgotten.
+- Tests: one more in `tests/test_watch.py`.
+- Nothing is limited for customers.
+
 ## 1.69.404 - The watchdog measures the real uptime; an AI config whose WARP is stuck is cured sooner
 
 > به زبان ساده: نگهبان روی هر سرور ایران هر سه ثانیه از داخل هر tunnel نگاه می‌کند. از این نسخه هر نگاه را می‌شمارد و هر قطعی را با طول دقیقش ثبت می‌کند، همراه با اینکه مشتری چند ثانیه‌اش را حس کرده است. پس uptime واقعی هر tunnel با سه رقم اعشار معلوم می‌شود. برای کانفیگ‌های AI هم دو تغییر: وقتی WARP گیر می‌کند Doctor بعد از دو دقیقه دست به کار می‌شود نه چهار دقیقه، و اگر reconnect جواب نداد مشتری‌های آن کانفیگ نیم ساعت روی سرور AI دیگر می‌روند تا قطع نمانند.

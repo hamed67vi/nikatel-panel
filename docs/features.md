@@ -443,6 +443,8 @@ seconds the users FELT of it (until their port was carried on by the watchdog or
 or two failed looks) and the longest cuts. It measures Iran server -> foreign server; the customer's own line and what lies behind the foreign server are not in it.
 **The WARP watch** acts after two minutes (it was four), and when a reconnect made for an outage has not helped after 90 s the users of that AI port ride the same inbound of another server for half an hour
 (`warpwatch._ride`, only with `twin.other`).
+Since 1.69.405 the watchdog installs itself: while its switch is on and `auto` is true (the default) it runs on EVERY enabled Iran server of the panel, also one that is added later or the new row a
+replacement makes. `PUT /api/watch {"servers": [...]}` is a list by hand and ends that; `{"auto": true}` goes back to all.
 ### The watchdog on an Iran server (1.69.398)
 
 The panel sits abroad: it tests a config about every 30 seconds, and it cannot reach an Iran server that is cut from abroad. `services/watch.py` puts a small loop ON the Iran servers the owner chooses

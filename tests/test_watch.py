@@ -385,3 +385,46 @@ def test_the_panel_adds_the_looks_to_the_hour_keeps_every_cut_once_and_shows_the
     watch.run()
     assert watch.meter(24)["open"] == [{"tunnel": "t1", "server": "abc01", "fails": 4, "carried_by": ""}]
     assert "tail -n 120 /run/nikatel-watch/runs" in ACTIONS["watch_state"][0]
+
+
+# ------------------------------------------------------------------ every Iran server, by itself (1.69.405)
+def test_a_new_iran_server_gets_its_watchdog_by_itself_and_a_list_by_hand_ends_that(monkeypatch, client):
+    """1.69.405 - the owner, 2026-12-24: "when a new server is added the watchdog must be installed automatically"."""
+    w = World(monkeypatch)
+    watch.run()
+    assert w.calls == []                                                                # the switch is off: nothing, whatever `auto` says
+    st.put("watch", {"on": True, "servers": [w.sid]})                                   # a panel from before this version: a list, no `auto` - it holds all its Iran servers
+    watch.run()
+    assert ("unit_enable_restart", "nikatel-watch.service") in w.calls and list(st.get("watch")["hash"]) == [str(w.sid)]          # the foreign server never
+    n = len(w.calls)
+
+    with session() as db:                                                               # the owner adds an Iran server; nobody names it to the watchdog
+        new = Server(name="abc02", host="203.0.113.6", role="iran", online=True, enabled=True)
+        off = Server(name="abc03", host="203.0.113.8", role="iran", online=True, enabled=False)
+        db.add_all([new, off])
+        db.flush()
+        nid, oid = new.id, off.id
+
+    watch.run()
+    assert [c for c in w.calls[n:] if c[0] == "unit_enable_restart"] == [("unit_enable_restart", "nikatel-watch.service")]
+    assert sorted(st.get("watch")["hash"]) == sorted([str(w.sid), str(nid)]) and str(oid) not in st.get("watch")["hash"]          # a disabled server is not the panel's to touch
+
+    with session() as db:
+        assert any(e.text.startswith("Watchdog installed on abc02") for e in db.query(Event))
+
+    j = client.get("/api/watch").json()
+    assert j["auto"] is True and {r["name"]: r["chosen"] for r in j["rows"]} == {"abc01": True, "abc02": True}
+
+    with session() as db:                                                               # the row is gone (deleted, or replaced under a new row): nothing to clean there, nothing remembered
+        db.delete(db.get(Server, nid))
+
+    watch.run()
+    assert list(st.get("watch")["hash"]) == [str(w.sid)] and ("watch_remove", "") not in w.calls
+    j = client.put("/api/watch", json={"servers": []}).json()                           # a list by hand ends `auto` ...
+    assert j["auto"] is False and j["servers"] == [] and all(not r["chosen"] for r in j["rows"])
+    watch.run()
+    assert w.calls[-1] == ("watch_remove", "") and st.get("watch")["hash"] == {}
+    j = client.put("/api/watch", json={"auto": True}).json()                            # ... and one word brings every server back
+    assert j["auto"] is True and all(r["chosen"] for r in j["rows"])
+    watch.run()
+    assert list(st.get("watch")["hash"]) == [str(w.sid)]

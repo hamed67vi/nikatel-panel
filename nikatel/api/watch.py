@@ -12,6 +12,7 @@ router = APIRouter(tags=["watch"], dependencies=[Depends(current_user)])
 class WatchIn(BaseModel):
     on: bool | None = None
     servers: list[int] | None = None
+    auto: bool | None = None
 
 
 @router.get("/watch")
@@ -30,11 +31,12 @@ def watch_meter(hours: int = 24):
 
 @router.put("/watch")
 def watch_put(body: WatchIn):
-    """The owner's switch and the Iran servers the watchdog runs on. It is installed at the next turn of the job (30 s); a server that leaves the list loses it, and the ports it held go back first."""
+    """The owner's switch and the Iran servers the watchdog runs on: `auto` true (the default, 1.69.405) = every enabled Iran server, also one that is added later; `servers` = a list by hand, which ends
+    `auto`. It is installed at the next turn of the job (30 s); a server that leaves the list loses it, and the ports it held go back first."""
     if get_settings().read_only:
         raise HTTPException(403, "the panel is read-only")
 
     try:
-        return {"ok": True, **watch.configure(body.on, body.servers)}
+        return {"ok": True, **watch.configure(body.on, body.servers, body.auto)}
     except ValueError as e:
         raise HTTPException(400, str(e))

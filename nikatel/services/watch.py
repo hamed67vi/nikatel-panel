@@ -21,7 +21,11 @@ tunnel every three seconds anyway: it counts its looks (`M <tunnel> <looks>` in 
 (`watch_cuts`); `meter()` / `GET /api/watch/meter?hours=` gives for every tunnel the share of the time it carried and the share its users were served, to three decimals. It measures the way from the Iran
 server to the foreign one - not the customer's own line to the Iran server, and not what lies behind the foreign server.
 
-Pure and tested: `conf_text`, `parse_state`; the script is tested against a fake curl and a fake iptables. `GET /api/watch` shows it, `PUT /api/watch {"on", "servers"}` chooses the servers."""
+EVERY Iran server, by itself (1.69.405; the owner, 2026-12-24: "when a new server is added the watchdog must be installed automatically"). While the switch is on and `auto` is true (the default) the
+watchdog runs on every enabled Iran server of the panel: a server that is added - or the new row the Replace button makes of one - gets it at the next turn of the job, nobody has to name it. A list given
+by hand (`PUT /api/watch {"servers": [...]}`) ends that and only those servers are watched; `{"auto": true}` goes back to all. What is noted for a server whose row is gone is forgotten.
+
+Pure and tested: `conf_text`, `parse_state`; the script is tested against a fake curl and a fake iptables. `GET /api/watch` shows it, `PUT /api/watch {"on", "servers", "auto"}` chooses the servers."""
 from __future__ import annotations
 
 import base64
@@ -269,17 +273,39 @@ def _conf() -> dict:
     return st.get("watch")
 
 
+def auto_on(conf: dict | None = None) -> bool:
+    """(1.69.405) Every Iran server of the panel, also one that is added later? True unless the owner gave a list by hand."""
+    return bool((conf or _conf()).get("auto", True))
+
+
+def chosen(conf: dict | None = None) -> list[int]:
+    """The Iran servers the watchdog is meant for, whatever the switch says: all the enabled ones (`auto`), or the owner's list."""
+    c = conf or _conf()
+
+    if not auto_on(c):
+        return [int(x) for x in (c.get("servers") or [])]
+
+    with session() as db:
+        return sorted(s.id for s in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True))))
+
+
 def servers_now(conf: dict | None = None) -> list[int]:
     c = conf or _conf()
-    return [int(x) for x in (c.get("servers") or [])] if c.get("on") else []
+    return chosen(c) if c.get("on") else []
 
 
-def configure(on: bool | None = None, servers: list[int] | None = None) -> dict:
-    """The owner's switch and the Iran servers the watchdog runs on. ValueError for a server that is not an Iran server of the panel. A server that leaves the list loses its watchdog at the next turn of the job."""
+def configure(on: bool | None = None, servers: list[int] | None = None, auto: bool | None = None) -> dict:
+    """The owner's switch and the Iran servers the watchdog runs on: all of them, new ones too (`auto`, the default), or a list - a list given without `auto` ends `auto`. ValueError for a server that is
+    not an Iran server of the panel. A server that leaves the list loses its watchdog at the next turn of the job."""
     changes: dict = {}
 
     if on is not None:
         changes["on"] = bool(on)
+
+    if auto is not None:
+        changes["auto"] = bool(auto)
+    elif servers is not None:
+        changes["auto"] = False
 
     if servers is not None:
         ids = sorted({int(x) for x in servers})
@@ -546,6 +572,7 @@ def run() -> None:
     with session() as db:
         srv = {s.id: {"id": s.id, "name": s.name, "host": s.host, "ssh_user": s.ssh_user, "ssh_port": s.ssh_port, "online": s.online is True}
                for s in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True)))}
+        known = set(db.scalars(select(Server.id)))
 
     views, _loose = farstandby._views()
 
@@ -555,6 +582,10 @@ def run() -> None:
                 _remove(srv[sid])
             except (SSHError, ValueError, RuntimeError, OSError) as e:
                 log.warning("watch: %s could not be cleaned: %s", srv[sid]["name"], str(e)[:120])
+        elif sid not in known:          # (1.69.405) the row is gone - deleted, or replaced under a new row: there is nothing to clean there, and nothing to remember
+            with _LOCK:
+                c = _conf()
+                st.put("watch", {"hash": {k: v for k, v in (c.get("hash") or {}).items() if k != str(sid)}, "seen": {k: v for k, v in (c.get("seen") or {}).items() if k != str(sid)}})
 
     for sid in sorted(want):
         s = srv.get(sid)
@@ -577,12 +608,12 @@ def state() -> dict:
     with session() as db:
         iran = [{"id": s.id, "name": s.name} for s in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True)).order_by(Server.name))]
 
-    chosen = {int(x) for x in (conf.get("servers") or [])}
+    want = set(chosen(conf))
     rows = []
 
     for s in iran:
         last = _LAST.get(s["id"]) or {}
-        rows.append({"id": s["id"], "name": s["name"], "chosen": s["id"] in chosen, "installed": str(s["id"]) in (conf.get("hash") or {}), "active": last.get("active", ""),
+        rows.append({"id": s["id"], "name": s["name"], "chosen": s["id"] in want, "installed": str(s["id"]) in (conf.get("hash") or {}), "active": last.get("active", ""),
                      "running": bool(last.get("at")) and now - int(last.get("at") or 0) <= STATE_OLD, "tunnels": last.get("tunnels") or {}, "events": (last.get("events") or [])[-10:]})
 
-    return {"on": bool(conf.get("on")), "servers": sorted(chosen), "rows": rows}
+    return {"on": bool(conf.get("on")), "auto": auto_on(conf), "servers": sorted(int(x) for x in (conf.get("servers") or [])), "rows": rows}
