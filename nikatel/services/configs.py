@@ -136,6 +136,29 @@ def with_name(uri: str, name: str) -> str:
     return uri.split("#", 1)[0] + "#" + urllib.parse.quote(name)
 
 
+def with_host(uri: str, host: str) -> str:
+    """The same link dialling `host` (the user, the port, the query and the remark stay). A link that cannot be read comes back as it is."""
+    uri = uri.strip()
+
+    try:
+        if uri.startswith("vmess://"):
+            raw, mark, tail = uri[8:].partition("#")
+            s = raw.replace("-", "+").replace("_", "/")
+            j = json.loads(base64.b64decode(s + "=" * (-len(s) % 4)).decode("utf-8", "replace"))
+            j["add"] = host
+            return "vmess://" + base64.b64encode(json.dumps(j, ensure_ascii=False).encode()).decode() + mark + tail
+
+        if uri.startswith(("vless://", "trojan://")):
+            sp = urllib.parse.urlsplit(uri)
+            user, at, hostport = sp.netloc.rpartition("@")
+            port = hostport.rsplit(":", 1)[1] if ":" in hostport and not hostport.endswith("]") else ""
+            return urllib.parse.urlunsplit(sp._replace(netloc=f"{user}{at}{host}" + (f":{port}" if port else "")))
+    except (ValueError, UnicodeDecodeError, AttributeError):
+        pass
+
+    return uri
+
+
 def clean_name(s: str) -> str:
     """What the probe does with names: letters, digits, space . - _ ; at most 32 chars."""
     s = re.sub(r"[^\w .\-]+", " ", str(s or ""))
@@ -937,6 +960,54 @@ def sync_all_subscriptions() -> None:
             log.warning("subscription %s could not be followed: %s", n, str(e)[:120])
 
 
+def settle_links(nodes: list[dict], watched: dict[str, str], wild: set[str] | None) -> list[dict]:
+    """Pure (1.69.403; the owner, 2026-12-24: "every update of the subscription brings a random subdomain, and the old names go on working"). A host whose address is `*.name` gives
+    every download another first label; the config the probe holds must not change with it (its name is what the DNS records, the moves and the Doctor know). So a downloaded link
+    whose address is one label under a wildcard host, while the watched address is that `name` itself or another label under it, comes back with the watched address.
+    nodes: [{name, uri, ...}] as downloaded; watched: {node name: the address the probe holds now}; wild: the `*.name` addresses of the hosts of the panels - None when they could
+    not be read: then only a link that gained exactly one label in front of the watched address is held."""
+    out = []
+
+    for n in nodes:
+        old = str(watched.get(n["name"]) or "").lower().strip(".")
+        new = str(meta_from_uri(n["uri"]).get("address") or "").lower().strip(".")
+
+        if old and new and old != new:
+            label, _, rest = new.partition(".")
+            held = bool(label and rest) and (rest == old if wild is None else ("*." + rest) in wild and (old == rest or old.partition(".")[2] == rest))
+
+            if held:
+                n = {**n, "uri": with_host(n["uri"], old)}
+
+        out.append(n)
+
+    return out
+
+
+def _wild_hosts() -> set[str] | None:
+    """The `*.name` addresses of the hosts of every PasarGuard panel (one read-only question each, the last reading when a panel is silent); None when nothing could be read. Tests replace this."""
+    from . import failover
+
+    names, err = failover._host_ports()
+    return None if (err and not names) else {n for n in names if n.startswith("*.") and "*" not in n[2:]}
+
+
+def _settled(name: str, nodes: list[dict]) -> list[dict]:
+    """The downloaded nodes of group `name`, each with the address its config is watched on when only the random label of a wildcard host differs (`settle_links`). The panels are asked only when a link differs at all."""
+    with session() as db:
+        addr = {c.name: str((c.meta or {}).get("address") or "").lower() for c in db.scalars(select(Config).where(Config.group == name))}
+
+    watched = {}
+
+    for n in nodes:
+        cn = next((c for c in (clean_name(n["name"]), _alt_name(name, n["name"])) if c in addr), None)
+
+        if cn and addr[cn] and addr[cn] != str(meta_from_uri(n["uri"]).get("address") or "").lower():
+            watched[n["name"]] = addr[cn]
+
+    return settle_links(nodes, watched, _wild_hosts()) if watched else nodes
+
+
 def sync_subscription(name: str, force: bool = False) -> dict:
     """Make the group equal to its subscription: nodes that are new are added, nodes whose link changed get the new link, nodes that left the subscription
     or that the operator unticked are removed. The list then follows the order of the subscription.
@@ -950,7 +1021,7 @@ def sync_subscription(name: str, force: bool = False) -> dict:
         url, excluded, known = sub.url, set(sub.excluded or []), list(sub.nodes or [])
 
     wait_for_deletes()
-    nodes = fetch_subscription(url)
+    nodes = _settled(name, fetch_subscription(url))          # (1.69.403: the random first label of a wildcard host is not a change)
     node_names = {n["name"] for n in nodes}
     total = len(nodes) - len(excluded & node_names)
     seen = _SUB_SIG.get(name)

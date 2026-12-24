@@ -513,7 +513,7 @@ def _records(ip: str, tunnels: list[dict], hosts: bool = True) -> tuple[list[dic
         by_config = {t["id"] for t in tunnels if any(p in t["ports"] for _, p in mine)}
         by_port = {t["id"] for t in tunnels if r.get("port") and int(r["port"]) in t["ports"]}       # a CDN record whose origin port is the port of a tunnel belongs to that tunnel (found by the real test: without this a record no probe config names was left on the old server)
         fq = r["fqdn"].lower()
-        ports = set().union(*(ps for n, ps in dialled.items() if n == fq or ("*" in fq and n not in named and fnmatch.fnmatchcase(n, fq))))        # (a wildcard record serves the names under it that have no record of their own)
+        ports = set().union(*(ps for n, ps in dialled.items() if n == fq or n == "*." + fq or ("*" in fq and n not in named and fnmatch.fnmatchcase(n, fq))))      # (1.69.403: a host that dials `*.name` dials the record `name` - its wildcard is a CNAME of it, or sits on the same address and is tied by itself)        # (a wildcard record serves the names under it that have no record of their own)
         by_host = {t["id"] for t in tunnels if ports & t["ports"]}
         r["tunnels"] = sorted(by_config | by_port | by_host)
 

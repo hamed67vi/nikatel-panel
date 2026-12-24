@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.69.403 - A host with a random subdomain (`*.name`) is watched on the name it always had
+
+- A host of a PasarGuard panel whose address is `*.name` gives every download of the subscription another first label. The group that follows the subscription no longer takes that for a changed link: the config stays on the address the probe already tests (the plain `name`, or the label of its first download), so nothing is rewritten at every look.
+- The record `name` follows its tunnel to another Iran server also when the host dials `*.name` (the wildcard is a CNAME of `name`, so the random names follow by themselves and the old name goes on working).
+- The usage map of the configs puts a `*.name` host whose wildcard is such a CNAME on the server (or the CDN record) of `name`.
+- Nothing changes for a panel without wildcard hosts.
+
 ## 1.69.402 - Users who left through another location go home by themselves, whatever happened to their server
 
 > به زبان ساده: وقتی سرور خارج یک کشور خاموش است و مشتری‌هایش موقت از کشور دیگری بیرون می‌روند، Doctor خودش کشورها را درست می‌کند: سرور همان کشور برگشت یا جایگزین شد، مشتری‌ها بعد از ده دقیقه سالم بودن tunnel خودشان برمی‌گردند. اگر در این فاصله سرور دیگری از همان کشور آماده شد، همان لحظه روی آن می‌روند. اگر tunnel ای که آن‌ها را می‌برد خودش قطع شد، tunnel بعدی جایش را می‌گیرد.

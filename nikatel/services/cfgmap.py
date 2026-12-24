@@ -125,6 +125,9 @@ def classify(addr: str, idx: _Index, exact: dict, wild: list[dict]) -> dict:
     if not recs:
         recs = [r for r in wild if fnmatch.fnmatch(a, pg_nodes.norm(r.get("fqdn")))]
 
+    if a.startswith("*.") and exact.get(a[2:]) and recs and all(str(r.get("type") or "").upper() == "CNAME" for r in recs):
+        return classify(a[2:], idx, exact, wild)          # (1.69.403) `*.name CNAME name`: every random name under it goes where `name` goes
+
     cloud = next((r for r in recs if r.get("cloud")), None)
 
     if cloud is not None:
