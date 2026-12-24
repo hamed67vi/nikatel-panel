@@ -2831,6 +2831,22 @@ echo "GHOSTS_RESET $n"
     # (1.69.391) The stop script of a link written before 1.69.391 deletes the firewall rules of every link whose name BEGINS with its own (see `_LINK_FW_DOWN` in services/builder.py). This corrects those scripts in place: the
     # one `grep` gets `-F` and the blank after the tag. Nothing is stopped, started or removed; a script that is right already is not touched. The orphan sweep runs it on a server that still has such a script
     # (`D <count>` in orphan_look), and `remove_tunnel_files` corrects the script of the tunnel it removes before it runs it.
+    # (1.69.398) the WATCHDOG of an Iran server (services/watch.py): the script, its list and its unit are written with `put_file`; these two read it and take it off. `watch_state` only reads: the state the
+    # watchdog wrote after its last round (`W <tunnel> <ok|fail|handsoff|blind> <failures in a row> <held since, 0 = not> <the port it asks>`, `T <when>`), whether the unit runs (`A`), and its last events
+    # (`E <when> <tunnel> <took|gave|fardead|norules|released> ...`). `watch_remove`: the unit is stopped first (so that nothing is taken over again), the ports the watchdog still holds go back
+    # (`nikatel-watch release`: only its own rules), then its files go.
+    "watch_state": (r"""cat /run/nikatel-watch/state 2>/dev/null
+echo "A $(systemctl is-active nikatel-watch.service 2>/dev/null || true)"
+tail -n 30 /run/nikatel-watch/events 2>/dev/null
+true
+""", {}),
+    "watch_remove": (r"""systemctl disable --now nikatel-watch.service >/dev/null 2>&1 || true
+if [ -x /usr/local/sbin/nikatel-watch ]; then /usr/local/sbin/nikatel-watch release || true; fi
+rm -f /etc/systemd/system/nikatel-watch.service /usr/local/sbin/nikatel-watch /usr/local/sbin/nikatel-watch.conf
+systemctl daemon-reload; rm -rf /run/nikatel-watch
+echo "WATCH_REMOVED"
+""", {}),
+
     "link_down_exact": (r"""d=${NIKATEL_SBIN:-/usr/local/sbin}; n=0
 for f in "$d"/nikatel-gre-down-*; do
   [ -f "$f" ] || continue

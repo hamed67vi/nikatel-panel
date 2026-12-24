@@ -429,6 +429,15 @@ down for `after` seconds (120) AND its foreign server does not answer the panel,
 Iran server): the customer's address stays, nothing waits for the DNS, and the detour's job gives each port back when the tunnel has been up for `hold` seconds (600). The users leave through the address of the
 twin meanwhile. A route that is cut while the server answers is not this job's business. `GET /api/twin` shows for every tunnel which twin would carry it and which ports (a preview, without an outage);
 `PUT /api/twin` takes `{"on", "after", "hold_minutes"}`. No page yet.
+### The watchdog on an Iran server (1.69.398)
+
+The panel sits abroad: it tests a config about every 30 seconds, and it cannot reach an Iran server that is cut from abroad. `services/watch.py` puts a small loop ON the Iran servers the owner chooses
+(`/usr/local/sbin/nikatel-watch`, unit `nikatel-watch.service`, list `/usr/local/sbin/nikatel-watch.conf`). Every three seconds it makes one request through the users' port of each tunnel of its list on
+127.0.0.1 (an HTTP answer or a finished TLS handshake is "data comes back"; a port that speaks neither is not asked). Three failures in a row and a far standby that answers the same request: it puts the detour's
+own rules (NKDET_*, the tag nikatel-detour), so the users are carried on in about ten seconds. A far standby that does not answer either: nothing is put. The ports go back after eleven minutes of answers, and
+only the rules the watchdog put itself are taken off. The panel's job (30 s) writes the list (the tunnels of the server with a far standby that is up; "hands off" for a tunnel whose users stand on a standby by
+hand, by a swap or by a replacement), reads the state and the events, and adopts a takeover (`farstandby.takeover`: the same rules again, the route in the panel's books, one notice). OFF until the owner chooses
+servers: `PUT /api/watch` `{"on", "servers"}`, `GET /api/watch`. No page yet.
 
 ## What keeps the panel light (1.69.367)
 

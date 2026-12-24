@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.398 - A watchdog on the Iran server itself: a cut tunnel hands its users over in about ten seconds
+
+> به زبان ساده: یک نگهبان کوچک روی خود سرور ایران ساخته شد. هر ۳ ثانیه نگاه می‌کند که از tunnel های همان سرور داده رد می‌شود یا نه، و اگر سه بار پشت هم رد نشود و standby سرور ایران دیگر جواب بدهد، خودش مشتری‌ها را همان‌جا روی آن می‌برد، بدون اینکه منتظر panel بماند. فعلاً خاموش است و فقط روی سرورهایی کار می‌کند که شما انتخاب کنید.
+> In short: a small watchdog on the Iran server itself. Every 3 seconds it looks whether data passes through the tunnels of that server; after three failures in a row, when the standby on the other Iran server answers, it carries the customers on to it right there, without waiting for the panel. It is off for now and runs only on the servers the owner chooses.
+
+The owner, 2026-12-24: «هر کانفیگی قطع شد بلافاصله باید استندبایش جایگزین بشه». With the far standby first (1.69.395) a cut was still felt for 20 to 40 seconds, because the panel tests from abroad; and an Iran
+server that is cut from abroad cannot be reached by the panel at all (2026-12-23: a takeover failed on "ssh connection lost").
+
+- **On the server.** A plain sh loop under systemd. One request through the users' port of each tunnel on 127.0.0.1 every three seconds; an HTTP answer or a finished TLS handshake counts. Three failures and a
+  far standby that answers the same request -> the detour's own rules; a far standby that does not answer -> nothing. Back after eleven minutes of answers; only its own rules are taken off.
+- **In the panel.** `services/watch.py`, job `watch` (30 s): the list, the install, the read; a takeover of the watchdog is adopted through `farstandby.takeover`. A tunnel whose users were put on a standby by
+  hand, by a swap or by a replacement is "hands off". New actions `watch_state` (read-only) and `watch_remove`.
+- **Off by default.** `PUT /api/watch` `{"on": true, "servers": [<Iran server id>]}` installs it on those servers at the next turn; taking a server out of the list removes it and gives its ports back.
+- Tests: `tests/test_watch.py` (new: the script against a fake curl and a fake iptables, the panel's part against fakes). Not seen on a real cut yet.
+- Nothing is limited for customers.
+
 ## 1.69.397 - A better type is taken for a healthy tunnel too - at night, beside it, without a cut
 
 > به زبان ساده: اگر Doctor نوع بهتری برای یک tunnel پیدا کند، حتماً جایگزینش می‌کند، حتی وقتی مشتری‌ها مشکلی ندارند. ولی این کار را فقط بین ساعت ۱ تا ۷ صبح تهران انجام می‌دهد که کمترین مشتری وصل است، و به همان روش بدون قطعی: نوع جدید کنار قبلی ساخته می‌شود و tunnel قبلی فقط وقتی برداشته می‌شود که اتصال‌های بازش تمام شده باشند.
