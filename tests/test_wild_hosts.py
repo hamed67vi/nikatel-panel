@@ -103,3 +103,56 @@ def test_the_usage_map_puts_a_wildcard_twin_on_the_server_of_its_name():
     twin = cfgmap.classify("*.tr.example.test", idx, exact, wild)
     assert twin["kind"] == "direct" and twin["server"]["id"] == 7 and twin == cfgmap.classify("tr.example.test", idx, exact, wild)
     assert cfgmap.classify("*.d-de.example.test", idx, exact, wild)["server"]["id"] == 7          # a wildcard with its own address is read as before
+
+
+def _slink(host, sni, name="Turkey-1"):
+    return f"vless://uid-1@{host}:11421?security=tls&sni={sni}&type=tcp#{name}"
+
+
+def test_a_link_gets_another_tls_name_and_keeps_everything_else():
+    assert configs.with_sni(_slink("a.example.test", "k3j9.tls.example.test"), "api.tls.example.test") == _slink("a.example.test", "api.tls.example.test")
+    assert configs.with_sni("vless://u@a.example.test:1?type=ws#sni=x", "y.example.test") == "vless://u@a.example.test:1?type=ws#sni=x"          # no SNI in the link: nothing is added (the remark is not the query)
+    vm = "vmess://" + base64.b64encode(json.dumps({"add": "v.example.test", "port": "443", "id": "u", "ps": "V", "tls": "tls", "sni": "q1.tls.example.test"}).encode()).decode()
+    assert configs.meta_from_uri(configs.with_sni(vm, "api.tls.example.test"))["sni"] == "api.tls.example.test"
+
+
+def test_the_random_tls_name_of_a_wildcard_host_is_not_a_change():
+    wild = {"*.tr.example.test", "*.tls.example.test"}
+    node = {"name": "Turkey-1", "uri": _slink("k3j9.tr.example.test", "k3j9.tls.example.test")}
+    got = configs.settle_links([node], {"Turkey-1": "tr.example.test"}, wild, {"Turkey-1": "api.tls.example.test"})
+    assert got[0]["uri"] == _slink("tr.example.test", "api.tls.example.test")
+    other = configs.settle_links([node], {}, {"*.tr.example.test"}, {"Turkey-1": "api.tls.example.test"})
+    assert configs.meta_from_uri(other[0]["uri"])["sni"] == "k3j9.tls.example.test"          # no host says `*.tls...`: a real change
+    moved = configs.settle_links([node], {}, wild, {"Turkey-1": "api.else.example.test"})
+    assert configs.meta_from_uri(moved[0]["uri"])["sni"] == "k3j9.tls.example.test"          # watched under another parent: a real change
+    blind = configs.settle_links([node], {}, None, {"Turkey-1": "api.tls.example.test"})
+    assert configs.meta_from_uri(blind[0]["uri"])["sni"] == "api.tls.example.test"           # the hosts cannot be read: a name under the same parent is held
+
+
+def test_the_wildcard_tls_names_of_the_hosts_are_read_with_their_addresses(monkeypatch):
+    monkeypatch.setattr(failover, "_host_ports", lambda: ({"*.tr.example.test": {11421}}, ""))
+    monkeypatch.setattr(failover, "_WILD_SNI", {1: {"*.tls.example.test"}})
+    assert configs._wild_hosts() == {"*.tr.example.test", "*.tls.example.test"}
+
+
+def test_the_group_follows_random_addresses_and_tls_names_without_rewriting_anything(client, monkeypatch):
+    calls = _fake_probe(monkeypatch)
+    calls["links"] = [{"name": "Turkey-1", "uri": _slink("tr.example.test", "api.tls.example.test")}]
+    labels = iter(f"r{i:04d}" for i in range(100))
+
+    def fetch(url):
+        lab = next(labels)
+        return [{"name": "Turkey-1", "uri": _slink(lab + ".tr.example.test", lab + ".tls.example.test"), "proto": "vless"}]
+
+    monkeypatch.setattr(configs, "fetch_subscription", fetch)
+    monkeypatch.setattr(configs, "_wild_hosts", lambda: {"*.tr.example.test", "*.tls.example.test"})
+
+    with session() as db:
+        db.add(Subscription(name="grp", url="https://sub.example.net/x", nodes=["Turkey-1"], excluded=[]))
+        db.add(Config(name="Turkey-1", group="grp", status="up", status_since=1, meta=configs.meta_from_uri(_slink("tr.example.test", "api.tls.example.test"))))
+
+    first = configs.sync_subscription("grp")
+    assert first["updated"] == [] and calls["updated"] == [] and configs.sync_subscription("grp").get("same") is True
+
+    with session() as db:
+        assert db.query(Config).one().meta["sni"] == "api.tls.example.test"

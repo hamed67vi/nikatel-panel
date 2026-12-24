@@ -439,6 +439,7 @@ def _fetch_records(ip: str) -> tuple[list[dict], str]:
     return recs, "; ".join(errors)
 
 
+_WILD_SNI: dict[int, set[str]] = {}      # (1.69.407) the `*.name` TLS names of the hosts of each PasarGuard panel, as last read: such a host gives every download of a subscription another SNI
 _HOSTS_LAST: dict[int, dict[str, set[int]]] = {}      # the last reading of the hosts of each PasarGuard panel: a panel that is down for a minute must not turn a move into a guess
 
 
@@ -463,7 +464,7 @@ def _hosts_by_name(rows: list[dict]) -> dict[str, set[int]]:
 
 def _host_ports() -> tuple[dict[str, set[int]], str]:
     """{name: {port}} of the hosts of every PasarGuard panel (one read-only question each); the second value says which panel could not be read and had no earlier reading. Tests replace this."""
-    from . import panels, pg_cores
+    from . import cfgmap, panels, pg_cores
 
     with session() as db:
         found = [(p.id, p.name) for p in db.scalars(select(Panel).where(Panel.type == "pasarguard", Panel.enabled.is_(True)))]
@@ -473,8 +474,10 @@ def _host_ports() -> tuple[dict[str, set[int]], str]:
 
     for pid, pname in found:
         try:
-            got = _hosts_by_name(pg_cores._as_list(panels.call(panels.cred_for(pid), "GET", "/api/hosts"), "hosts"))
+            rows = pg_cores._as_list(panels.call(panels.cred_for(pid), "GET", "/api/hosts"), "hosts")
+            got = _hosts_by_name(rows)
             _HOSTS_LAST[pid] = got
+            _WILD_SNI[pid] = {s.lower() for h in rows if isinstance(h, dict) for s in cfgmap._strs(h.get("sni")) if s.startswith("*.")}
         except (ValueError, RuntimeError) as e:                                  # (PanelError is a RuntimeError)
             got = _HOSTS_LAST.get(pid)
 

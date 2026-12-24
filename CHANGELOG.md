@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.69.407 - A host with a random TLS name (SNI `*.name`) is watched on the SNI it always had
+
+- A host of a PasarGuard panel whose SNI is `*.name` gives every download of the subscription another TLS name. The group that follows the subscription keeps the SNI the probe already tests, like it keeps the address of a `*.name` host since 1.69.403: nothing is rewritten at every look.
+- A real change of the SNI (another parent name, or a host that is no wildcard) is still taken.
+
 ## 1.69.406 - Gaming DNS - the customer's page teaches every kind of device step by step, like the bot; one user name everywhere
 
 > به زبان ساده: tab «آموزش وارد کردن DNS» در صفحهٔ مشتری کامل شد، مثل آموزش داخل bot: برای هر دستگاه (پلی‌استیشن ۵ و ۴، ایکس‌باکس، ویندوز، آیفون، اندروید، مودم) یک دکمه با لوگوی خودش هست و با زدنش مرحله‌های شماره‌دار همان دستگاه، همراه با دو آدرس DNS، باز می‌شود. نام کاربری هم همه‌جا یکی شد: همان نامی که bot نشان می‌دهد (`dns-شناسه-پنج رقم`) در صفحهٔ مشتری و در پنل هم می‌آید. اطلاعات اکانت بالای صفحه هم یک قاب یکپارچه شد. متن اضافهٔ زیر کلید به‌روزرسانی شبانهٔ PasarGuard هم برداشته شد و نتیجهٔ آخرین شب داخل پنجرهٔ همان i آمد. DNS گیمینگ هم backup جدا گرفت: هر ساعت یک فایل رمزدار در همان بخش backup مربوط به L2TP، و tab تازهٔ Backup برای برگرداندن آن.
