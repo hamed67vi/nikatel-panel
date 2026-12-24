@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.400 - A takeover of the watchdog stands for its ten minutes
+
+> به زبان ساده: اولین انتقال واقعی نگهبان خوب بود: ۱۳ ثانیه بعد از قطع شدن tunnel مشتری‌ها را برد و هیچ تست config ای ناموفق نشد. ولی panel بیست‌ودو ثانیه بعد مشتری‌ها را برگرداند، چون خودش قطعی را ندیده بود. از این نسخه، مشتری‌ها ده دقیقه روی standby می‌مانند، و نگهبان هم هر دور نگاه می‌کند که قانون‌هایش سر جایشان هستند.
+> In short: the watchdog's first real takeover was good: it carried the customers on 13 seconds after the tunnel was cut and not one config test failed. But the panel sent them back 22 seconds later, because it had not seen the cut itself. From this version they stay on the standby for the ten minutes, and the watchdog looks in every round whether its rules are still there.
+
+Seen on 2026-12-24 04:11 Tehran, one of the tunnels of an Iran server: three failed requests in 13 seconds, the watchdog put the far standby's rules, the panel adopted the route 30 seconds later - and its detour gave the
+ports back after 22 seconds: a port goes back when the server's own tunnel has been "up" for the hold, and a tunnel the panel never saw down has been "up" for hours. The watchdog still believed it held them.
+
+- **The panel.** `detour.decide`: a far standby's port goes back only when it has also STOOD for its hold (`at`). In the ordinary takeover (the tunnel went down, came back, held) nothing changes.
+- **The watchdog.** Every round it looks whether its rule for the port it asks is still in the chain. Gone: it holds nothing; a tunnel that still fails is carried on again in the same round.
+- Tests: `tests/test_watch.py` (two more), `tests/test_farstandby.py` (the ports are aged as in real life).
+- Nothing is limited for customers.
+
 ## 1.69.399 - The watchdog has a second way: the standby of another type on the same server
 
 > به زبان ساده: نگهبان روی سرور ایران تا حالا فقط یک راه داشت، یعنی standby سرور ایران دیگر. از این نسخه، اگر آن جواب ندهد، standby نوع دیگر روی همان سرور را هم امتحان می‌کند و اگر آن جواب بدهد مشتری‌ها را روی آن می‌برد. این برای وقتی است که فقط یک نوع ارتباط بسته شده و panel هم به سرورهای ایران نمی‌رسد. اگر هیچ‌کدام جواب ندهند، به چیزی دست نمی‌زند.

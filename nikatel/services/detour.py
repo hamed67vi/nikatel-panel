@@ -73,7 +73,10 @@ def decide(ports: dict, x_on: bool, own: dict, there: set, now: int, hold: int =
     for p, v in sorted(ports.items(), key=lambda kv: int(kv[0])):
         state, since = own.get(int(p), ("", 0))
 
-        if x_on and state == "up" and now - int(since or 0) >= max(int(hold), int(v.get("hold") or 0)):
+        stood = not v.get("far") or now - int(v.get("at") or 0) >= int(v.get("hold") or 0)          # (1.69.400) a far standby's port also STANDS for its hold: the watchdog of the server puts it for a
+        #                                                                                               tunnel the panel never saw down - "up" for hours in the panel's books - and it went back 22 s later
+
+        if x_on and state == "up" and stood and now - int(since or 0) >= max(int(hold), int(v.get("hold") or 0)):
             out.append((int(p), "its own tunnel carries again"))
         elif (int(v.get("to_id") or 0), int(v["port"])) not in there:
             out.append((int(p), "the tunnel it led to is gone"))

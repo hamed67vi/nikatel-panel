@@ -9,7 +9,7 @@ import time
 from nikatel.config import get_settings
 from nikatel.db import session
 from nikatel.models import Event, Server
-from nikatel.services import farstandby, replace, standby, telegram, watch
+from nikatel.services import detour, farstandby, replace, standby, telegram, watch
 from nikatel.services import settings as st
 from nikatel.ssh import ACTIONS
 
@@ -278,3 +278,31 @@ def test_the_panel_writes_the_ports_of_the_warm_standby_and_says_what_the_watchd
         texts = [e.text for e in db.query(Event).order_by(Event.id) if e.text.startswith("Watchdog on abc01")]
 
     assert len(texts) == 3 and "far standby on the other Iran server" in texts[1] and "neither its far standby nor its standby of another type answers" in texts[2]
+
+
+# ------------------------------------------------------------------ what the first real takeover showed (1.69.400)
+def test_a_watchdog_whose_rules_were_taken_off_takes_the_users_again_when_the_tunnel_is_still_cut(tmp_path):
+    """1.69.400 - 2026-12-24 04:11 Tehran, the first real takeover: the watchdog carried the users on after 13 s, the panel adopted the route and gave the ports back 22 s later (it had never seen the tunnel down) -
+    and the watchdog still believed it held them. It looks at its own rules now."""
+    box = Box(tmp_path)
+    box.go(1)
+    box.answers("203.0.113.9:58072 http", "203.0.113.9:61425 https")
+    assert box.go(3)["tunnels"]["t1"]["held"] > 0 and "--dport 8072 " in box.rules()
+    (tmp_path / "rules").write_text("".join(x + "\n" for x in box.rules().splitlines() if "--dport 8072 " not in x and "--dport 11425 " not in x))          # the panel gave the ports back
+    s = box.go(1)
+    assert s["tunnels"]["t1"]["held"] > 0 and "--dport 8072 " in box.rules() and [e["kind"] for e in s["events"]] == ["took", "took"]          # still cut: carried on again in the same round
+    (tmp_path / "rules").write_text("")
+    box.answers("127.0.0.1:8072 http", "127.0.0.1:11425 https", "203.0.113.9:58072 http", "203.0.113.9:61425 https")
+    s = box.go(1)
+    assert s["tunnels"]["t1"] == {"state": "ok", "fails": 0, "held": 0, "port": 8072, "via": ""} and len(s["events"]) == 2          # the tunnel answers and the rules are gone: it holds nothing, and says so
+
+
+def test_a_port_the_watchdog_took_stays_for_its_hold_although_the_panel_never_saw_the_tunnel_down():
+    """1.69.400 - the detour gave a far standby's port back as soon as the server's own tunnel had been "up" for the hold; a tunnel the panel never saw down has been "up" for hours."""
+    now = 100_000
+    port = {"host": "203.0.113.9", "port": 58075, "to_id": 7, "tunnel": "t1-fs", "far": True, "hold": 600, "at": now - 30}
+    own, there = {8075: ("up", now - 9000)}, {(7, 58075)}
+    assert detour.decide({"8075": port}, True, own, there, now) == []                                                   # put half a minute ago: it stays
+    assert detour.decide({"8075": {**port, "at": now - 700}}, True, own, there, now) == [(8075, "its own tunnel carries again")]
+    assert detour.decide({"8075": {**port, "far": False}}, True, own, there, now) == [(8075, "its own tunnel carries again")]          # a port of the failover's own detour: as before
+    assert detour.decide({"8075": {k: v for k, v in port.items() if k != "at"}}, True, own, there, now) == [(8075, "its own tunnel carries again")]          # a route written before this version

@@ -153,6 +153,9 @@ round() {
     e=$(echo "$map" | tr ',' '\n' | grep "^$pp:" | head -n 1); hq=${e#*:}; h=${hq%%:*}; q=${hq##*:}
     ws=""
     if [ "$warm" != - ]; then we=$(echo "$warm" | tr ',' '\n' | grep "^$pp:" | head -n 1); ws=${we#*:}; fi
+    if [ -n "$held" ] && ! ipt -t nat -S NKDET_PRE 2>/dev/null | grep -q -- "--dport $pp "; then      # (1.69.400) its rules are gone - the panel gave the port back, or a reboot: the tunnel is not carried any more, whatever this script remembers
+      rm -f "$RUN/$name.held" "$RUN/$name.kind"; held=""; kind=""; put "$name" lost "$t"
+    fi
     if probe 127.0.0.1 "$pp"; then
       put "$name" fails 0; oks=$(get "$name" oks)
       if [ -z "$oks" ]; then oks=$t; put "$name" oks "$t"; fi

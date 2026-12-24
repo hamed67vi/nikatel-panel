@@ -442,6 +442,9 @@ Since 1.69.399 the watchdog has a second way. When the far standby does not answ
 answers it puts a redirect to it in the detour's chain (the list has a fourth field for it: users' port:port of the warm standby, `-` when there is none that is up). A cut of one protocol leaves another one
 open, and the watchdog acts although the panel reaches no Iran server. While a tunnel is carried and still cut, every fifth round asks the way that carries it and moves to the other one when only that answers;
 the far standby is preferred. Neither answers: nothing is put. It repairs nothing: when the panel reaches the server again its own order holds and the Doctor repairs the tunnel.
+Since 1.69.400, after the first real takeover (2026-12-24: 13 seconds, not one failed config test - and then the panel gave the port back 22 seconds later, because it had never seen the tunnel down): `detour.decide`
+lets a far standby's port go back only when it has STOOD for its hold as well (counted from when it was put), and the watchdog looks at its own rules in every round - when they are gone it holds nothing, and a
+tunnel that is still cut is carried on again in that same round.
 
 ## What keeps the panel light (1.69.367)
 

@@ -265,6 +265,13 @@ class World:
         r.update({k: int(r.get(k) or time.time()) - v for k, v in back.items()})
         st.put("detour", {"routes": {key: r}})
 
+    def age_ports(self, seconds):
+        """The ports of the route were put this long ago (1.69.400: a far standby's port stands for its own hold, counted from when it was put)."""
+        key = str(self.ids["abc01"])
+        r = dict(self.route())
+        r["ports"] = {p: {**v, "at": int(v.get("at") or time.time()) - seconds} for p, v in (r.get("ports") or {}).items()}
+        st.put("detour", {"routes": {key: r}})
+
     def events(self):
         with session() as db:
             return [e.text for e in db.query(Event).order_by(Event.id) if e.text.startswith("Far standby")]
@@ -376,6 +383,7 @@ def test_a_cut_tunnel_hands_its_users_to_the_far_standby_and_gets_them_back_when
     far.run()
     assert len(w.calls) == 1 and "t1" in tun.HANDED and far.state()["in_use"] == 1
 
+    w.age_ports(1000)
     w.set(state="up", state_since=int(time.time()) - 601)                                 # ... ten minutes
     detour.run()
     assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "8075,11433", "PARK": "1"}) and w.route()["ports"] == {}
@@ -514,6 +522,7 @@ def test_the_far_standby_takes_over_while_the_cut_tunnel_is_built_again(monkeypa
 
     far.run()
     assert len(w.calls) == 1 and w.calls[0][1] == "detour_on" and len(w.told) == 1 and "its users stand on the standby of the same Iran server - C1 does not answer through it" in w.told[0]
+    w.age_ports(1000)
     w.set(state="up", state_since=int(time.time()) - 601)                                 # the build came through and has held for ten minutes: the users go home
     w.age_route(on_since=700, at=700)
     detour.run()
@@ -602,6 +611,7 @@ def test_the_switch_and_the_times(monkeypatch, client):
     assert client.put("/api/farstandby", json={"on": False}).json()["on"] is False
     far.run()
     assert w.removed == []                                                                 # switched off while it carries users: it stays until the tunnel is back
+    w.age_ports(1000)
     w.set(state="up", state_since=int(time.time()) - 1000)
     w.age_route(on_since=70)
     detour.run()
