@@ -143,14 +143,15 @@ def parse_vless(uri):
     u = urllib.parse.urlparse(uri)
     get = _query_getter(u)
 
-    user = {"id": urllib.parse.unquote(u.username or ""), "encryption": get("encryption", "none") or "none"}
+    # (1.69.411) the flat form of an outbound: Xray 26.12 no longer takes "vnext" / "servers", and the older builds on the probes take the flat form too
+    settings = {"address": u.hostname, "port": u.port, "id": urllib.parse.unquote(u.username or ""), "encryption": get("encryption", "none") or "none"}
 
     if get("flow", ""):
-        user["flow"] = get("flow", "")
+        settings["flow"] = get("flow", "")
 
     return {
         "protocol": "vless",
-        "settings": {"vnext": [{"address": u.hostname, "port": u.port, "users": [user]}]},
+        "settings": settings,
         "streamSettings": _stream(get("type", "tcp"), get("security", "none"), get)
     }
 
@@ -173,11 +174,7 @@ def parse_vmess(uri):
 
     return {
         "protocol": "vmess",
-        "settings": {"vnext": [{
-            "address": data["add"],
-            "port": int(data["port"]),
-            "users": [{"id": data["id"], "alterId": int(data.get("aid", 0) or 0), "security": data.get("scy", "auto") or "auto"}]
-        }]},
+        "settings": {"address": data["add"], "port": int(data["port"]), "id": data["id"], "security": data.get("scy", "auto") or "auto"},
         "streamSettings": _stream(net, "tls" if tls == "tls" else "none", get)
     }
 
@@ -188,7 +185,7 @@ def parse_trojan(uri):
 
     return {
         "protocol": "trojan",
-        "settings": {"servers": [{"address": u.hostname, "port": u.port, "password": urllib.parse.unquote(u.username or "")}]},
+        "settings": {"address": u.hostname, "port": u.port, "password": urllib.parse.unquote(u.username or "")},
         "streamSettings": _stream(get("type", "tcp"), get("security", "tls"), get)
     }
 
@@ -216,7 +213,7 @@ def parse_ss(uri):
 
     return {
         "protocol": "shadowsocks",
-        "settings": {"servers": [{"address": host.strip("[]"), "port": int(port), "method": method, "password": password}]},
+        "settings": {"address": host.strip("[]"), "port": int(port), "method": method, "password": password},
         "streamSettings": {"network": "tcp", "security": "none"}
     }
 

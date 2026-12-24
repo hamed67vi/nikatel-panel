@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.411 - A new probe takes its configs again: the probe writes the outbound form the new Xray accepts, and a refused copy is said
+
+> به زبان ساده: وقتی probe تازه‌ای نصب می‌شد، Xray جدید قالب قدیمی config‌های probe را قبول نمی‌کرد و لیست آن خالی می‌ماند، در حالی که log می‌گفت «کپی شد». حالا probe قالب جدید را می‌نویسد که هر دو نسخه قبول می‌کنند، و اگر probe چیزی را قبول نکند panel همان را در log می‌گوید.
+> In short: `probe/parser.py` writes the flat outbound settings; `witness.mirror` reports what a probe refused instead of "mirrored".
+
+Found 2026-12-24 while the standby probe went on its Iran server: the installer copies the panel's cached Xray (26.12.22), which removed `settings.vnext` / `settings.servers`; every add was refused with "Xray rejected configuration", the list stayed empty and the log said `mirrored: {'add': 29, ...}` every five minutes. On that server the older Xray was put back by hand; this is the fix in the code.
+
+- `probe/parser.py`: VLESS, VMess, Trojan and Shadowsocks outbounds in the flat form (`address`, `port`, `id` / `password` ... directly in `settings`). Checked with `xray run -test` on 26.10.31, 26.11.9 and 26.12.22: all three take it. A probe that is already installed keeps its own copy of the parser until it is installed again.
+- `witness.mirror`: items the probe answered with `ok: false` are counted (`refused`), said once as a warning with the first name and error, and the line "mirrored" is not written for that round.
+
+Tested: `tests/test_witness.py`.
+
 ## 1.69.410 - A standby probe is kept equal to the main one, and taking over never changes the list of configs
 
 > به زبان ساده: اگر یک probe دوم به عنوان standby نصب شود، panel خودش لیست config‌های آن را با probe اصلی یکی نگه می‌دارد. وقتی probe اصلی قطع شود، standby کامل جای آن را می‌گیرد، هیچ config اضافه یا پاک نمی‌شود، و با برگشتن probe اصلی panel خودش به آن برمی‌گردد.

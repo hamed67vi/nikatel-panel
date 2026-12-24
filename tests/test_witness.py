@@ -358,3 +358,50 @@ def test_mirror_keeps_a_standby_equal_too_but_not_while_it_is_the_active_one(cli
     probe._STATE["active"] = "calm"
     bulk.clear()
     assert witness.mirror() == {} and bulk == []                                        # the standby answers for the first probe now: it is not rewritten from itself
+
+
+def test_the_probe_writes_the_flat_outbound_form_new_xray_takes():
+    import base64
+    import importlib.util
+    import json
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location("probe_parser", Path(__file__).resolve().parent.parent / "probe" / "parser.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    vm = "vmess://" + base64.b64encode(json.dumps({"add": "a.example.test", "port": "443", "id": "u", "net": "tcp", "tls": "tls"}).encode()).decode()
+    ss = "ss://" + base64.b64encode(b"aes-256-gcm:pw").decode() + "@a.example.test:8388#S"
+    links = ["vless://u@a.example.test:443?type=tcp&security=tls&flow=xtls-rprx-vision#V", vm, "trojan://pw@a.example.test:443?security=tls#T", ss]
+
+    for link in links:
+        s = mod.parse_uri(link)["settings"]
+        assert "vnext" not in s and "servers" not in s and s["address"] == "a.example.test" and isinstance(s["port"], int), link
+
+    v = mod.parse_uri(links[0])["settings"]
+    assert v == {"address": "a.example.test", "port": 443, "id": "u", "encryption": "none", "flow": "xtls-rprx-vision"}
+
+
+def test_mirror_says_it_when_the_probe_refuses_the_configs(client, monkeypatch, caplog):
+    st.put("probe", {"witness": [{"name": "w1", "api_url": "http://192.0.2.1:18080", "api_token": "a" * 40}]})
+
+    with session() as db:
+        db.add(Config(name="A", status="up", enabled=True, meta={}))
+
+    monkeypatch.setattr(probe, "config_uri", lambda name: "vless://u@a.example.test:443?type=tcp#A")
+
+    def fake(p, method, path, body=None, timeout=30):
+        if path == "/api/config/list":
+            return {"ok": True, "configs": []}
+
+        return {"ok": True, "results": {"add": [{"name": "A", "ok": False, "error": "Xray rejected configuration: removed"}], "update": [], "delete": []}}
+
+    monkeypatch.setattr(probe, "_call", fake)
+    witness._FAILING.discard("mirror:w1")
+
+    with caplog.at_level("INFO"):
+        assert witness.mirror() == {"w1": {"add": 1, "update": 0, "delete": 0, "refused": 1}}
+
+    said = [r.getMessage() for r in caplog.records if r.name.endswith("witness")]
+    assert any("refused 1 of the configs" in m and "Xray rejected" in m for m in said) and not any("mirrored" in m for m in said)
+    assert ("w1", "A") not in witness._SYNCED
+    witness._FAILING.discard("mirror:w1")

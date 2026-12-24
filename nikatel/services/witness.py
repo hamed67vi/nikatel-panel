@@ -174,8 +174,14 @@ def mirror() -> dict:
                 _SYNCED.pop((w["name"], n), None)
 
             done[w["name"]] = {k: len(v) for k, v in body.items()}
-            log.info("witness %s mirrored: %s", w["name"], done[w["name"]])
-            _answers("mirror", w["name"])
+            bad = [it for part in ("add", "update") for it in res.get(part, []) if not it.get("ok")]          # (1.69.411) what the probe itself refused: "mirrored" used to be said for a probe that took nothing
+
+            if bad:
+                done[w["name"]]["refused"] = len(bad)
+                _failing("mirror", w["name"], f"refused {len(bad)} of the configs sent to it, the first one {bad[0].get('name')}: {str(bad[0].get('error') or '')[:160]}")
+            else:
+                log.info("witness %s mirrored: %s", w["name"], done[w["name"]])
+                _answers("mirror", w["name"])
         except (httpx.HTTPError, RuntimeError, ValueError) as e:
             _failing("mirror", w["name"], f"not mirrored: {str(e)[:100]}")
 
