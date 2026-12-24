@@ -98,6 +98,16 @@ def rescue(row: dict, answer: dict | None, now: int) -> dict | None:
     return {**row, "status": "up", "ping_ms": answer.get("ping_ms"), "error": f"works from {answer['by']}, another Iran server on another network; the main probe's own network does not get through"}
 
 
+STANDIN_FRESH = 300          # seconds: while the witness stands in for the main probe, a test older than this is not written as the config's state
+
+
+def standin(answers: dict[str, dict], known: set[str], now: int) -> list[dict]:
+    """(1.69.409) No probe answers: the rows of the witnesses that may be read in its place - only the configs the panel already has (a witness's list is a copy: nothing is added from it), only a fresh test, and
+    only one that PASSED: a lone vantage on a busy server fails a few other configs at every look (2026-12-24: three reads a minute apart named three different sets), so its failed test is not counted against a
+    config - that config simply has no test for now. Pure: see test_witness."""
+    return [r for n, r in sorted(answers.items()) if n in known and r.get("status") == "up" and now - int(r.get("checked_at") or 0) <= STANDIN_FRESH]
+
+
 def mirror() -> dict:
     """Every 5 minutes: each witness holds exactly the configs of the main probe (add / change the link / delete, in ONE bulk call per witness).
     Returns {witness: {"add": n, "update": n, "delete": n}} - what was done."""

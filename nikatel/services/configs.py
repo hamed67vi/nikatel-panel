@@ -459,21 +459,28 @@ def _tell_changes(db, fell: list[tuple[str, str]], rose: list[str]) -> None:
 def _sync(settle: bool = True, fast: bool = False) -> list[str]:
     """One read of the probe into the statuses. Returns the direct TCP configs the probe calls down; with `fast` (the quick job) the ones that were HELD: the probe
     says down, there is no fresh answer from the Iran servers about their port yet, so their status is not moved to down here (the full round asks, and decides)."""
+    with _PLOCK:
+        pending = set(_PENDING)
+
+    standin = False
+
     try:
-        with _PLOCK:
-            pending = set(_PENDING)
-
         rows = [r for r in parse_health(probe.health()) if r["name"] not in pending]
+        _standin_over()
     except RuntimeError as e:
-        log.warning("sync skipped: %s", e)
+        rows = _standin_rows(pending, str(e))          # (1.69.409) no probe answers: the second vantage is read in its place, so the panel is not blind and the history has no hole
+        standin = bool(rows)
 
-        with session() as db:
-            emit_once_probe_down(db, str(e))
+        if not rows:
+            log.warning("sync skipped: %s", e)
 
-        return []
+            with session() as db:
+                emit_once_probe_down(db, str(e))
+
+            return []
 
     now = int(time.time())
-    second = witness.read() if any(r["status"] == "down" for r in rows) else {}          # the witnesses (a second probe on another network) are asked only while something is down
+    second = witness.read() if not standin and any(r["status"] == "down" for r in rows) else {}          # the witnesses (a second probe on another network) are asked only while something is down
     down_tcp: list[str] = []
     held: list[str] = []
     fell: list[tuple[str, str]] = []          # (name, why) of the configs that went down in this read: told together below
@@ -525,6 +532,11 @@ def _sync(settle: bool = True, fast: bool = False) -> list[str]:
             else:
                 meta.pop("witness", None)
 
+            if standin:
+                meta["standin"] = {"by": r.get("by", ""), "at": now}
+            else:
+                meta.pop("standin", None)
+
             old = c.status
             probe_test = int(r["checked_at"] or 0) or now // 30 * 30          # (a probe that sends no time of its test: one test per 30 s is assumed)
 
@@ -573,7 +585,7 @@ def _sync(settle: bool = True, fast: bool = False) -> list[str]:
                 db.add(ConfigSample(config_id=c.id, ts=now, up=r["status"] == "up", ping_ms=r["ping_ms"]))
 
         for name, c in by_name.items():
-            if name not in seen:
+            if name not in seen and not standin:          # a stand-in's list is only a copy: a config it does not name is not gone
                 emit(db, "warn", "configs", f"Config {name} is gone from the probe; removed from the list.", name)
                 db.delete(c)
 
@@ -590,6 +602,33 @@ def _sync(settle: bool = True, fast: bool = False) -> list[str]:
 
 
 _PROBE_DOWN = {"at": 0}
+_STANDIN = {"by": ""}          # (1.69.409) the witness that is read in place of the probes right now ("" = none): said once when it starts and once when it is over
+
+
+def _standin_rows(pending: set[str], why: str) -> list[dict]:
+    """No probe answers: what the second vantage says about the configs the panel has (`witness.standin`), or [] - then the read is skipped like before."""
+    with session() as db:
+        known = {c.name for c in db.scalars(select(Config))} - pending
+
+    rows = witness.standin(witness.read(), known, int(time.time()))
+    by = rows[0].get("by", "witness") if rows else ""
+
+    if by and _STANDIN["by"] != by:
+        with session() as db:
+            emit(db, "warn", "probe", f"{why.capitalize()}. The configs are tested from {by}, the second vantage, until it is back: only the tests it passes are written, nothing is added or removed.", "")
+
+    _STANDIN["by"] = by
+    return rows
+
+
+def _standin_over() -> None:
+    if _STANDIN["by"]:
+        log.info("the probe answers again: %s no longer stands in", _STANDIN["by"])
+
+        with session() as db:
+            emit(db, "ok", "probe", f"The probe answers again; {_STANDIN['by']} no longer stands in for it.", "")
+
+        _STANDIN["by"] = ""
 
 
 def emit_once_probe_down(db, why: str) -> None:

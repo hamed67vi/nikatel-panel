@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.409 - The configs are still tested while the probe's server is cut off: the second vantage stands in
+
+> به زبان ساده: وقتی سرور probe اصلی در ایران از دسترس خارج می‌شود، panel دیگر کور نمی‌ماند. test‌هایی که از سرور دوم رد می‌شوند ثبت می‌شوند تا نمودارها و صفحهٔ وضعیت مشتری‌ها خالی نمانند؛ قطعی‌ای که فقط آن سرور دیده حساب نمی‌شود، و با برگشتن probe اصلی همه چیز خودش به حالت قبل برمی‌گردد.
+> In short: while no probe answers, the tests the witness (the second probe on another network) PASSES are written into the history of the configs. Nothing is added to or removed from the list in that time, and the main probe takes over again by itself.
+
+The owner, 2026-12-24, with a picture of the public status page whose last seven hours were empty: the Iran server of the probe was cut off from abroad, so not one test was written and the panel did not see the configs at all, although a witness on another Iran server kept testing every one of them.
+
+- `configs._sync`: when `probe.health()` fails, the rows of `witness.read()` are used (`witness.standin`): only configs the panel already has, only tests that passed and are newer than `STANDIN_FRESH` (300 s). A config keeps `meta.standin = {by, at}` meanwhile.
+- A stand-in never adds a config and never removes one (its list is only a copy), and nothing is rescued (there is no second opinion then).
+- Only a test that passed is taken: a lone vantage on a busy server fails a few other configs at every look (three reads a minute apart named three different sets on the day this was built), so its failed test moves no status and writes no sample. A config it never gets through has no test for that time, which the status page shows as an empty cell.
+- One event when the stand-in starts and one when the main probe answers again; the log line every 15 seconds is gone while a stand-in answers.
+
+Tested: `tests/test_witness.py`.
+
 ## 1.69.408 - An L2TP account that ended two weeks ago is deleted by itself; the first page is called Overview
 
 > به زبان ساده: اشتراک L2TP که بیشتر از دو هفته از پایانش گذشته باشد، خودکار پاک می‌شود. قبل از هر پاک کردن یک بکاپ گرفته می‌شود و تا آن روز مشتری می‌تواند مثل قبل تمدید کند. اسم بخش اول منو هم از Dashboard به Overview عوض شد.

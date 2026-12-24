@@ -5,9 +5,10 @@ import time
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from nikatel.db import session
-from nikatel.models import Config
+from nikatel.models import Config, ConfigSample, Event
 from nikatel.services import configs, probe, witness
 from nikatel.services import settings as st
 
@@ -220,3 +221,60 @@ def test_install_as_witness_registers_it_beside_the_probe_not_as_a_standby(clien
     assert r.status_code == 200 and r.json()["role"] == "witness"
     assert [w["name"] for w in probe.witnesses()] == ["iran-b"] and st.get("probe")["standby"] == []
     assert [c["name"] for c in probe.candidates()] == ["primary"]
+
+
+def _dead():
+    raise RuntimeError("no probe answers (primary: timed out)")
+
+
+def test_standin_takes_only_known_fresh_rows_that_passed():
+    now = 1791576000
+    answers = {"A": _row("A", "up", now - 10), "B": _row("B", "down", now - 20), "OLD": _row("OLD", "up", now - witness.STANDIN_FRESH - 1), "NEW": _row("NEW", "up", now), "U": {**_row("U", "up", now), "status": "unknown"}}
+    assert [r["name"] for r in witness.standin(answers, {"A", "B", "OLD", "U"}, now)] == ["A"]          # not the failed test of a lone vantage, not the config the panel does not have, not the old test
+    assert witness.standin({}, {"A"}, now) == []
+
+
+def test_the_witness_stands_in_while_no_probe_answers(client, monkeypatch):
+    base = {"name": "TCP-1", "slug": "tcp-1", "port": 11000, "status": "up", "ping": 200}
+    two = {"ok": True, "configs": [base, {**base, "name": "TCP-2", "slug": "tcp-2", "port": 11001}]}
+    monkeypatch.setattr(probe, "health", fresh(two))
+    monkeypatch.setattr(witness, "read", lambda max_age=witness.READ_EVERY: {})
+    configs._sync()
+    monkeypatch.setattr(probe, "health", _dead)
+    configs._STANDIN["by"] = ""
+    configs._SAMPLED.clear()
+
+    with session() as db:
+        before = db.query(ConfigSample).count()
+
+    assert configs._sync() == []                                                             # no probe, no witness: skipped like before
+
+    with session() as db:
+        assert db.query(ConfigSample).count() == before
+
+    answers = {"TCP-1": _row("TCP-1", "up", int(time.time()), ping=310, by="far-iran"), "TCP-2": _row("TCP-2", "down", int(time.time()), by="far-iran"), "GHOST": _row("GHOST", "up", int(time.time()), by="far-iran")}
+    monkeypatch.setattr(witness, "read", lambda max_age=witness.READ_EVERY: answers)
+    configs._sync()
+
+    with session() as db:
+        rows = {c.name: c for c in db.scalars(select(Config))}
+        assert set(rows) == {"TCP-1", "TCP-2"}                                               # nothing added (GHOST), nothing removed
+        assert rows["TCP-1"].ping_ms == 310 and rows["TCP-1"].meta["standin"]["by"] == "far-iran" and "standin" not in (rows["TCP-2"].meta or {})
+        assert rows["TCP-2"].status == "up"                                                  # the lone vantage's failed test moves nothing
+        assert db.query(ConfigSample).count() == before + 1                                  # the history goes on for what it gets through
+        said = [e.text for e in db.scalars(select(Event)) if "second vantage" in e.text]
+
+    assert len(said) == 1
+    configs._sync()
+
+    with session() as db:
+        assert len([e for e in db.scalars(select(Event)) if "second vantage" in e.text]) == 1   # said once
+
+    monkeypatch.setattr(probe, "health", fresh(two))
+    configs._sync()
+
+    with session() as db:
+        assert "standin" not in (db.scalars(select(Config).where(Config.name == "TCP-1")).one().meta or {})
+        assert any("answers again" in e.text for e in db.scalars(select(Event)))
+
+    assert configs._STANDIN["by"] == ""
