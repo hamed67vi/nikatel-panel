@@ -1875,3 +1875,10 @@ def test_services_is_one_group_of_the_menu_with_pasarguard_l2tp_and_the_gaming_d
     # the rail, a phone and the old layout: the pages are items like the others and the head is not drawn
     assert '@media (max-width: 1180px) { nav#nav .nav-g[data-kind="pages"] .nav-sub { display: contents; } html body nav#nav .nav-g[data-kind="pages"] > .nav-gh > a { display: none !important; } }' in css
     assert 'document.querySelectorAll("#nav a[data-page]:not(.nav-off):not([hidden]):not([data-sub])")' in APP          # (the small search of the Dashboard lists pages, never the head of a group)
+
+
+def test_the_first_page_is_called_overview_in_the_menu_and_on_its_head():          # (1.69.408; the owner, 2026-12-24, with a picture of the menu item: "this one becomes Overview"; its address stays #dashboard)
+    web = Path(__file__).resolve().parents[1] / "nikatel" / "web"
+    html, js = (web / "index.html").read_text(encoding="utf-8"), (web / "app.js").read_text(encoding="utf-8")
+    assert "<span>Overview</span></a>" in html and '<h1 id="title">Overview</h1>' in html and ">Dashboard<" not in html
+    assert 'dashboard: ["Overview", ' in js and 'data-page="dashboard"' in html

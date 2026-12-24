@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.408 - An L2TP account that ended two weeks ago is deleted by itself; the first page is called Overview
+
+> به زبان ساده: اشتراک L2TP که بیشتر از دو هفته از پایانش گذشته باشد، خودکار پاک می‌شود. قبل از هر پاک کردن یک بکاپ گرفته می‌شود و تا آن روز مشتری می‌تواند مثل قبل تمدید کند. اسم بخش اول منو هم از Dashboard به Overview عوض شد.
+> In short: once an hour the L2TP accounts whose end is more than 14 days ago are deleted from the entry, after a backup. The first item of the menu, and the head of its page, say Overview instead of Dashboard. The page and its address are the same.
+
+The owner, 2026-12-24: the L2TP subscriptions whose end is more than two weeks ago are deleted by themselves. Only the end date counts: an account whose traffic is used up, or that is switched off, stays until its own end is two
+weeks ago. An account renewed in the meantime, one with a device connected and one with no end date stay. `sweep_days` in the settings `l2tp` is the number of days (0 = never). The shop bot closes its own rows (a job on the bot's
+server). Tested: `tests/test_l2tpsweep.py`.
+
+The owner, 2026-12-24, with a picture of the menu item: this one becomes Overview. Tested: `tests/test_web_menu.py`.
+
 ## 1.69.407 - A host with a random TLS name (SNI `*.name`) is watched on the SNI it always had
 
 - A host of a PasarGuard panel whose SNI is `*.name` gives every download of the subscription another TLS name. The group that follows the subscription keeps the SNI the probe already tests, like it keeps the address of a `*.name` host since 1.69.403: nothing is rewritten at every look.

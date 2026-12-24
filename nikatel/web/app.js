@@ -193,7 +193,7 @@ const state = {page: (p => p && !(LITE && LITE_OFF.has(p)) ? p : HOME)(localStor
 const PAGES = {};
 const INFO_GW = "Tunnels through your own configs, for when Iran is cut off from the world: the configs are shared by the ones that are alive, and a port on each chosen Iran server leads to each chosen foreign server and port.";
 const INFO = {
-  dashboard: ["Dashboard", "What needs attention right now, and what happened."],
+  dashboard: ["Overview", "What needs attention right now, and what happened."],
   nodes: ["Servers", "Your profiles - Iran servers, foreign servers and PasarGuard nodes - with their state and resources. Everything starts with Add profile; the servers the panel already has are picked there."],
   servers: ["Servers", "Every Iran and foreign server: reachable, load, memory, disk. Sampled every 2 minutes over SSH."],
   tunnels: ["Network", "The CDN records, every tunnel between an Iran server and a foreign server, the Tunnel Doctor that repairs them, and the outbound pool."],

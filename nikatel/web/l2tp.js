@@ -181,6 +181,10 @@ function l2Table(d) {
 
 /* (the owner, 2026-11-08, of the rows: "the tags - bot, Ended and the rest - go"; "the state of the subscription shows HERE (the light): connected green, expired red, offline grey"; "the Ends column writes only the days left") */
 const L2_WHY = {over: "The traffic is used up: it cannot connect", expired: "The time is over: it cannot connect", disabled: "Switched off: it cannot connect"};
+const l2SweepNote = a => {          // (1.69.408: an ended account is deleted by itself after `sweep_days`)
+  const n = +(l2.d && l2.d.conf && l2.d.conf.sweep_days) || 0;
+  return n && a.days_left != null && a.days_left <= 0 ? ` · deleted by itself ${n} days after its end` : "";
+};
 function l2Row(a) {
   const ended = a.days_left != null && a.days_left <= 0, left = a.days_left == null ? "no end" : ended ? "ended" : a.days_left < 1 ? "under a day" : l2Plural(Math.floor(a.days_left), "day");
   const u = esc(a.user), pct = a.quota ? Math.min(100, Math.round(100 * a.used / a.quota)) : 0, tone = !a.quota ? "" : a.over ? "bad" : pct >= 80 ? "warn" : "ok";
@@ -191,7 +195,7 @@ function l2Row(a) {
     <span class="${a.online ? "l2-on" : ""}"${a.since && a.online ? ` title="${esc("Connected " + l2Since(a.since))}"` : ""}>${a.online}<i class="mut"> / ${a.limit}</i></span>
     <span>${a.down || a.up ? `${l2Mb(a.down)}<i class="mut"> / ${l2Mb(a.up)}</i>` : `<span class="mut">no limit</span>`}</span>
     <span class="l2-tf" title="${esc(`download ${l2B(a.tx)} · upload ${l2B(a.rx)}${a.over ? " · the traffic is used up" : ""}`)}">${traffic}</span>
-    <span class="${ended ? "l2-ended" : l2Soon(a) ? "l2-soon" : ""}" title="${a.expires ? esc("Ends " + when(a.expires)) : "No end date"}">${left}</span>
+    <span class="${ended ? "l2-ended" : l2Soon(a) ? "l2-soon" : ""}" title="${a.expires ? esc((ended ? "Ended " : "Ends ") + when(a.expires) + l2SweepNote(a)) : "No end date"}">${left}</span>
     <span class="l2-acts"><span class="l2-seg"><button type="button" title="The message to send the customer" onclick="l2Details('${u}')">Details</button><button type="button" title="Add days" onclick="l2Renew('${u}')">Renew</button><button type="button" title="Devices, speed, traffic, end date, password, on or off" onclick="l2EditOpen('${u}')">Edit</button></span><button type="button" class="l2-ico${a.online ? "" : " idle"}" title="${a.online ? `Disconnect the ${l2Plural(a.online, "device")} connected now (they can connect again)` : "Nobody is connected now. Press it anyway to cut a device that connected a moment ago"}" aria-label="Disconnect" onclick="l2Kick('${u}')">${L2_ICO.out}</button><button type="button" class="l2-ico l2-del" title="Delete the account" aria-label="Delete" onclick="l2Del('${u}', ${a.bot ? 1 : 0})">${L2_ICO.bin}</button></span></div>`;
 }
 
