@@ -19,7 +19,8 @@ def down(name="AI-2", for_s=600):
 
 
 def test_a_config_is_acted_on_only_after_it_was_down_long_enough_and_everything_around_it_is_up():
-    assert warpwatch.decide([down(for_s=180)], PLACED, {}, NOW) == ({}, [], {})                              # three minutes: a lost test, nothing to say
+    assert warpwatch.decide([down(for_s=100)], PLACED, {}, NOW) == ({}, [], {})                              # under two minutes: a lost test, nothing to say (1.69.404: it was four)
+    assert warpwatch.decide([down(for_s=130)], PLACED, {}, NOW) == ({"1:11": ["AI-2"]}, [], {})
     assert warpwatch.decide([down(for_s=480)], PLACED, {}, NOW) == ({"1:11": ["AI-2"]}, [], {})
     assert warpwatch.is_ai("AI-1") and warpwatch.is_ai("ai-2") and warpwatch.is_ai("AI2") and not warpwatch.is_ai("TCP-1") and not warpwatch.is_ai("Maintain") and not warpwatch.is_ai("Cloud-3")
 
@@ -130,7 +131,7 @@ def test_an_ai_config_down_for_ten_minutes_gets_its_node_reconnected_once(client
 
 def test_nothing_happens_for_a_short_outage_a_read_only_panel_or_a_switch_that_is_off(client, watch, monkeypatch):
     with session() as db:
-        db.query(Config).filter(Config.name == "AI-2").one().status_since = int(time.time()) - 120
+        db.query(Config).filter(Config.name == "AI-2").one().status_since = int(time.time()) - 60
 
     warpwatch.run()
     assert watch == []
@@ -389,3 +390,78 @@ def test_a_panel_that_refuses_the_core_is_not_asked_again_and_again(client, watc
     st.put("warpwatch", {"done": {"1:11": [int(time.time()) - 20000, int(time.time()) - 12000, int(time.time()) - 1000]}})
     warpwatch.run()
     assert watch == [(1, 11), (1, 11)]                                                          # the gap holds: this minute it is a plain reconnect again, no second try of the core
+
+
+# ------------------------------------------------------------------ the users ride another AI server when the reconnect did not help (1.69.404)
+def test_the_users_ride_another_ai_server_only_after_a_reconnect_of_this_outage_did_not_help():
+    d = [down(for_s=400)]
+    due = warpwatch.away_due
+    assert due(d, PLACED, {}, NOW) == []                                                                    # no reconnect yet: the cure first
+    assert due(d, PLACED, {"1:11": [NOW - 30]}, NOW) == []                                                  # thirty seconds ago: it gets its time
+    assert due(d, PLACED, {"1:11": [NOW - 100]}, NOW) == ["AI-2"]
+    assert due(d, PLACED, {"1:11": [NOW - 5000, NOW - 450]}, NOW) == []                                     # the reconnects of an OLDER outage say nothing of this one
+    assert due(d, PLACED, {"1:11": [NOW - 100]}, NOW, {"AI-2": {"at": NOW - 600}}) == []                    # they ride already
+    assert due(d, PLACED, {"1:11": [NOW - 100]}, NOW, {"AI-2": {"at": NOW - warpwatch.AWAY_HOLD - 1}}) == ["AI-2"]          # the half hour is over and the node is still stuck
+    assert due(d, {"AI-2": {**PLACED["AI-2"], "tunnel_state": "down"}}, {"1:11": [NOW - 100]}, NOW) == [] and due(d, {}, {"1:11": [NOW - 100]}, NOW) == []
+    assert due(d, {"AI-2": {**PLACED["AI-2"], "node_status": "connecting"}}, {"1:11": [NOW - 100]}, NOW) == []
+
+
+def test_a_reconnect_that_did_not_help_puts_the_users_on_another_ai_server_and_nothing_is_called_back_while_they_ride(client, watch, monkeypatch):
+    """1.69.404 - 2026-12-23: AI-1 was down for 74 minutes through fourteen reconnects of its node."""
+    rides = []
+    monkeypatch.setattr(warpwatch, "_ride", lambda name, w, meta: rides.append((name, meta.get("port"))) or "de3-xyz01")
+    warpwatch.run()
+    assert watch == [(1, 11)] and rides == []                                                               # the reconnect first
+    st.put("warpwatch", {"done": {"1:11": [int(time.time()) - warpwatch.AWAY_AFTER - 5]}})
+    warpwatch.run()
+    assert rides == [("AI-2", 1830)] and watch == [(1, 11)]                                                 # still down a minute and a half later: the users ride, the node is not restarted again yet
+    c = st.get("warpwatch")
+    assert c["away"]["AI-2"]["by"] == "de3-xyz01" and "ride de3-xyz01 meanwhile" in c["flags"]["AI-2"]["why"]
+    assert any("its users ride the AI inbound of another server (de3-xyz01)" in t for t in events(client))
+    warpwatch.run()
+    assert rides == [("AI-2", 1830)]                                                                        # once in the half hour
+
+    with session() as db:                                                                                   # it looks up now - through the other server
+        cfg = db.query(Config).filter(Config.name == "AI-2").one()
+        cfg.status, cfg.status_since = "up", int(time.time()) - 700
+
+    warpwatch.run()
+    assert "AI-2" in st.get("warpwatch")["flags"] and not any("is back up" in t for t in events(client))   # nothing is called cured while they ride
+    st.put("warpwatch", {"away": {"AI-2": {"at": int(time.time()) - warpwatch.AWAY_HOLD - warpwatch.BACK_FOR - 5, "by": "de3-xyz01"}}})
+    warpwatch.run()
+    assert "AI-2" not in st.get("warpwatch")["flags"] and any("AI-2 is back up" in t for t in events(client))          # the port is home again and the config stays up: now it is
+
+
+def test_the_ride_takes_the_one_port_of_the_ai_config_to_a_tunnel_that_carries_the_same_inbound(client, monkeypatch):
+    from nikatel.services import actions, detour
+
+    put = []
+    monkeypatch.setattr(detour, "put_far", lambda sid, target, pairs, tunnel, hold: put.append((sid, target["name"], dict(pairs), tunnel, hold)) or (sorted(pairs), ""))
+    monkeypatch.setattr(actions, "doctor_mode", lambda: "move")
+    now = int(time.time())
+
+    with session() as db:
+        a, x = Server(name="abc01", host="203.0.113.5", role="iran", online=True), Server(name="xyz01", host="203.0.113.9", role="iran", online=True)
+        us, de = Server(name="US", host="198.51.100.3", role="foreign", online=True), Server(name="DE3", host="198.51.100.4", role="foreign", online=True)
+        db.add_all([a, x, us, de])
+        db.flush()
+        t1 = Tunnel(name="us-abc01", type="backhaul", transport="tcpmux", iran_server_id=a.id, foreign_server_id=us.id, state="up", state_since=now - 5000, created_at=now - 90_000, forwarded_ports=[1818, 1830],
+                    record={"port_mapping": "1818,1830"})
+        t2 = Tunnel(name="de3-xyz01", type="backhaul", transport="tcpmux", iran_server_id=x.id, foreign_server_id=de.id, state="up", state_since=now - 5000, created_at=now - 90_000, forwarded_ports=[8075, 1830],
+                    record={"port_mapping": "8075,1830"})
+        db.add_all([t1, t2])
+        db.flush()
+        tid, aid = t1.id, a.id
+
+    w = {**PLACED["AI-2"], "node_name": "US", "tunnel_id": tid}
+    assert warpwatch._ride("AI-2", w, {"port": 4444}) == "" and warpwatch._ride("AI-2", {**w, "tunnel_id": 987654}, {"port": 1830}) == "" and put == []          # not a port of that tunnel / no such tunnel
+    st.put("twin", {"other": False})
+    assert warpwatch._ride("AI-2", w, {"port": 1830}) == "" and put == []                                   # the owner did not allow another location
+    st.put("twin", {"other": True})
+    assert warpwatch._ride("AI-2", w, {"port": 1830}) == "de3-xyz01"
+    assert put == [(aid, "xyz01", {1830: 1830}, "de3-xyz01", warpwatch.AWAY_HOLD)]                          # the AI port alone: 1818 is fine where it is
+    use = st.get("twin")["use"]["us-abc01"]
+    assert use["ports"] == [1830] and use["left"] == [] and use["quiet"] is True and use["away"] is True
+    text = next(e["text"] for e in client.get("/api/events?domain=tunnels").json()["events"] if e["text"].startswith("Twin: us-abc01"))
+    assert "carries, but the WARP session of its node US is stuck and a reconnect did not cure it (AI-2) - its users (port 1830) are carried on inside Iran to de3-xyz01" in text
+    assert warpwatch._ride("AI-2", w, {"port": 1830}) == "" and len(put) == 1                               # they ride already

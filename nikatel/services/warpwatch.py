@@ -13,6 +13,12 @@ A config the watch keeps working on carries a FLAG (settings `warpwatch`.flags, 
 watched" (it cannot be placed on a node). One `warn` event a day says when the cure does not hold (CHRONIC reconnects of one node in 24 hours). A config that is up for BACK_FOR seconds drops its flag and an `info` event says it recovered.
 The same goes for a config that keeps going up and down (1.69.229): on the afternoon of 2026-11-05 AI-2 passed only 6-8 % of its tests from 17:00 but an odd good test reset the seven minutes every time, so nothing happened until 17:53. Now
 an AI config also counts as down when at most FLAP_UP_MAX of its samples of the last FLAP_WINDOW seconds are up (at least FLAP_MIN_ROWS samples, and not when the three newest are all up: it just came back).
+Since 1.69.404 (the owner, 2026-12-24: no cut for a customer; the AI configs were asked for by name) two things. The first reconnect comes after DOWN_FOR = 2 minutes, not 4: two weeks of the panel's
+own events (to 2026-12-24) hold 58 outages of the two AI configs; 43 were over within a minute, 8 within two, and of the 7 that lasted two minutes or more 5 lasted longer than four - a reconnect at ONE
+minute would have restarted a node eight times for nothing (a few seconds for everybody on it), at two minutes twice. And a reconnect that does not help no longer leaves the users down until the next one:
+when the config is still down AWAY_AFTER seconds after a reconnect made for THIS outage, the users of its port ride the same AI inbound of another server for AWAY_HOLD seconds (`_ride`: `twin.carry` of that
+one port, quiet; only with the owner's yes to another location, `twin.other`) while the watch goes on - on 2026-12-23 AI-1 was down for 74 minutes through fourteen reconnects. While they ride, the config
+looks up (through the other server): no "is back" is said for that time; when the port goes back and the node is still stuck, the config goes down again and the round starts again.
 The placement (config -> tunnel -> foreign server -> PasarGuard node) is the one `purpose` uses; nothing is guessed: a config that cannot be placed on exactly one node is not touched (and is flagged "not watched"). `decide` is pure and tested."""
 from __future__ import annotations
 
@@ -34,7 +40,9 @@ from .events import emit
 
 log = get_logger("warpwatch")
 EVERY = 60
-DOWN_FOR = 240            # seconds an AI config is down (as the monitor shows it) before its node is touched
+DOWN_FOR = 120            # seconds an AI config is down (as the monitor shows it: two tests agreed) before its node is touched (1.69.404: it was 240 - see the module text for the count)
+AWAY_AFTER = 90           # (1.69.404) the config is still down this long after a reconnect made for this outage: its users ride the AI inbound of another server meanwhile
+AWAY_HOLD = 1800          # (1.69.404) ... for this long; then their port goes back, and a node that is still stuck shows again
 COOLDOWN = 360            # seconds one node waits after a reconnect (or a move) before it is touched again; NO cap per day
 SWITCH_AFTER = 3          # reconnects of one node within SWITCH_WINDOW that did not hold: the next step is a move to another WARP account
 SWITCH_WINDOW = 21600     # six hours
@@ -112,6 +120,56 @@ def decide(down: list[dict], where: dict[str, dict], done: dict[str, list[int]],
     return todo, held, moves
 
 
+def away_due(down: list[dict], where: dict[str, dict], done: dict[str, list[int]], now: int, away: dict[str, dict] | None = None) -> list[str]:
+    """Pure (1.69.404): the AI configs whose users should ride another AI server now - down, placed on a node that is connected, the tunnel not down, the node reconnected AFTER this outage began and
+    AWAY_AFTER seconds ago at least (it had its chance and did not help), and not riding already (`away`: {config: {"at"}})."""
+    out = []
+
+    for d in down:
+        w = where.get(d["name"])
+
+        if not w or w.get("node_status") != "connected" or w.get("tunnel_state") == "down":
+            continue
+
+        last = max((int(t) for t in done.get(w["key"], [])), default=0)
+
+        if last >= int(d.get("since") or now) and now - last >= AWAY_AFTER and now - int(((away or {}).get(d["name"]) or {}).get("at") or 0) >= AWAY_HOLD:
+            out.append(d["name"])
+
+    return out
+
+
+def _ride(name: str, w: dict, meta: dict) -> str:
+    """(1.69.404) The users of the port of this AI config ride the same inbound of another server for AWAY_HOLD seconds (the detour's rules on their own Iran server; `twin.carry`, quiet). Returns the
+    tunnel that carries them, "" when none can or the owner did not allow another location. Never raises."""
+    try:
+        from . import actions, twin
+
+        conf = twin._conf()
+        port = int(meta.get("port") or 0)
+
+        if not conf.get("on", True) or not twin.other_ok(conf) or actions.doctor_mode() == "off" or not port:
+            return ""
+
+        views = twin._views()
+        p = next((v for v in views if v["id"] == w.get("tunnel_id")), None)
+
+        if p is None or p["protected"] or p["name"] in (conf.get("use") or {}) or port not in twin.foreign_map(p["mapping"]):
+            return ""
+
+        mine = {**p, "mapping": f"{port}:{twin.foreign_map(p['mapping'])[port]}"}          # (this port alone: the other configs of the tunnel are fine where they are)
+        found = twin.pick_twin(mine, views, int(time.time()), other=True)
+
+        if not found:
+            return ""
+
+        head = f"carries, but the WARP session of its node {w.get('node_name') or '?'} is stuck and a reconnect did not cure it ({name})"
+        return found[0]["name"] if twin.carry(mine, found[0], found[1], "", conf, hold=AWAY_HOLD, quiet=True, head=head) else ""
+    except Exception:
+        log.exception("warp watch: the ride of %s", name)
+        return ""
+
+
 def flag_of(state: str, why: str, w: dict | None, mine: list[int], since: int) -> dict:
     """Pure. The flag of one config for the Doctor page: state, the node's name, since when it is down, the reconnects of the last 24 hours (`tries`; `max` is 0: there is no cap), when the last one was, when the next one is allowed (0: none is planned), and the sentence `why`."""
     last = max(mine) if mine else 0
@@ -153,7 +211,8 @@ def _where(cfgs: list[dict]) -> dict[str, dict]:
 
         if len(hits) == 1:
             pid, n = hits[0]
-            out[name] = {"key": f"{pid}:{n['id']}", "panel_id": pid, "node_id": n["id"], "node_name": str(n.get("name", "")), "node_status": str(n.get("status", "")).lower(), "tunnel_state": state}
+            out[name] = {"key": f"{pid}:{n['id']}", "panel_id": pid, "node_id": n["id"], "node_name": str(n.get("name", "")), "node_status": str(n.get("status", "")).lower(), "tunnel_state": state,
+                         "tunnel_id": w["tunnel"]}
 
     return out
 
@@ -291,7 +350,10 @@ def run() -> None:
     flags = {k: dict(v) for k, v in old.items() if k in names}          # (a config that was deleted or switched off takes its flag with it)
     dirty = len(flags) != len(old)
 
-    for name in [n for n in flags if n in stable]:          # it has stayed up: the flag goes, and an event says so
+    gone = {k: dict(v) for k, v in (conf.get("away") or {}).items() if k in names and now - int(v.get("at") or 0) < 86400}          # (1.69.404) the configs whose users ride another AI server
+    riding = {k for k, v in gone.items() if now - int(v.get("at") or 0) < AWAY_HOLD + BACK_FOR}                                   # ... and look up through it: nothing is said of "back" yet
+
+    for name in [n for n in flags if n in stable and n not in riding]:          # it has stayed up: the flag goes, and an event says so
         f = flags.pop(name)
         told.pop(name, None)
         dirty = True
@@ -367,6 +429,18 @@ def run() -> None:
         with session() as db:
             emit(db, "warn", "configs", f"{', '.join(names_)} {lead} while its tunnel and its node are up: the WARP session of the node's Xray is probably stuck. Node {w['node_name']} reconnected (a few seconds of its connections).", names_[0])
 
+    for name in away_due(down, where, done, now, gone):          # (1.69.404) the reconnect of this outage did not help: the users ride the same AI inbound of another server while the watch goes on
+        w = where.get(name) or {}
+        by = _ride(name, w, next((d.get("meta") or {} for d in down if d["name"] == name), {}))
+
+        if by:
+            gone[name] = {"at": now, "by": by}
+            states[name] = ("working", f"its users ride {by} meanwhile")
+
+            with session() as db:
+                emit(db, "warn", "configs", f"{name} is still down {AWAY_AFTER}+ s after its node {w.get('node_name') or '?'} was reconnected: its users ride the AI inbound of another server ({by}) for {AWAY_HOLD // 60} "
+                                            "minutes while the watch goes on - they stay connected, with the address of that server.", name)
+
     for d in down:
         got = states.get(d["name"])
 
@@ -384,4 +458,4 @@ def run() -> None:
                 emit(db, "warn", "configs", f"The cure of {d['name']} does not hold: its node {w.get('node_name') or '?'} was reconnected {len(mine)} times in the last 24 hours and the config keeps going down. The WARP session of that node's Xray keeps breaking - "
                                             "the watch carries on (a reconnect every " f"{COOLDOWN // 60} minutes while it is down, a move to another WARP account when the reconnects do not hold), but the cause wants a real fix: look at the WARP account and the node's Xray.", d["name"])
 
-    st.put("warpwatch", {"done": done, "told": told, "flags": flags, "moved": moved})
+    st.put("warpwatch", {"done": done, "told": told, "flags": flags, "moved": moved, "away": gone})

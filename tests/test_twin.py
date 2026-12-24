@@ -323,3 +323,15 @@ def test_a_carrier_that_dies_hands_the_users_on_and_a_carry_nobody_can_take_back
     twin.run()
     assert ended == [(w.ids["abc01"], "de1-abc01")] and st.get("twin")["use"] == {} and "tr3-abc01" not in tun.HANDED
     assert any("tr3-abc01 is not on abc01 any more" in x for x in w.events()) and len(w.told) == 2       # an event, not a notice
+
+
+def test_a_quiet_carry_does_not_stand_in_the_way_when_the_server_really_goes_off(monkeypatch):
+    """1.69.404 - the three minutes of an update (or the ride of one AI port) carry a tunnel that is UP; when its server then goes off, the real carry takes all its ports and the owner is told."""
+    w = World(monkeypatch)
+    assert twin.drain(w.ids["TR3"], "the node TR3 is updated") == ["tr3-abc01"] and st.get("twin")["use"]["tr3-abc01"]["quiet"] is True
+    w.set("down", 60, TR3=False)
+    twin.run()
+    assert len(w.put) == 1 and w.told == []                                                              # a minute: the quiet carry serves them
+    w.set("down", 200, TR3=False)
+    twin.run()
+    assert len(w.put) == 2 and w.put[1]["hold"] == twin.HOLD and st.get("twin")["use"]["tr3-abc01"]["quiet"] is False and len(w.told) == 1 and "is cut (down for" in w.told[0]

@@ -58,6 +58,7 @@ MIGRATIONS: list[tuple[int, str, list[str] | Callable[[Session], None]]] = [
     (24, "field_runs table (created by create_all)", []),
     (25, "events: outcome / detail / actor / op columns - the permanent log (failed and unfinished operations, errors, who did it)", lambda db: _events_log_columns(db)),
     (26, "settings_rev: the database counts every change of a settings document (a trigger), so a parsed document can be kept until it really changes", lambda db: _settings_rev(db)),
+    (27, "watch_hours, watch_cuts tables - the meter of the watchdogs (created by create_all)", []),
 ]
 
 

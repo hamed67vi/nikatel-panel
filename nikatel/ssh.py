@@ -2838,6 +2838,7 @@ echo "GHOSTS_RESET $n"
     "watch_state": (r"""cat /run/nikatel-watch/state 2>/dev/null
 echo "A $(systemctl is-active nikatel-watch.service 2>/dev/null || true)"
 tail -n 30 /run/nikatel-watch/events 2>/dev/null
+tail -n 120 /run/nikatel-watch/runs 2>/dev/null
 true
 """, {}),
     "watch_remove": (r"""systemctl disable --now nikatel-watch.service >/dev/null 2>&1 || true

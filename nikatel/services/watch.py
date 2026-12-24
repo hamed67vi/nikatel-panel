@@ -15,6 +15,12 @@ What the panel does (the job, every 30 s, only for the servers the owner chose -
 were put on a standby by hand, by a swap or by a replacement is marked "hands off"), installs the script and the unit when they changed, reads the watchdog's state and its events, and ADOPTS a takeover the
 watchdog made: `farstandby.takeover` writes the same rules again (nothing changes on the server), so the route is in the panel's books, the owner is told once, and the way back is the detour's as always.
 
+The METER (1.69.404; the owner, 2026-12-24, wants an uptime of 99.99 % - and the panel's own history holds one test of a config every two minutes, which cannot show it). The watchdog looks through every
+tunnel every three seconds anyway: it counts its looks (`M <tunnel> <looks>` in its state) and writes every cut that is over into `runs` (`R <start> <tunnel> <end> <failed looks> <seconds the users FELT>
+<who carried them>`: felt = until this script or the panel carried the users' port on; the rest of the cut they were served). The panel adds the looks to the hour (`watch_hours`) and keeps every cut once
+(`watch_cuts`); `meter()` / `GET /api/watch/meter?hours=` gives for every tunnel the share of the time it carried and the share its users were served, to three decimals. It measures the way from the Iran
+server to the foreign one - not the customer's own line to the Iran server, and not what lies behind the foreign server.
+
 Pure and tested: `conf_text`, `parse_state`; the script is tested against a fake curl and a fake iptables. `GET /api/watch` shows it, `PUT /api/watch {"on", "servers"}` chooses the servers."""
 from __future__ import annotations
 
@@ -23,7 +29,7 @@ import hashlib
 import threading
 import time
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from .. import jobs
 from ..config import get_settings
@@ -73,6 +79,7 @@ ipt() { iptables $W "$@"; }
 get() { cat "$RUN/$1.$2" 2>/dev/null; }
 put() { printf '%s' "$3" > "$RUN/$1.$2"; }
 event() { echo "E $(date +%s) $*" >> "$RUN/events"; tail -n 200 "$RUN/events" > "$RUN/events.t" 2>/dev/null && mv -f "$RUN/events.t" "$RUN/events"; logger -t nikatel-watch "$*" 2>/dev/null || true; }
+ran() { echo "R $*" >> "$RUN/runs"; tail -n 300 "$RUN/runs" > "$RUN/runs.t" 2>/dev/null && mv -f "$RUN/runs.t" "$RUN/runs"; }      # (the meter) ran <start> <tunnel> <end> <failed looks> <seconds felt> <who carried the users>
 
 probe() {      # probe <host> <port>: 0 when DATA comes back - an HTTP answer or a finished TLS handshake (both asked at once: TMO seconds at the most)
   pf="$RUN/.probe"
@@ -156,20 +163,26 @@ round() {
     if [ -n "$held" ] && ! ipt -t nat -S NKDET_PRE 2>/dev/null | grep -q -- "--dport $pp "; then      # (1.69.400) its rules are gone - the panel gave the port back, or a reboot: the tunnel is not carried any more, whatever this script remembers
       rm -f "$RUN/$name.held" "$RUN/$name.kind"; held=""; kind=""; put "$name" lost "$t"
     fi
+    mr=$(get "$name" rounds); mr=$(( ${mr:-0} + 1 )); put "$name" rounds "$mr"; echo "M $name $mr" >> "$RUN/state.t"      # (the meter) every look is counted
     if probe 127.0.0.1 "$pp"; then
+      n=$(get "$name" fails)
+      if [ "${n:-0}" -gt 0 ]; then      # (the meter) a cut is over: written down once, with the seconds its users felt - until somebody carried their port on
+        first=$(get "$name" first); first=${first:-$t}; fe=$(get "$name" fe); ran "$first" "$name" "$t" "$n" "$(( ${fe:-$t} - first ))" "${kind:--}"; put "$name" fe ""
+      fi
       put "$name" fails 0; oks=$(get "$name" oks)
       if [ -z "$oks" ]; then oks=$t; put "$name" oks "$t"; fi
       if [ -n "$held" ] && [ $(( t - oks )) -ge "$HOLD" ]; then all_off "$map" "$warm"; rm -f "$RUN/$name.held" "$RUN/$name.kind"; event "$name gave $(( t - held )) 0 ${kind:-far}"; held=""; kind=""; fi
       echo "W $name ok 0 ${held:-0} $pp ${kind:--}" >> "$RUN/state.t"
     else
       n=$(get "$name" fails); n=$(( ${n:-0} + 1 )); put "$name" fails "$n"; put "$name" oks ""
-      if [ "$n" = 1 ]; then put "$name" first "$t"; fi
+      if [ "$n" = 1 ]; then put "$name" first "$t"; put "$name" fe ""; fi
+      if [ -z "$(get "$name" fe)" ] && ipt -t nat -S NKDET_PRE 2>/dev/null | grep -q -- "--dport $pp "; then put "$name" fe "$t"; fi      # (the meter) the port is carried on - by this script earlier or by the panel: from here the cut is not felt
       if [ -z "$held" ] && [ "$n" -ge "$FAILS" ]; then
         first=$(get "$name" first)
         if probe "$h" "$q" && rules_on "$map"; then      # the standby on the OTHER Iran server first
-          put "$name" held "$t"; put "$name" kind far; held=$t; kind=far; event "$name took $n $(( t - ${first:-$t} )) $h"
+          put "$name" held "$t"; put "$name" kind far; put "$name" fe "$t"; held=$t; kind=far; event "$name took $n $(( t - ${first:-$t} )) $h"
         elif [ -n "$ws" ] && probe 127.0.0.1 "$ws" && warm_on "$warm"; then      # it does not answer: the standby of another TYPE on this server, when THAT carries
-          put "$name" held "$t"; put "$name" kind warm; held=$t; kind=warm; event "$name tookwarm $n $(( t - ${first:-$t} )) $ws"
+          put "$name" held "$t"; put "$name" kind warm; put "$name" fe "$t"; held=$t; kind=warm; event "$name tookwarm $n $(( t - ${first:-$t} )) $ws"
         else
           lastd=$(get "$name" fardead)
           if [ $(( t - ${lastd:-0} )) -ge 300 ]; then put "$name" fardead "$t"; event "$name nopath $n 0 $h"; fi
@@ -220,8 +233,9 @@ def conf_text(rows: list[dict]) -> str:
 
 
 def parse_state(out: str) -> dict:
-    """Pure: the answer of `watch_state` -> {"active", "at" (when the watchdog last finished a round), "tunnels": {name: {"state", "fails", "held", "port"}}, "events": [{"ts", "tunnel", "kind", "a", "b", "c"}]}."""
-    res: dict = {"active": "", "at": 0, "tunnels": {}, "events": []}
+    """Pure: the answer of `watch_state` -> {"active", "at" (when the watchdog last finished a round), "tunnels": {name: {"state", "fails", "held", "port"}}, "events": [{"ts", "tunnel", "kind", "a", "b", "c"}],
+    "rounds": {name: looks counted so far}, "cuts": [{"ts", "tunnel", "secs", "looks", "felt", "via"}] (1.69.404, the meter)}."""
+    res: dict = {"active": "", "at": 0, "tunnels": {}, "events": [], "rounds": {}, "cuts": []}
 
     for ln in str(out or "").splitlines():
         p = ln.split()
@@ -233,6 +247,11 @@ def parse_state(out: str) -> dict:
                 res["at"] = int(p[1])
             elif len(p) >= 6 and p[0] == "W":
                 res["tunnels"][p[1]] = {"state": p[2], "fails": int(p[3]), "held": int(p[4]), "port": int(p[5]), "via": p[6] if len(p) > 6 and p[6] != "-" else ""}
+            elif len(p) >= 3 and p[0] == "M":
+                res["rounds"][p[1]] = int(p[2])
+            elif len(p) >= 6 and p[0] == "R":
+                secs = max(0, int(p[3]) - int(p[1]))
+                res["cuts"].append({"ts": int(p[1]), "tunnel": p[2], "secs": secs, "looks": int(p[4]), "felt": max(0, min(secs, int(p[5]))), "via": p[6] if len(p) > 6 and p[6] != "-" else ""})
             elif len(p) >= 4 and p[0] == "E":
                 res["events"].append({"ts": int(p[1]), "tunnel": p[2], "kind": p[3], "a": p[4] if len(p) > 4 else "", "b": p[5] if len(p) > 5 else "", "c": p[6] if len(p) > 6 else ""})
         except ValueError:
@@ -400,6 +419,87 @@ def _told(s: dict, ev: dict, views: dict) -> None:
             emit(db, "warn", "tunnels", f"Watchdog on {s['name']}: nothing passes through {name} ({ev['a']} failed requests) and {what}.", name)
 
 
+_UP_HOUR = text("INSERT INTO watch_hours (tunnel, hour, rounds) VALUES (:t, :h, :n) ON CONFLICT(tunnel, hour) DO UPDATE SET rounds = rounds + excluded.rounds")
+_IN_CUT = text("INSERT OR IGNORE INTO watch_cuts (tunnel, ts, server, secs, looks, felt, via) VALUES (:t, :ts, :s, :secs, :looks, :felt, :via)")
+_ROUNDS: dict[tuple[int, str], int] = {}          # the count of looks the read before saw (the first read after a start of the panel only sets the mark)
+_PRUNED = [0.0]
+KEEP_DAYS = 35
+
+
+def _meter(s: dict, got: dict) -> None:
+    """(1.69.404) The meter: the looks since the read before go into the hour; a cut that is over becomes a row, once (tunnel + start)."""
+    now = int(time.time())
+    hours, cuts = [], [{"t": c["tunnel"], "ts": c["ts"], "s": s["name"], "secs": c["secs"], "looks": c["looks"], "felt": c["felt"], "via": c["via"] or ("panel" if c["felt"] < c["secs"] else "")} for c in got.get("cuts") or []]
+
+    for name, n in (got.get("rounds") or {}).items():
+        key = (int(s["id"]), name)
+        had = _ROUNDS.get(key)
+        _ROUNDS[key] = int(n)
+        add = 0 if had is None else int(n) - had if int(n) >= had else int(n)          # (a count that fell: the server was rebooted and counts from one again)
+
+        if add > 0:
+            hours.append({"t": name, "h": now - now % 3600, "n": add})
+
+    if hours or cuts:
+        with session() as db:
+            if hours:
+                db.execute(_UP_HOUR, hours)
+
+            if cuts:
+                db.execute(_IN_CUT, cuts)
+
+    if now - _PRUNED[0] > 3600:
+        _PRUNED[0] = float(now)
+
+        with session() as db:
+            db.execute(text("DELETE FROM watch_hours WHERE hour < :c"), {"c": now - KEEP_DAYS * 86400})
+            db.execute(text("DELETE FROM watch_cuts WHERE ts < :c"), {"c": now - KEEP_DAYS * 86400})
+
+
+def meter(hours: int = 24) -> dict:
+    """(1.69.404) What the watchdogs measured in the last `hours` (1 .. 35 days): for every tunnel the hours it was watched, its cuts, the seconds it did not carry and the seconds its users FELT (until their
+    port was carried on), `carried` / `served` = the share of the watched time in percent, three decimals; `blips` = cuts of one or two failed looks; the twenty longest cuts; the same for all together.
+    A tunnel that is failing right now is in `open` (its cut is written down when it is over)."""
+    hours = max(1, min(KEEP_DAYS * 24, int(hours)))
+    now = int(time.time())
+    lo = now - hours * 3600
+
+    with session() as db:
+        hrs = db.execute(text("SELECT tunnel, hour, rounds FROM watch_hours WHERE hour > :lo"), {"lo": lo - 3600}).all()
+        cuts = db.execute(text("SELECT tunnel, ts, server, secs, looks, felt, via FROM watch_cuts WHERE ts >= :lo ORDER BY ts"), {"lo": lo}).all()
+
+    per: dict[str, dict] = {}
+
+    for name, hour, rounds in hrs:
+        r = per.setdefault(name, {"tunnel": name, "server": "", "looks": 0, "watched": 0, "cuts": 0, "blips": 0, "down_s": 0, "felt_s": 0, "longest_s": 0})
+        r["looks"] += int(rounds or 0)
+        r["watched"] += max(0, min(int(hour) + 3600, now) - max(int(hour), lo))
+
+    for name, _ts, server, secs, looks, felt, _via in cuts:
+        r = per.setdefault(name, {"tunnel": name, "server": "", "looks": 0, "watched": 0, "cuts": 0, "blips": 0, "down_s": 0, "felt_s": 0, "longest_s": 0})
+        r.update({"server": server or r["server"], "cuts": r["cuts"] + 1, "blips": r["blips"] + (1 if int(looks or 0) <= 2 else 0), "down_s": r["down_s"] + int(secs or 0), "felt_s": r["felt_s"] + int(felt or 0),
+                  "longest_s": max(r["longest_s"], int(secs or 0))})
+
+    def share(bad: int, of: int) -> float | None:
+        return round(100.0 * max(0, of - bad) / of, 3) if of > 0 else None
+
+    rows, watched = [], 0
+
+    for r in per.values():
+        secs = int(r.pop("watched"))
+        watched += secs
+        rows.append({**r, "watched_h": round(secs / 3600, 1), "carried": share(r["down_s"], secs), "served": share(r["felt_s"], secs)})
+
+    rows.sort(key=lambda r: (r["served"] if r["served"] is not None else 101.0, r["tunnel"]))
+    longest = sorted(cuts, key=lambda c: -int(c[3] or 0))[:20]
+    opened = [{"tunnel": name, "server": s_name, "fails": t.get("fails", 0), "carried_by": t.get("via") or ("watchdog" if t.get("held") else "")}
+              for sid, last in _LAST.items() for s_name in [str(last.get("server") or sid)] for name, t in (last.get("tunnels") or {}).items() if t.get("state") == "fail"]
+
+    return {"hours": hours, "tunnels": len(rows), "cuts": len(cuts), "down_s": sum(r["down_s"] for r in rows), "felt_s": sum(r["felt_s"] for r in rows), "watched_h": round(watched / 3600, 1),
+            "carried": share(sum(r["down_s"] for r in rows), watched), "served": share(sum(r["felt_s"] for r in rows), watched), "rows": rows, "open": opened,
+            "longest": [{"tunnel": c[0], "ts": int(c[1]), "server": c[2], "secs": int(c[3] or 0), "looks": int(c[4] or 0), "felt": int(c[5] or 0), "via": c[6] or ""} for c in longest]}
+
+
 def _read(s: dict, views: dict) -> dict:
     out = run_action(Node(s["host"], s["ssh_user"], s["ssh_port"]), "watch_state", {}, timeout=30)
     got = parse_state(out)
@@ -417,7 +517,12 @@ def _read(s: dict, views: dict) -> dict:
         with _LOCK:
             st.put("watch", {"seen": {**(_conf().get("seen") or {}), sid: max(e["ts"] for e in new)}})
 
-    _LAST[int(s["id"])] = {**got, "read": int(time.time())}
+    try:
+        _meter(s, got)
+    except Exception:
+        log.exception("watch: the meter of %s", s["name"])
+
+    _LAST[int(s["id"])] = {**got, "server": s["name"], "read": int(time.time())}
     return got
 
 

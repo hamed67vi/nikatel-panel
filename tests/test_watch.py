@@ -142,7 +142,7 @@ def test_the_list_and_the_state():
     assert text.splitlines()[1:] == [f"t1 0 {MAP} 8072:28072,11425:31425", "t2 1 8075:203.0.113.9:58075 -"] and text.startswith("#") and text.endswith("\n")
     got = watch.parse_state("W t1 fail 3 1700000000 8072 far\nW t2 ok 0 0 8075 -\nT 1700000005\nA active\nE 1700000000 t1 took 3 9 203.0.113.9\nE x broken\nnoise\n")
     assert got["active"] == "active" and got["at"] == 1700000005 and got["tunnels"]["t1"] == {"state": "fail", "fails": 3, "held": 1700000000, "port": 8072, "via": "far"}
-    assert got["events"] == [{"ts": 1700000000, "tunnel": "t1", "kind": "took", "a": "3", "b": "9", "c": "203.0.113.9"}] and watch.parse_state("") == {"active": "", "at": 0, "tunnels": {}, "events": []}
+    assert got["events"] == [{"ts": 1700000000, "tunnel": "t1", "kind": "took", "a": "3", "b": "9", "c": "203.0.113.9"}] and watch.parse_state("") == {"active": "", "at": 0, "tunnels": {}, "events": [], "rounds": {}, "cuts": []}
     assert "nikatel-watch release" in ACTIONS["watch_remove"][0] and "/run/nikatel-watch/state" in ACTIONS["watch_state"][0]
 
 
@@ -306,3 +306,82 @@ def test_a_port_the_watchdog_took_stays_for_its_hold_although_the_panel_never_sa
     assert detour.decide({"8075": {**port, "at": now - 700}}, True, own, there, now) == [(8075, "its own tunnel carries again")]
     assert detour.decide({"8075": {**port, "far": False}}, True, own, there, now) == [(8075, "its own tunnel carries again")]          # a port of the failover's own detour: as before
     assert detour.decide({"8075": {k: v for k, v in port.items() if k != "at"}}, True, own, there, now) == [(8075, "its own tunnel carries again")]          # a route written before this version
+
+
+# ------------------------------------------------------------------ the meter (1.69.404)
+ALL = ("127.0.0.1:8072 http", "127.0.0.1:11425 https", "203.0.113.9:58072 http", "203.0.113.9:61425 https")
+FAR = ("203.0.113.9:58072 http", "203.0.113.9:61425 https")
+
+
+def _cuts(box):
+    f = box.run_dir / "runs"
+    return watch.parse_state(f.read_text())["cuts"] if f.exists() else []
+
+
+def test_the_watchdog_counts_its_looks_and_writes_a_cut_down_once_with_what_its_users_felt(tmp_path):
+    """1.69.404 - the owner wants 99.99 %: the panel's history holds one test per two minutes; the watchdog looks every three seconds and now keeps count."""
+    box = Box(tmp_path)
+    s = box.go(4)
+    assert s["rounds"] == {"t1": 4} and _cuts(box) == []
+    box.answers()                                                                       # nothing passes, and the far standby does not answer either: nobody carries the users
+    s = box.go(2)
+    assert s["rounds"] == {"t1": 6} and _cuts(box) == [] and (box.run_dir / "t1.fe").read_text() == ""          # the cut is not over: nothing written yet
+    (box.run_dir / "t1.first").write_text(str(int(time.time()) - 40))                   # (it began forty seconds ago)
+    box.answers(*ALL)
+    box.go(3)
+    cuts = _cuts(box)
+    assert len(cuts) == 1 and cuts[0]["tunnel"] == "t1" and cuts[0]["looks"] == 2 and 40 <= cuts[0]["secs"] <= 45 and cuts[0]["felt"] == cuts[0]["secs"] and cuts[0]["via"] == ""          # all of it was felt
+    box.answers(*FAR)                                                                   # cut again; this time the far standby answers: the third failed look takes the users over
+    s = box.go(3)
+    assert s["tunnels"]["t1"]["held"] > 0 and (box.run_dir / "t1.fe").read_text() != ""
+    now = int(time.time())
+    (box.run_dir / "t1.first").write_text(str(now - 100))                               # (a cut of a hundred seconds, taken over after ten)
+    (box.run_dir / "t1.fe").write_text(str(now - 90))
+    box.answers(*ALL)
+    s = box.go(2)
+    cuts = _cuts(box)
+    assert len(cuts) == 2 and cuts[1]["looks"] == 3 and 100 <= cuts[1]["secs"] <= 105 and cuts[1]["felt"] == 10 and cuts[1]["via"] == "far" and s["rounds"] == {"t1": 14}
+
+
+def test_a_port_the_panel_carries_on_already_is_not_felt_from_the_first_failed_look(tmp_path):
+    box = Box(tmp_path)
+    box.go(1)
+    (tmp_path / "rules").write_text("nat -A NKDET_PRE -p tcp --dport 8072 -m comment --comment nikatel-detour -j DNAT --to-destination 203.0.113.50:18072\n")          # the twin, the far standby put by the panel ...
+    box.answers()
+    box.go(2)
+    assert (box.run_dir / "t1.fe").read_text() == (box.run_dir / "t1.first").read_text() != ""
+    box.answers(*ALL)
+    box.go(1)
+    assert [(c["looks"], c["felt"]) for c in _cuts(box)] == [(2, 0)]
+
+
+def test_the_panel_adds_the_looks_to_the_hour_keeps_every_cut_once_and_shows_the_shares(monkeypatch, client):
+    w = World(monkeypatch)
+    watch._ROUNDS.clear()
+    watch.configure(on=True, servers=[w.sid])
+    now = int(time.time())
+    hour = now - now % 3600
+    w.out = f"W t1 ok 0 0 8072\nM t1 1000\nT {now}\nA active\n"
+    watch.run()                                                                         # the first read after a start of the panel only sets the mark
+    assert watch.meter(24)["rows"] == []
+    w.out = f"W t1 ok 0 0 8072\nM t1 1600\nT {now}\nA active\nR {now - 500} t1 {now - 470} 9 12 far\nR {now - 300} t1 {now - 296} 1 4 -\nR {now - 200} t1 {now - 190} 3 2 -\nR broken\n"
+    watch.run()
+    watch.run()                                                                         # the same lines are read every 30 s: nothing twice
+    w.out = f"W t1 ok 0 0 8072\nM t1 50\nT {now}\nA active\n"                         # the server was rebooted: it counts from one again
+    watch.run()
+
+    with session() as db:
+        db.execute(watch._UP_HOUR, [{"t": "t1", "h": hour - 3600, "n": 1200}])          # the hour before, watched in full
+
+    m = watch.meter(24)
+    r = m["rows"][0]
+    assert r["tunnel"] == "t1" and r["server"] == "abc01" and r["looks"] == 600 + 50 + 1200 and r["cuts"] == 3 and r["blips"] == 1 and r["down_s"] == 44 and r["felt_s"] == 18 and r["longest_s"] == 30
+    assert 1.0 <= r["watched_h"] <= 2.0 and 98.0 < r["carried"] < r["served"] < 100.0 and m["served"] == r["served"] and m["cuts"] == 3 and m["tunnels"] == 1
+    assert m["longest"][0] == {"tunnel": "t1", "ts": now - 500, "server": "abc01", "secs": 30, "looks": 9, "felt": 12, "via": "far"} and m["longest"][1]["via"] == "panel" and m["longest"][2]["via"] == ""          # felt less than it lasted and the watchdog did not carry: the panel did
+    assert watch.meter(1)["rows"][0]["cuts"] == 3 and watch.meter(10_000)["hours"] == watch.KEEP_DAYS * 24
+    got = client.get("/api/watch/meter?hours=24").json()
+    assert got["ok"] is True and got["rows"][0]["tunnel"] == "t1" and got["open"] == []
+    w.out = f"W t1 fail 4 0 8072\nM t1 60\nT {now}\nA active\n"
+    watch.run()
+    assert watch.meter(24)["open"] == [{"tunnel": "t1", "server": "abc01", "fails": 4, "carried_by": ""}]
+    assert "tail -n 120 /run/nikatel-watch/runs" in ACTIONS["watch_state"][0]

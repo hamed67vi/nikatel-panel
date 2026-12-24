@@ -375,6 +375,28 @@ class CfgBucket(Base):
     n: Mapped[int] = mapped_column(Integer, default=0)                      # how many samples
 
 
+class WatchHour(Base):
+    """(1.69.404) The meter of the watchdogs (services/watch.py): how many times the Iran server looked through this tunnel in one hour (a look about every three seconds). Added to, never rewritten."""
+    __tablename__ = "watch_hours"
+
+    tunnel: Mapped[str] = mapped_column(String(80), primary_key=True)
+    hour: Mapped[int] = mapped_column(Integer, primary_key=True)            # the start of the hour (UTC epoch seconds)
+    rounds: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class WatchCut(Base):
+    """(1.69.404) One cut a watchdog saw, written when it was over: `secs` the tunnel did not carry, `felt` of them the users felt (until their port was carried on), `via` who carried them."""
+    __tablename__ = "watch_cuts"
+
+    tunnel: Mapped[str] = mapped_column(String(80), primary_key=True)
+    ts: Mapped[int] = mapped_column(Integer, primary_key=True)              # when the first look failed
+    server: Mapped[str] = mapped_column(String(80), default="")
+    secs: Mapped[int] = mapped_column(Integer, default=0)
+    looks: Mapped[int] = mapped_column(Integer, default=0)
+    felt: Mapped[int] = mapped_column(Integer, default=0)
+    via: Mapped[str] = mapped_column(String(12), default="")
+
+
 class UserWatch(Base):
     """A PasarGuard user under watch (services/pg_watch.py): read every `every` seconds until `ends_at` - his used traffic and the addresses he is connected from right now."""
     __tablename__ = "user_watches"

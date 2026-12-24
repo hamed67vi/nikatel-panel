@@ -437,6 +437,12 @@ Since 1.69.402 a carry that stands is looked at again at every turn (`twin.repic
 carrier that has been down for a minute is replaced by the next best tunnel. The way home needs nothing new: the detour gives a users' port back to WHATEVER tunnel forwards it on that Iran server once it
 has been up for the hold - the same foreign server, or the one that replaced it (the Replace button, or a new tunnel on the same ports). A carry whose tunnel is not on its Iran server any more is taken off
 after a quarter of an hour (`twin.orphan`).
+**The meter of the watchdogs** (1.69.404). The watchdog of an Iran server looks through every tunnel every three seconds; since 1.69.404 it counts its looks and writes down every cut that is over, with the
+seconds the users FELT of it (until their port was carried on by the watchdog or by the panel). The panel keeps the looks by the hour (`watch_hours`) and every cut once (`watch_cuts`), 35 days.
+`GET /api/watch/meter?hours=24` gives for every tunnel `carried` (the share of the watched time the tunnel carried) and `served` (the share its users were served), to three decimals, its cuts, `blips` (one
+or two failed looks) and the longest cuts. It measures Iran server -> foreign server; the customer's own line and what lies behind the foreign server are not in it.
+**The WARP watch** acts after two minutes (it was four), and when a reconnect made for an outage has not helped after 90 s the users of that AI port ride the same inbound of another server for half an hour
+(`warpwatch._ride`, only with `twin.other`).
 ### The watchdog on an Iran server (1.69.398)
 
 The panel sits abroad: it tests a config about every 30 seconds, and it cannot reach an Iran server that is cut from abroad. `services/watch.py` puts a small loop ON the Iran servers the owner chooses

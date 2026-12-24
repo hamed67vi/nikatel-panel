@@ -21,6 +21,13 @@ def watch_state():
     return {"ok": True, **watch.state()}
 
 
+@router.get("/watch/meter")
+def watch_meter(hours: int = 24):
+    """(1.69.404) What the watchdogs measured in the last `hours` (up to 35 days): for every tunnel the cuts, the seconds it did not carry and the seconds its users felt, and both as a share of the watched
+    time to three decimals (`carried`, `served`); the twenty longest cuts; the tunnels that fail right now."""
+    return {"ok": True, **watch.meter(hours)}
+
+
 @router.put("/watch")
 def watch_put(body: WatchIn):
     """The owner's switch and the Iran servers the watchdog runs on. It is installed at the next turn of the job (30 s); a server that leaves the list loses it, and the ports it held go back first."""

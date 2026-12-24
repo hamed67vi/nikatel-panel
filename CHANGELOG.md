@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.404 - The watchdog measures the real uptime; an AI config whose WARP is stuck is cured sooner
+
+> به زبان ساده: نگهبان روی هر سرور ایران هر سه ثانیه از داخل هر tunnel نگاه می‌کند. از این نسخه هر نگاه را می‌شمارد و هر قطعی را با طول دقیقش ثبت می‌کند، همراه با اینکه مشتری چند ثانیه‌اش را حس کرده است. پس uptime واقعی هر tunnel با سه رقم اعشار معلوم می‌شود. برای کانفیگ‌های AI هم دو تغییر: وقتی WARP گیر می‌کند Doctor بعد از دو دقیقه دست به کار می‌شود نه چهار دقیقه، و اگر reconnect جواب نداد مشتری‌های آن کانفیگ نیم ساعت روی سرور AI دیگر می‌روند تا قطع نمانند.
+> In short: the watchdog on every Iran server looks through each tunnel every three seconds. From this version it counts every look and writes down every cut with its exact length and how many seconds of it the customers felt - so the real uptime of a tunnel is known to three decimals. And for the AI configs: a stuck WARP is acted on after two minutes instead of four, and when the reconnect does not help the customers of that config ride the other AI server for half an hour instead of staying down.
+
+The owner, 2026-12-24, asked for 99.99 %; the panel's history holds one test of a config per two minutes and cannot show it.
+
+- **The meter** (`services/watch.py`): the script counts its looks (`M` lines of its state) and writes every finished cut into `runs` (`R <start> <tunnel> <end> <failed looks> <seconds felt> <carried by>`);
+  "felt" ends when the watchdog takes the users over or finds the panel's rule for the port. The panel: tables `watch_hours`, `watch_cuts` (migration 27), `watch.meter()`, `GET /api/watch/meter?hours=`.
+  The script changed, so the job installs it again on every chosen server at its first turn (the ports a watchdog holds stay held: its state lives in /run).
+- **The WARP watch** (`services/warpwatch.py`): `DOWN_FOR` 240 -> 120 (58 outages of the AI configs in two weeks: 43 over within a minute, 8 within two, 5 of the other 7 longer than four - at one minute
+  a node would have been restarted eight times for nothing, at two minutes twice). `away_due` + `_ride`: still down 90 s after a reconnect made for this outage - the users of that one port ride the same AI
+  inbound of another server for 30 minutes (`twin.carry`, quiet; only with `twin.other`), and no "is back" is said while they ride.
+- Tests: `tests/test_watch.py` (three more), `tests/test_warpwatch.py` (three more). The ride was not seen on a real stuck WARP yet.
+- Nothing is limited for customers.
+
 ## 1.69.403 - A host with a random subdomain (`*.name`) is watched on the name it always had
 
 - A host of a PasarGuard panel whose address is `*.name` gives every download of the subscription another first label. The group that follows the subscription no longer takes that for a changed link: the config stays on the address the probe already tests (the plain `name`, or the label of its first download), so nothing is rewritten at every look.

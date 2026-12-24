@@ -261,7 +261,7 @@ def _tell(level: str, text: str, ref: str) -> None:
 
 
 # ------------------------------------------------------------------ the carry and its end
-def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict, hold: int | None = None, quiet: bool = False, move: str = "") -> bool:
+def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict, hold: int | None = None, quiet: bool = False, move: str = "", head: str = "") -> bool:
     """Carry the users of the tunnel on to the tunnel of its twin: the detour's rules on the tunnel's own Iran server. True when at least one port is carried. `hold` / `quiet` (1.69.401): the drain of a
     node that is being updated holds them for a few minutes only and is an event, not a notice."""
     from . import detour, tunnels
@@ -287,7 +287,7 @@ def carry(p: dict, twin: dict, pairs: dict[int, int], why: str, conf: dict, hold
     _NOTE.pop(name, None)
     _set_use(name, {"at": now, "server_id": p["iran_id"], "server": p["iran_name"], "twin": twin["name"], "to": twin["iran_name"], "to_id": twin["iran_id"], "foreign": p["foreign_name"],
                     "by": twin["foreign_name"], "ports": ports, "left": left, "away": away, "quiet": quiet})
-    text = (f"Twin: {p['label']} " + (f"is drained ({why})" if quiet else f"is still cut and {move}" if move else f"is cut ({why})") + f" - its users (port{'s' if len(ports) > 1 else ''} {', '.join(str(x) for x in ports)}) are carried on inside Iran to {twin['name']} "
+    text = (f"Twin: {p['label']} " + (head if head else f"is drained ({why})" if quiet else f"is still cut and {move}" if move else f"is cut ({why})") + f" - its users (port{'s' if len(ports) > 1 else ''} {', '.join(str(x) for x in ports)}) are carried on inside Iran to {twin['name']} "
             f"({twin['iran_name']} ⇄ {twin['foreign_name']}), " + (f"a server of ANOTHER location ({twin.get('place')}): {p['place']} has no second server, so they leave through {twin.get('place')} meanwhile." if away
                                                                  else f"the other server of {p['place']}.")
             + (f" Port{'s' if len(left) > 1 else ''} {', '.join(str(x) for x in left)} lead{'' if len(left) > 1 else 's'} to an inbound that tunnel does not carry and stay{'' if len(left) > 1 else 's'} down." if left else "")
@@ -417,6 +417,9 @@ def run() -> None:
             name = p["name"]
             u = use.get(name)
             routed = bool(u and far_now.get((int(u.get("server_id") or 0), str(u.get("twin") or ""))))
+
+            if routed and u.get("quiet") and p["state"] == "down":          # (1.69.404) a short quiet carry - the drain of an update, the ride of one AI port - does not stand in the way of the real one
+                routed = False
 
             if p["state"] != "down" and not routed:
                 _NOTE.pop(name, None)
