@@ -479,6 +479,7 @@ def _sync(settle: bool = True, fast: bool = False) -> list[str]:
 
             return []
 
+    copy = standin or probe.on_standby()          # (1.69.410) the list that was read is a copy the panel itself keeps (a witness, a standby probe): it adds and removes nothing
     now = int(time.time())
     second = witness.read() if not standin and any(r["status"] == "down" for r in rows) else {}          # the witnesses (a second probe on another network) are asked only while something is down
     down_tcp: list[str] = []
@@ -493,6 +494,9 @@ def _sync(settle: bool = True, fast: bool = False) -> list[str]:
 
         for r in rows:
             c = by_name.get(r["name"])
+
+            if c is None and copy:
+                continue
 
             if c is None:
                 c = Config(name=r["name"], created_at=now)
@@ -585,7 +589,7 @@ def _sync(settle: bool = True, fast: bool = False) -> list[str]:
                 db.add(ConfigSample(config_id=c.id, ts=now, up=r["status"] == "up", ping_ms=r["ping_ms"]))
 
         for name, c in by_name.items():
-            if name not in seen and not standin:          # a stand-in's list is only a copy: a config it does not name is not gone
+            if name not in seen and not copy:          # a copy's list: a config it does not name is not gone
                 emit(db, "warn", "configs", f"Config {name} is gone from the probe; removed from the list.", name)
                 db.delete(c)
 

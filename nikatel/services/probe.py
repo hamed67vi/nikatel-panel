@@ -16,7 +16,8 @@ from ..log import get_logger
 from . import settings as st
 
 log = get_logger("probe")
-_STATE = {"active": None, "fails": 0, "since": 0}
+_STATE = {"active": None, "fails": 0, "since": 0, "home_at": 0.0}
+RETURN_EVERY = 120          # (1.69.410) seconds between two looks whether the first probe answers again, while a standby is the active one
 
 
 def bootstrap() -> None:
@@ -92,6 +93,15 @@ def request(method: str, path: str, body: dict | None = None, timeout: float = 3
         raise RuntimeError("no probe configured (Settings → Probe)")
 
     order = sorted(cands, key=lambda c: 0 if c["name"] == _STATE["active"] else 1)
+
+    if _STATE["active"] not in (None, cands[0]["name"]) and time.time() - float(_STATE.get("home_at") or 0) >= RETURN_EVERY:          # (1.69.410) a standby answers for the first probe: the panel does not stay on it for good
+        _STATE["home_at"] = time.time()
+
+        try:
+            _call(cands[0], "GET", "/api/config/list", timeout=8)
+            order = cands
+        except (httpx.HTTPError, RuntimeError):
+            pass
     last = ""
 
     for c in order:
@@ -105,13 +115,19 @@ def request(method: str, path: str, body: dict | None = None, timeout: float = 3
             if _STATE["active"] is not None:
                 log.warning("switched to probe %s", c["name"])
 
-            _STATE.update(active=c["name"], since=int(time.time()))
+            _STATE.update(active=c["name"], since=int(time.time()), home_at=time.time())
 
         _STATE["fails"] = 0
         return d
 
     _STATE["fails"] += 1
     raise RuntimeError("no probe answers (" + last + ")")
+
+
+def on_standby() -> bool:
+    """(1.69.410) A standby answers in place of the first probe right now. Its list of configs is a copy the panel keeps (`witness.mirror`): nothing is added to or removed from the panel's own list by it."""
+    cands = candidates()
+    return bool(cands) and _STATE["active"] is not None and _STATE["active"] != cands[0]["name"]
 
 
 def active() -> dict:

@@ -111,7 +111,7 @@ def standin(answers: dict[str, dict], known: set[str], now: int) -> list[dict]:
 def mirror() -> dict:
     """Every 5 minutes: each witness holds exactly the configs of the main probe (add / change the link / delete, in ONE bulk call per witness).
     Returns {witness: {"add": n, "update": n, "delete": n}} - what was done."""
-    ws = probe.witnesses()
+    ws = probe.witnesses() + ([] if probe.on_standby() else probe.candidates()[1:])          # (1.69.410) the standby probes are kept equal too, so one of them can take over with the same list; not while one of them IS the active probe
 
     if not ws:
         return {}
@@ -130,6 +130,9 @@ def mirror() -> dict:
             continue          # the main probe does not give this link now: leave the witness as it is for this one
 
     done = {}
+
+    if probe.on_standby():          # the first probe stopped answering during this very run: the links above came from a standby
+        ws = probe.witnesses()
 
     for w in ws:
         try:

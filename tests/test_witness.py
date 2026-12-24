@@ -278,3 +278,83 @@ def test_the_witness_stands_in_while_no_probe_answers(client, monkeypatch):
         assert any("answers again" in e.text for e in db.scalars(select(Event)))
 
     assert configs._STANDIN["by"] == ""
+
+
+@pytest.fixture
+def _two_probes():
+    st.put("probe", {"api_url": "http://192.0.2.10:18080", "api_token": "p" * 40, "standby": [{"name": "calm", "api_url": "http://192.0.2.11:18080", "api_token": "s" * 40}]})
+    keep = dict(probe._STATE)
+    probe._STATE.update(active=None, fails=0, since=0, home_at=0.0)
+    yield
+    probe._STATE.clear()
+    probe._STATE.update(keep)
+
+
+def test_a_standby_takes_over_and_the_first_probe_gets_its_place_back(client, monkeypatch, _two_probes):
+    dead = {"192.0.2.10"}
+    asked = []
+
+    def fake(p, method, path, body=None, timeout=30):
+        asked.append((p["name"], path))
+
+        if any(h in p["api_url"] for h in dead):
+            raise httpx.ConnectError("no route")
+
+        return {"ok": True, "by": p["name"]}
+
+    monkeypatch.setattr(probe, "_call", fake)
+    assert not probe.on_standby()
+    assert probe.request("GET", "/api/configs")["by"] == "calm" and probe.on_standby()
+    dead.clear()
+    asked.clear()
+    assert probe.request("GET", "/api/configs")["by"] == "calm"                       # looked a moment ago: the first probe is not asked at every call
+    assert [n for n, _ in asked] == ["calm"]
+    probe._STATE["home_at"] = 0.0
+    assert probe.request("GET", "/api/configs")["by"] == "primary" and not probe.on_standby()
+    dead.add("192.0.2.10")
+    probe._STATE["home_at"] = 0.0
+    assert probe.request("GET", "/api/configs")["by"] == "calm"
+    probe._STATE["home_at"] = 0.0
+    assert probe.request("GET", "/api/configs")["by"] == "calm" and probe.on_standby()   # still off: the look costs one short call, the standby answers
+
+
+def test_a_standby_list_is_a_copy_nothing_is_added_or_removed(client, monkeypatch):
+    base = {"name": "TCP-1", "slug": "tcp-1", "port": 11000, "status": "up", "ping": 200}
+    monkeypatch.setattr(probe, "health", fresh({"ok": True, "configs": [base, {**base, "name": "TCP-2", "slug": "tcp-2", "port": 11001}]}))
+    monkeypatch.setattr(witness, "read", lambda max_age=witness.READ_EVERY: {})
+    configs._sync()
+    monkeypatch.setattr(probe, "on_standby", lambda: True)
+    monkeypatch.setattr(probe, "health", fresh({"ok": True, "configs": [{**base, "ping": 260}, {**base, "name": "GHOST", "slug": "ghost", "port": 11002}]}))
+    configs._sync()
+
+    with session() as db:
+        rows = {c.name: c for c in db.scalars(select(Config))}
+
+    assert set(rows) == {"TCP-1", "TCP-2"} and rows["TCP-1"].ping_ms == 260
+    monkeypatch.setattr(probe, "on_standby", lambda: False)
+    configs._sync()
+
+    with session() as db:
+        assert {c.name for c in db.scalars(select(Config))} == {"TCP-1", "GHOST"}       # the first probe's own list is the truth, as before
+
+
+def test_mirror_keeps_a_standby_equal_too_but_not_while_it_is_the_active_one(client, monkeypatch, _two_probes):
+    with session() as db:
+        db.add(Config(name="TCP-1", enabled=True, created_at=1))
+
+    link = "vless://11111111-1111-4111-8111-111111111111@a.example.test:443?security=tls&sni=a.example.test&type=tcp#TCP-1"
+    monkeypatch.setattr(probe, "config_uri", lambda n: link)
+    bulk = []
+
+    def fake(p, method, path, body=None, timeout=30):
+        if path == "/api/config/list":
+            return {"configs": [{"name": "OLD"}]}
+
+        bulk.append((p["name"], body))
+        return {"ok": True, "results": {"add": [{"name": "TCP-1", "ok": True}], "update": []}}
+
+    monkeypatch.setattr(probe, "_call", fake)
+    assert witness.mirror() == {"calm": {"add": 1, "update": 0, "delete": 1}} and bulk[0][0] == "calm"
+    probe._STATE["active"] = "calm"
+    bulk.clear()
+    assert witness.mirror() == {} and bulk == []                                        # the standby answers for the first probe now: it is not rewritten from itself

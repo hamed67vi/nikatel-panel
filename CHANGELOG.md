@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.410 - A standby probe is kept equal to the main one, and taking over never changes the list of configs
+
+> به زبان ساده: اگر یک probe دوم به عنوان standby نصب شود، panel خودش لیست config‌های آن را با probe اصلی یکی نگه می‌دارد. وقتی probe اصلی قطع شود، standby کامل جای آن را می‌گیرد، هیچ config اضافه یا پاک نمی‌شود، و با برگشتن probe اصلی panel خودش به آن برمی‌گردد.
+> In short: the five-minute mirror of the witnesses also covers the standby probes; while a standby is the one that answers, its list is treated as a copy; every two minutes the panel looks whether the first probe answers again and returns to it.
+
+The owner, 2026-12-24, after the probe's Iran server was cut off for seven hours: a second full probe on a calm Iran server, so the panel is never blind. The code could already fail over to a standby, but nothing kept the standby's list: a standby with an old or empty list would have had configs "gone from the probe" removed from the panel, and the panel stayed on the standby for good.
+
+- `witness.mirror` also mirrors `probe.candidates()[1:]` (the standbys), only while the first probe is the active one.
+- `probe.on_standby()`; `configs._sync` adds and removes nothing while it is true.
+- `probe.request`: while a standby is active, one short call to the first probe every `RETURN_EVERY` (120 s); when it answers, the order starts with it again.
+
+Tested: `tests/test_witness.py`.
+
 ## 1.69.409 - The configs are still tested while the probe's server is cut off: the second vantage stands in
 
 > به زبان ساده: وقتی سرور probe اصلی در ایران از دسترس خارج می‌شود، panel دیگر کور نمی‌ماند. test‌هایی که از سرور دوم رد می‌شوند ثبت می‌شوند تا نمودارها و صفحهٔ وضعیت مشتری‌ها خالی نمانند؛ قطعی‌ای که فقط آن سرور دیده حساب نمی‌شود، و با برگشتن probe اصلی همه چیز خودش به حالت قبل برمی‌گردد.
