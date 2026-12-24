@@ -438,6 +438,10 @@ own rules (NKDET_*, the tag nikatel-detour), so the users are carried on in abou
 only the rules the watchdog put itself are taken off. The panel's job (30 s) writes the list (the tunnels of the server with a far standby that is up; "hands off" for a tunnel whose users stand on a standby by
 hand, by a swap or by a replacement), reads the state and the events, and adopts a takeover (`farstandby.takeover`: the same rules again, the route in the panel's books, one notice). OFF until the owner chooses
 servers: `PUT /api/watch` `{"on", "servers"}`, `GET /api/watch`. No page yet.
+Since 1.69.399 the watchdog has a second way. When the far standby does not answer, it makes the same request through the port of the tunnel's WARM standby - another type, on the same server - and when that
+answers it puts a redirect to it in the detour's chain (the list has a fourth field for it: users' port:port of the warm standby, `-` when there is none that is up). A cut of one protocol leaves another one
+open, and the watchdog acts although the panel reaches no Iran server. While a tunnel is carried and still cut, every fifth round asks the way that carries it and moves to the other one when only that answers;
+the far standby is preferred. Neither answers: nothing is put. It repairs nothing: when the panel reaches the server again its own order holds and the Doctor repairs the tunnel.
 
 ## What keeps the panel light (1.69.367)
 

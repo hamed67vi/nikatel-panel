@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.399 - The watchdog has a second way: the standby of another type on the same server
+
+> به زبان ساده: نگهبان روی سرور ایران تا حالا فقط یک راه داشت، یعنی standby سرور ایران دیگر. از این نسخه، اگر آن جواب ندهد، standby نوع دیگر روی همان سرور را هم امتحان می‌کند و اگر آن جواب بدهد مشتری‌ها را روی آن می‌برد. این برای وقتی است که فقط یک نوع ارتباط بسته شده و panel هم به سرورهای ایران نمی‌رسد. اگر هیچ‌کدام جواب ندهند، به چیزی دست نمی‌زند.
+> In short: the watchdog on an Iran server had one way until now, the standby on another Iran server. From this version, when that does not answer, it also tries the standby of another type on the same server and carries the customers on to it when it answers. This is for the day only one kind of link is closed and the panel reaches no Iran server. When neither answers it touches nothing.
+
+The owner, 2026-12-24: «اگر مثلا کلن دسترسی بین المللی کل سرورهای ایران بسته بشه، اون نگهبان میتونه خودش مشکلات تانلو حل کنه یا از دکتر کمک بگیره؟». It cannot repair a tunnel and it cannot reach the panel; what it can
+do by itself is use every way that is already built on its server.
+
+- **The second way.** Three failed requests, the far standby does not answer the same request: the request is made through the warm standby's port on 127.0.0.1, and when it answers a `REDIRECT` to that port
+  is put in the detour's chain (with an accept for the port). The list the panel writes carries the pairs (`standby.nat_map`, the same the panel's own handover uses), `-` when there is no warm standby that is up.
+- **The better one of the two.** While a tunnel is carried and still cut, every fifth round (15 s) asks the way that carries it: from the warm standby to the far one as soon as the far one answers, from the far
+  one to the warm one only when the far one stopped answering.
+- **What the panel says.** `tookwarm` is told once (event and Telegram), `switched` and `nopath` are events. The panel changes nothing for it: when it reaches the server, its own order holds.
+- Tests: `tests/test_watch.py` (three more). The new script is installed on the chosen servers at the next turn of the job.
+- Nothing is limited for customers.
+
 ## 1.69.398 - A watchdog on the Iran server itself: a cut tunnel hands its users over in about ten seconds
 
 > به زبان ساده: یک نگهبان کوچک روی خود سرور ایران ساخته شد. هر ۳ ثانیه نگاه می‌کند که از tunnel های همان سرور داده رد می‌شود یا نه، و اگر سه بار پشت هم رد نشود و standby سرور ایران دیگر جواب بدهد، خودش مشتری‌ها را همان‌جا روی آن می‌برد، بدون اینکه منتظر panel بماند. فعلاً خاموش است و فقط روی سرورهایی کار می‌کند که شما انتخاب کنید.

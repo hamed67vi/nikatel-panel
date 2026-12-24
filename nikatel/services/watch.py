@@ -6,8 +6,10 @@ standby first (1.69.395) a cut is still felt for 20 to 40 seconds - and when the
 What runs on the server (`SCRIPT`, a plain sh loop under systemd, `nikatel-watch.service`): every three seconds, for each tunnel of its list, one request through the users' port on 127.0.0.1 - an HTTP answer or
 a finished TLS handshake is "data comes back" (a request made ON the server is never redirected: it meets the tunnel itself). Three failures in a row (about ten seconds): the same request is made through the far
 standby's port on the other Iran server, and when THAT answers the watchdog puts the detour's own rules (the chains NKDET_*, the tag nikatel-detour - exactly what `detour_on` puts, so the panel reads and ends them
-as its own). When the far standby does not answer either (the foreign server is off) nothing is put. The users' ports go back when the tunnel has answered for eleven minutes in a row (a little after the panel's
-ten); only the rules the watchdog put itself are taken off. A port that speaks neither HTTP nor TLS (Shadowsocks) cannot be asked: the watchdog picks the first port of the tunnel that can.
+as its own). When the far standby does not answer either, the SECOND way (1.69.399, the owner: what if every Iran server loses its line abroad and the panel reaches none of them?): the same request through the
+port of the tunnel's warm standby - another TYPE, on this same server - and when that answers a redirect to it (a cut of one protocol leaves another one open). When neither answers (the foreign server is off,
+or everything is cut) nothing is put. While a tunnel is carried and still cut, every fifth round asks the way that carries it and moves to the other one when only that answers (the far standby is preferred).
+The users' ports go back when the tunnel has answered for eleven minutes in a row (a little after the panel's ten); only the rules the watchdog put itself are taken off. A port that speaks neither HTTP nor TLS (Shadowsocks) cannot be asked: the watchdog picks the first port of the tunnel that can.
 
 What the panel does (the job, every 30 s, only for the servers the owner chose - OFF until he does): writes the list (`conf_text`: the tunnels of the server that have a far standby that is up; a tunnel whose users
 were put on a standby by hand, by a swap or by a replacement is marked "hands off"), installs the script and the unit when they changed, reads the watchdog's state and its events, and ADOPTS a takeover the
@@ -107,49 +109,85 @@ rules_off() {      # rules_off <map>: the port AND the very target - a rule the 
   done
 }
 
+warm_on() {      # warm_on <users' port:shifted port,...>: the users' ports go to the ports of the standby of ANOTHER TYPE on this same server (a redirect in the detour's chain, above everything else of the port)
+  ipt -t nat -N NKDET_PRE 2>/dev/null
+  for xe in $(echo "$1" | tr ',' ' '); do xp=${xe%%:*}; xs=${xe##*:}      # (names of its own: the shell has one set of variables, and the round keeps the port it asked in `ws`)
+    ipt -C INPUT -p tcp --dport "$xs" -m comment --comment nikatel-watch -j ACCEPT 2>/dev/null || ipt -I INPUT 1 -p tcp --dport "$xs" -m comment --comment nikatel-watch -j ACCEPT
+    if ! ipt -t nat -C NKDET_PRE -p tcp --dport "$xp" -m comment --comment $tag -j REDIRECT --to-ports "$xs" 2>/dev/null; then
+      ipt -t nat -I NKDET_PRE 1 -p tcp --dport "$xp" -m comment --comment $tag -j REDIRECT --to-ports "$xs" || return 1
+    fi
+  done
+  ipt -t nat -C PREROUTING -m comment --comment $tag -j NKDET_PRE 2>/dev/null || ipt -t nat -I PREROUTING 1 -m comment --comment $tag -j NKDET_PRE || return 1
+  return 0
+}
+
+warm_off() {      # warm_off <map>: the redirect of the port to that very shifted port, and the accept that went with it
+  for xe in $(echo "$1" | tr ',' ' '); do xp=${xe%%:*}; xs=${xe##*:}
+    ipt -t nat -S NKDET_PRE 2>/dev/null | grep -- "--dport $xp " | grep -- "--to-ports $xs\$" | sed 's/^-A /-D /' | tr -d '"' | while read -r rr; do ipt -t nat $rr; done
+    ipt -D INPUT -p tcp --dport "$xs" -m comment --comment nikatel-watch -j ACCEPT 2>/dev/null
+  done
+  return 0
+}
+
+all_off() {      # all_off <far map> <warm map>: whatever this script put for the tunnel
+  rules_off "$1"
+  if [ -n "$2" ] && [ "$2" != - ]; then warm_off "$2"; fi
+}
+
 round() {
   t=$(date +%s); : > "$RUN/state.t"
   if [ ! -r "$CONF" ]; then echo "T $t" >> "$RUN/state.t"; mv -f "$RUN/state.t" "$RUN/state"; return 0; fi
-  while read -r name hold map rest; do
+  while read -r name hold map warm rest; do
     case "$name" in ""|\#*) continue ;; esac
+    warm=${warm:--}
     if [ "$(get "$name" map)" != "$map" ]; then put "$name" map "$map"; put "$name" pp ""; put "$name" fails 0; put "$name" oks ""; put "$name" scan 0; fi
-    held=$(get "$name" held); pp=$(get "$name" pp)
-    if [ "$hold" = 1 ]; then echo "W $name handsoff 0 ${held:-0} ${pp:-0}" >> "$RUN/state.t"; continue; fi
+    held=$(get "$name" held); pp=$(get "$name" pp); kind=$(get "$name" kind)
+    if [ "$hold" = 1 ]; then echo "W $name handsoff 0 ${held:-0} ${pp:-0} ${kind:--}" >> "$RUN/state.t"; continue; fi
     if [ -z "$pp" ]; then
       last=$(get "$name" scan)
-      if [ $(( t - ${last:-0} )) -lt 60 ]; then echo "W $name blind 0 ${held:-0} 0" >> "$RUN/state.t"; continue; fi
+      if [ $(( t - ${last:-0} )) -lt 60 ]; then echo "W $name blind 0 ${held:-0} 0 ${kind:--}" >> "$RUN/state.t"; continue; fi
       put "$name" scan "$t"
       for e in $(echo "$map" | tr ',' ' '); do p=${e%%:*}; if probe 127.0.0.1 "$p"; then pp=$p; put "$name" pp "$p"; break; fi; done
-      if [ -z "$pp" ]; then echo "W $name blind 0 ${held:-0} 0" >> "$RUN/state.t"; continue; fi
+      if [ -z "$pp" ]; then echo "W $name blind 0 ${held:-0} 0 ${kind:--}" >> "$RUN/state.t"; continue; fi
     fi
     e=$(echo "$map" | tr ',' '\n' | grep "^$pp:" | head -n 1); hq=${e#*:}; h=${hq%%:*}; q=${hq##*:}
+    ws=""
+    if [ "$warm" != - ]; then we=$(echo "$warm" | tr ',' '\n' | grep "^$pp:" | head -n 1); ws=${we#*:}; fi
     if probe 127.0.0.1 "$pp"; then
       put "$name" fails 0; oks=$(get "$name" oks)
       if [ -z "$oks" ]; then oks=$t; put "$name" oks "$t"; fi
-      if [ -n "$held" ] && [ $(( t - oks )) -ge "$HOLD" ]; then rules_off "$map"; rm -f "$RUN/$name.held"; event "$name gave $(( t - held )) 0 $h"; held=""; fi
-      echo "W $name ok 0 ${held:-0} $pp" >> "$RUN/state.t"
+      if [ -n "$held" ] && [ $(( t - oks )) -ge "$HOLD" ]; then all_off "$map" "$warm"; rm -f "$RUN/$name.held" "$RUN/$name.kind"; event "$name gave $(( t - held )) 0 ${kind:-far}"; held=""; kind=""; fi
+      echo "W $name ok 0 ${held:-0} $pp ${kind:--}" >> "$RUN/state.t"
     else
       n=$(get "$name" fails); n=$(( ${n:-0} + 1 )); put "$name" fails "$n"; put "$name" oks ""
       if [ "$n" = 1 ]; then put "$name" first "$t"; fi
       if [ -z "$held" ] && [ "$n" -ge "$FAILS" ]; then
-        if probe "$h" "$q"; then
-          first=$(get "$name" first)
-          if rules_on "$map"; then put "$name" held "$t"; held=$t; event "$name took $n $(( t - ${first:-$t} )) $h"; else event "$name norules $n 0 $h"; fi
+        first=$(get "$name" first)
+        if probe "$h" "$q" && rules_on "$map"; then      # the standby on the OTHER Iran server first
+          put "$name" held "$t"; put "$name" kind far; held=$t; kind=far; event "$name took $n $(( t - ${first:-$t} )) $h"
+        elif [ -n "$ws" ] && probe 127.0.0.1 "$ws" && warm_on "$warm"; then      # it does not answer: the standby of another TYPE on this server, when THAT carries
+          put "$name" held "$t"; put "$name" kind warm; held=$t; kind=warm; event "$name tookwarm $n $(( t - ${first:-$t} )) $ws"
         else
           lastd=$(get "$name" fardead)
-          if [ $(( t - ${lastd:-0} )) -ge 300 ]; then put "$name" fardead "$t"; event "$name fardead $n 0 $h"; fi
+          if [ $(( t - ${lastd:-0} )) -ge 300 ]; then put "$name" fardead "$t"; event "$name nopath $n 0 $h"; fi
+        fi
+      elif [ -n "$held" ] && [ $(( n % 5 )) = 0 ]; then      # it is carried and still cut: every fifth round the way that carries it is asked again
+        if [ "$kind" = warm ]; then
+          if probe "$h" "$q" && rules_on "$map"; then warm_off "$warm"; put "$name" kind far; kind=far; event "$name switched $n 0 far"; fi
+        elif [ -n "$ws" ] && ! probe "$h" "$q" && probe 127.0.0.1 "$ws" && warm_on "$warm"; then
+          rules_off "$map"; put "$name" kind warm; kind=warm; event "$name switched $n 0 warm"
         fi
       fi
-      echo "W $name fail $n ${held:-0} $pp" >> "$RUN/state.t"
+      echo "W $name fail $n ${held:-0} $pp ${kind:--}" >> "$RUN/state.t"
     fi
   done < "$CONF"
   echo "T $t" >> "$RUN/state.t"; mv -f "$RUN/state.t" "$RUN/state"
 }
 
 if [ "${1:-run}" = release ]; then      # the panel takes the watchdog off this server: the ports it holds go back first
-  if [ -r "$CONF" ]; then while read -r name hold map rest; do
+  if [ -r "$CONF" ]; then while read -r name hold map warm rest; do
     case "$name" in ""|\#*) continue ;; esac
-    if [ -n "$(get "$name" held)" ]; then rules_off "$map"; rm -f "$RUN/$name.held"; event "$name released 0 0 -"; fi
+    if [ -n "$(get "$name" held)" ]; then all_off "$map" "${warm:--}"; rm -f "$RUN/$name.held" "$RUN/$name.kind"; event "$name released 0 0 -"; fi
   done < "$CONF"; fi
   exit 0
 fi
@@ -164,14 +202,16 @@ done
 
 # ------------------------------------------------------------------ pure
 def conf_text(rows: list[dict]) -> str:
-    """Pure: the list the watchdog reads - one line a tunnel: `<name> <1 = hands off, 0> <users' port>:<address of the far standby's server>:<port there>,...`. A row without a map is left out."""
-    out = ["# written by the panel (services/watch.py): tunnel, hands off, users' port:far address:far port"]
+    """Pure: the list the watchdog reads - one line a tunnel: `<name> <1 = hands off, 0> <users' port>:<address of the far standby's server>:<port there>,... <users' port>:<port of the warm standby on this
+    server>,...` (`-` when the tunnel has no warm standby that is up). A row without a far map is left out."""
+    out = ["# written by the panel (services/watch.py): tunnel, hands off, users' port:far address:far port, users' port:port of the standby of another type here"]
 
     for r in sorted(rows, key=lambda r: r["name"]):
         pairs = [(int(p), str(h), int(q)) for p, h, q in r.get("map") or []]
 
         if pairs:
-            out.append(f"{r['name']} {1 if r.get('hold') else 0} " + ",".join(f"{p}:{h}:{q}" for p, h, q in pairs))
+            warm = ",".join(f"{int(p)}:{int(s)}" for p, s in r.get("warm") or []) or "-"
+            out.append(f"{r['name']} {1 if r.get('hold') else 0} " + ",".join(f"{p}:{h}:{q}" for p, h, q in pairs) + f" {warm}")
 
     return "\n".join(out) + "\n"
 
@@ -189,7 +229,7 @@ def parse_state(out: str) -> dict:
             elif len(p) >= 2 and p[0] == "T":
                 res["at"] = int(p[1])
             elif len(p) >= 6 and p[0] == "W":
-                res["tunnels"][p[1]] = {"state": p[2], "fails": int(p[3]), "held": int(p[4]), "port": int(p[5])}
+                res["tunnels"][p[1]] = {"state": p[2], "fails": int(p[3]), "held": int(p[4]), "port": int(p[5]), "via": p[6] if len(p) > 6 and p[6] != "-" else ""}
             elif len(p) >= 4 and p[0] == "E":
                 res["events"].append({"ts": int(p[1]), "tunnel": p[2], "kind": p[3], "a": p[4] if len(p) > 4 else "", "b": p[5] if len(p) > 5 else "", "c": p[6] if len(p) > 6 else ""})
         except ValueError:
@@ -250,18 +290,26 @@ def _rows(server_id: int, views: dict) -> list[dict]:
         if p["iran_id"] != server_id or f is None or f.get("stale") or f.get("state") != "up" or not f.get("map") or not f.get("iran_host"):
             continue
 
-        hold = False
+        hold, warm = False, []
 
         try:
-            use = dict((standby._view(name)["s"] or {}).get("use") or {})
+            sv = standby._view(name)
+            s = sv.get("s") or {}
+            use = dict(s.get("use") or {})
             hold = bool(use.get("manual") or use.get("by")) or bool(replace.holds(name))
+
+            if s and s.get("state") == "up" and not s.get("stale") and sv.get("p"):          # (the pairs the panel's own handover redirects: `standby.nat_map`)
+                try:
+                    warm = [tuple(int(x) for x in pair.split(":")) for pair in standby.nat_map(list(sv["p"]["ports"]), list(s["ports"])).split(",")]
+                except (ValueError, KeyError, TypeError):
+                    warm = []
         except Exception:
             log.exception("watch: the standby of %s could not be read", name)
             hold = True          # (what cannot be read is not acted on)
 
         fmap = {int(k): int(q) for k, q in f["map"].items()}
         order = [int(x) for x in p.get("ports") or [] if int(x) in fmap] + sorted(k for k in fmap if k not in (p.get("ports") or []))
-        rows.append({"name": name, "hold": hold, "map": [(k, f["iran_host"], fmap[k]) for k in order]})
+        rows.append({"name": name, "hold": hold, "map": [(k, f["iran_host"], fmap[k]) for k in order], "warm": warm})
 
     return rows
 
@@ -326,8 +374,24 @@ def _told(s: dict, ev: dict, views: dict) -> None:
     elif kind == "gave":
         with session() as db:
             emit(db, "ok", "tunnels", f"Watchdog on {s['name']}: {name} has answered for eleven minutes - the rules the watchdog had put for it are off again (after {int(ev['a'] or 0) // 60} minutes).", name)
-    elif kind in ("fardead", "norules"):
-        what = "its far standby does not answer either (the foreign server, or both lines): nothing was put" if kind == "fardead" else "the rules could not be put on the server"
+    elif kind == "tookwarm":          # (1.69.399) the far standby did not answer; the standby of another type on the same server did. The panel changes nothing: when it reaches the server its own order holds (the far standby first)
+        text = (f"Watchdog on {s['name']}: nothing passes through {name} ({ev['a']} failed requests in {ev['b']} s) and its far standby does not answer either - its users were put on its standby of "
+                f"another type on the same server (port {ev['c']}), which carries. They go back when {name} has answered for eleven minutes.")
+
+        with session() as db:
+            emit(db, "warn", "tunnels", text, name)
+
+        try:
+            from . import telegram
+
+            telegram.send_text(text)
+        except Exception:
+            log.warning("watch notice not sent", exc_info=True)
+    elif kind == "switched":
+        with session() as db:
+            emit(db, "info", "tunnels", f"Watchdog on {s['name']}: {name} is still cut; its users were moved to its {'far standby on the other Iran server' if ev['c'] == 'far' else 'standby of another type on the same server'}, which answers now.", name)
+    elif kind in ("fardead", "nopath", "norules"):
+        what = "the rules could not be put on the server" if kind == "norules" else "neither its far standby nor its standby of another type answers (the foreign server, or the line of this server): nothing was put"
 
         with session() as db:
             emit(db, "warn", "tunnels", f"Watchdog on {s['name']}: nothing passes through {name} ({ev['a']} failed requests) and {what}.", name)

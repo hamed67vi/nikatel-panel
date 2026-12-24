@@ -8,8 +8,8 @@ import time
 
 from nikatel.config import get_settings
 from nikatel.db import session
-from nikatel.models import Server
-from nikatel.services import farstandby, replace, standby, watch
+from nikatel.models import Event, Server
+from nikatel.services import farstandby, replace, standby, telegram, watch
 from nikatel.services import settings as st
 from nikatel.ssh import ACTIONS
 
@@ -78,7 +78,7 @@ class Box:
 def test_a_tunnel_that_answers_is_left_alone_and_three_failures_carry_its_users_on(tmp_path):
     box = Box(tmp_path)
     s = box.go(2)
-    assert s["tunnels"]["t1"] == {"state": "ok", "fails": 0, "held": 0, "port": 8072} and box.rules() == "" and s["events"] == []
+    assert s["tunnels"]["t1"] == {"state": "ok", "fails": 0, "held": 0, "port": 8072, "via": ""} and box.rules() == "" and s["events"] == []
     box.answers("203.0.113.9:58072 http", "203.0.113.9:61425 https")                    # nothing passes through the tunnel any more; its far standby answers
     s = box.go(2)
     assert s["tunnels"]["t1"]["state"] == "fail" and s["tunnels"]["t1"]["fails"] == 2 and box.rules() == ""          # two failures: not yet
@@ -115,7 +115,7 @@ def test_nothing_is_put_when_the_far_standby_does_not_answer_either_or_the_panel
     box.go(1)
     box.answers()                                                                       # the foreign server is off: neither the tunnel nor its far standby answers
     s = box.go(4)
-    assert s["tunnels"]["t1"]["fails"] == 4 and s["tunnels"]["t1"]["held"] == 0 and box.rules() == "" and [e["kind"] for e in s["events"]] == ["fardead"]          # said once, not at every round
+    assert s["tunnels"]["t1"]["fails"] == 4 and s["tunnels"]["t1"]["held"] == 0 and box.rules() == "" and [e["kind"] for e in s["events"]] == ["nopath"]          # said once, not at every round
     (tmp_path / "conf").write_text(f"t1 1 {MAP}\n")
     box.answers("203.0.113.9:58072 http", "203.0.113.9:61425 https")
     s = box.go(4)
@@ -125,7 +125,7 @@ def test_nothing_is_put_when_the_far_standby_does_not_answer_either_or_the_panel
 def test_a_port_that_speaks_neither_http_nor_tls_is_not_the_one_that_is_asked_and_release_gives_everything_back(tmp_path):
     box = Box(tmp_path, conf="# a comment\nt1 0 1825:203.0.113.9:51825,11425:203.0.113.9:61425\n")
     box.answers("127.0.0.1:11425 https", "203.0.113.9:61425 https")                     # 1825 is Shadowsocks: nothing to ask it
-    assert box.go(1)["tunnels"]["t1"] == {"state": "ok", "fails": 0, "held": 0, "port": 11425}
+    assert box.go(1)["tunnels"]["t1"] == {"state": "ok", "fails": 0, "held": 0, "port": 11425, "via": ""}
     box.answers("203.0.113.9:61425 https")
     assert box.go(3)["tunnels"]["t1"]["held"] > 0 and "--dport 1825 " in box.rules() and "--dport 11425 " in box.rules()          # every port of the tunnel goes over, also the one that could not be asked
     box.go(1, "release")
@@ -137,11 +137,11 @@ def test_a_port_that_speaks_neither_http_nor_tls_is_not_the_one_that_is_asked_an
 
 # ------------------------------------------------------------------ pure
 def test_the_list_and_the_state():
-    text = watch.conf_text([{"name": "t2", "hold": True, "map": [(8075, "203.0.113.9", 58075)]}, {"name": "t1", "hold": False, "map": [(8072, "203.0.113.9", 58072), (11425, "203.0.113.9", 61425)]},
+    text = watch.conf_text([{"name": "t2", "hold": True, "map": [(8075, "203.0.113.9", 58075)]}, {"name": "t1", "hold": False, "map": [(8072, "203.0.113.9", 58072), (11425, "203.0.113.9", 61425)], "warm": [(8072, 28072), (11425, 31425)]},
                             {"name": "t3", "hold": False, "map": []}])
-    assert text.splitlines()[1:] == [f"t1 0 {MAP}", "t2 1 8075:203.0.113.9:58075"] and text.startswith("#") and text.endswith("\n")
-    got = watch.parse_state("W t1 fail 3 1700000000 8072\nW t2 ok 0 0 8075\nT 1700000005\nA active\nE 1700000000 t1 took 3 9 203.0.113.9\nE x broken\nnoise\n")
-    assert got["active"] == "active" and got["at"] == 1700000005 and got["tunnels"]["t1"] == {"state": "fail", "fails": 3, "held": 1700000000, "port": 8072}
+    assert text.splitlines()[1:] == [f"t1 0 {MAP} 8072:28072,11425:31425", "t2 1 8075:203.0.113.9:58075 -"] and text.startswith("#") and text.endswith("\n")
+    got = watch.parse_state("W t1 fail 3 1700000000 8072 far\nW t2 ok 0 0 8075 -\nT 1700000005\nA active\nE 1700000000 t1 took 3 9 203.0.113.9\nE x broken\nnoise\n")
+    assert got["active"] == "active" and got["at"] == 1700000005 and got["tunnels"]["t1"] == {"state": "fail", "fails": 3, "held": 1700000000, "port": 8072, "via": "far"}
     assert got["events"] == [{"ts": 1700000000, "tunnel": "t1", "kind": "took", "a": "3", "b": "9", "c": "203.0.113.9"}] and watch.parse_state("") == {"active": "", "at": 0, "tunnels": {}, "events": []}
     assert "nikatel-watch release" in ACTIONS["watch_remove"][0] and "/run/nikatel-watch/state" in ACTIONS["watch_state"][0]
 
@@ -214,3 +214,67 @@ def test_the_switch(monkeypatch, client):
     assert client.put("/api/watch", json={"servers": [w.fid]}).status_code == 400       # a foreign server
     j = client.put("/api/watch", json={"on": True, "servers": [w.sid]}).json()
     assert j["on"] is True and j["servers"] == [w.sid]
+
+
+# ------------------------------------------------------------------ the second way (1.69.399): the standby of another type on the same server
+WARM = "8072:28072,11425:31425"
+
+
+def test_when_the_far_standby_does_not_answer_the_standby_of_another_type_on_the_same_server_takes_the_users(tmp_path):
+    """1.69.399 - the owner: what if the Iran servers lose their line abroad and the panel reaches none of them? A cut of one protocol leaves another one open: the warm standby is another TYPE."""
+    box = Box(tmp_path, conf=f"t1 0 {MAP} {WARM}\n")
+    box.go(1)
+    box.answers("127.0.0.1:28072 http", "127.0.0.1:31425 https")                        # the tunnel and its far standby are both dead; the warm standby of this server answers
+    s = box.go(3)
+    assert s["tunnels"]["t1"]["held"] > 0 and s["tunnels"]["t1"]["via"] == "warm" and [e["kind"] for e in s["events"]] == ["tookwarm"] and s["events"][0]["c"] == "28072"
+    rules = box.rules()
+    assert "nat -A NKDET_PRE -p tcp --dport 8072 -m comment --comment nikatel-detour -j REDIRECT --to-ports 28072" in rules
+    assert "nat -A NKDET_PRE -p tcp --dport 11425 -m comment --comment nikatel-detour -j REDIRECT --to-ports 31425" in rules and "DNAT" not in rules
+    assert "filter -A INPUT -p tcp --dport 28072 -m comment --comment nikatel-watch -j ACCEPT" in rules and "nat -A PREROUTING -m comment --comment nikatel-detour -j NKDET_PRE" in rules
+    box.answers("127.0.0.1:28072 http", "127.0.0.1:31425 https", "203.0.113.9:58072 http", "203.0.113.9:61425 https")          # the far standby answers again: it is preferred (another Iran server)
+    s = box.go(1)
+    assert s["tunnels"]["t1"]["via"] == "warm" and s["tunnels"]["t1"]["fails"] == 4      # asked again only every fifth round
+    s = box.go(1)
+    assert s["tunnels"]["t1"]["via"] == "far" and [e["kind"] for e in s["events"]] == ["tookwarm", "switched"] and s["events"][1]["c"] == "far"
+    rules = box.rules()
+    assert "--to-destination 203.0.113.9:58072" in rules and "REDIRECT" not in rules and "nikatel-watch" not in rules          # its own redirect and its accept are gone
+    box.answers("127.0.0.1:28072 http", "127.0.0.1:31425 https")                        # ... and when the far standby dies while it carries, the warm one takes them back
+    s = box.go(5)
+    assert s["tunnels"]["t1"]["via"] == "warm" and s["events"][-1]["kind"] == "switched" and s["events"][-1]["c"] == "warm" and "DNAT" not in box.rules().replace("ctstate DNAT", "")
+    box.answers("127.0.0.1:8072 http", "127.0.0.1:11425 https")
+    s = box.go(1, NKW_HOLD="0")
+    assert s["tunnels"]["t1"]["held"] == 0 and s["tunnels"]["t1"]["via"] == "" and s["events"][-1]["kind"] == "gave" and "--dport 8072 " not in box.rules() and "nikatel-watch" not in box.rules()
+
+
+def test_nothing_is_put_when_neither_way_answers_and_a_tunnel_without_a_warm_standby_is_as_before(tmp_path):
+    box = Box(tmp_path, conf=f"t1 0 {MAP} {WARM}\n")
+    box.go(1)
+    box.answers()
+    s = box.go(4)
+    assert s["tunnels"]["t1"]["held"] == 0 and box.rules() == "" and [e["kind"] for e in s["events"]] == ["nopath"]
+    old = Box(tmp_path / "o") if (tmp_path / "o").mkdir() is None else None              # a list written before the second way: three fields a line
+    old.go(1)
+    old.answers("127.0.0.1:28072 http")
+    assert old.go(4)["tunnels"]["t1"]["held"] == 0 and old.rules() == ""
+
+
+def test_the_panel_writes_the_ports_of_the_warm_standby_and_says_what_the_watchdog_did(monkeypatch):
+    w = World(monkeypatch)
+    told = []
+    monkeypatch.setattr(standby, "_view", lambda name: {"p": {"ports": [8072, 11425]}, "s": {"state": "up", "stale": "", "ports": [28072, 31425], "use": None}})
+    monkeypatch.setattr(telegram, "send_text", lambda text, require_enabled=True: told.append(text) or (True, ""))
+    rows = watch._rows(w.sid, w.views)
+    assert rows[0]["warm"] == [(8072, 28072), (11425, 31425)] and watch.conf_text(rows).splitlines()[1] == f"t1 0 {MAP} {WARM}"
+    monkeypatch.setattr(standby, "_view", lambda name: {"p": {"ports": [8072, 11425]}, "s": {"state": "down", "stale": "", "ports": [28072, 31425], "use": None}})
+    assert watch._rows(w.sid, w.views)[0]["warm"] == [] and watch.conf_text(watch._rows(w.sid, w.views)).splitlines()[1].endswith(" -")          # a warm standby that is not up is no second way
+    s = {"id": w.sid, "name": "abc01"}
+    watch._told(s, {"ts": 1, "tunnel": "t1", "kind": "tookwarm", "a": "3", "b": "9", "c": "28072"}, w.views)
+    assert len(told) == 1 and "its far standby does not answer either" in told[0] and "standby of another type on the same server (port 28072)" in told[0] and w.took == []
+    watch._told(s, {"ts": 2, "tunnel": "t1", "kind": "switched", "a": "5", "b": "0", "c": "far"}, w.views)
+    watch._told(s, {"ts": 3, "tunnel": "t1", "kind": "nopath", "a": "3", "b": "0", "c": "203.0.113.9"}, w.views)
+    assert len(told) == 1                                                               # those two are events only
+
+    with session() as db:
+        texts = [e.text for e in db.query(Event).order_by(Event.id) if e.text.startswith("Watchdog on abc01")]
+
+    assert len(texts) == 3 and "far standby on the other Iran server" in texts[1] and "neither its far standby nor its standby of another type answers" in texts[2]
