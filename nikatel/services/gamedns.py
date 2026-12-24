@@ -72,7 +72,16 @@ def conf(v: dict | None) -> dict:
     v = v or {}
     return {"on": bool(v.get("on", True)), "nodes": [dict(n) for n in v.get("nodes") or [] if isinstance(n, dict)], "names": [str(x) for x in v.get("names") or []], "direct": [str(x) for x in v.get("direct") or []],
             "upstream": [str(x) for x in v.get("upstream") or []], "always": [str(x) for x in v.get("always") or []], "customers": [dict(c) for c in v.get("customers") or [] if isinstance(c, dict)],
-            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "page_art": str(v.get("page_art") or ""), "page_art_n": int(v.get("page_art_n") or 0), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}, "limits": limits_of(v.get("limits"))}
+            "next_id": int(v.get("next_id") or 1), "bot": bool(v.get("bot")), "bot_server": int(v.get("bot_server") or 0), "bot_db": str(v.get("bot_db") or "nikabot"), "page_host": str(v.get("page_host") or ""), "page_art": str(v.get("page_art") or ""), "page_art_n": int(v.get("page_art_n") or 0), "seen": {str(k): float(x) for k, x in (v.get("seen") or {}).items()}, "limits": limits_of(v.get("limits")), "front": front_of(v.get("front"))}
+
+
+def front_of(v) -> dict:
+    """Pure (1.69.412): the server abroad the chosen customers reach straight, or {} - {"server_id", "ip", "for": "all" or the numbers of the customers, "code_rev"}."""
+    if not isinstance(v, dict) or not v.get("server_id") or not v.get("ip"):
+        return {}
+
+    who = v.get("for")
+    return {"server_id": int(v["server_id"]), "ip": str(v["ip"]), "for": "all" if who == "all" else sorted({int(x) for x in who if isinstance(x, int) and not isinstance(x, bool)}) if isinstance(who, list) else [], "code_rev": str(v.get("code_rev") or "")}
 
 
 def limits_of(v) -> dict:
@@ -199,7 +208,7 @@ def peer_of(cidr: str) -> str:
 
 def parse_look(text: str) -> dict:
     """Pure: what the read of a server said."""
-    out: dict = {"node": "unknown", "exit": "unknown", "stats": {}, "regs": [], "links": [], "whole": "GDNS_END" in text}
+    out: dict = {"node": "unknown", "exit": "unknown", "stats": {}, "regs": [], "links": [], "front": "", "fstats": {}, "ports": [], "whole": "GDNS_END" in text}
 
     for ln in text.splitlines():
         kind, _, rest = ln.partition(" ")
@@ -207,7 +216,11 @@ def parse_look(text: str) -> dict:
         if kind == "GDNS_ACTIVE":
             parts = rest.split()
             out["node"], out["exit"] = (parts + ["unknown", "unknown"])[:2]
-        elif kind in ("GDNS_STATS", "GDNS_REG") and rest.strip():
+        elif kind == "GDNS_FRONT":
+            out["front"] = rest.strip()
+        elif kind == "GDNS_PORTS":
+            out["ports"] = rest.split()
+        elif kind in ("GDNS_STATS", "GDNS_FSTATS", "GDNS_REG") and rest.strip():
             try:
                 d = json.loads(rest)
             except ValueError:
@@ -215,6 +228,8 @@ def parse_look(text: str) -> dict:
 
             if kind == "GDNS_STATS" and isinstance(d, dict):
                 out["stats"] = d
+            elif kind == "GDNS_FSTATS" and isinstance(d, dict):
+                out["fstats"] = d
             elif (kind == "GDNS_REG" and isinstance(d, dict) and isinstance(d.get("t"), (int, float)) and math.isfinite(d["t"]) and 0 < d["t"] < _now() + 300 and isinstance(d.get("id"), int)
                   and public_v4(str(d.get("ip")))):          # (a moment far ahead would hold back every later registration of that node: it is not taken)
                 out["regs"].append({"t": float(d["t"]), "id": d["id"], "ip": str(d["ip"]), **({"del": 1} if d.get("del") else {})})          # ("del": he took that address away on his page)
@@ -341,6 +356,11 @@ def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None
     lim = c.get("limits") or LIMITS
     doc["limits"] = {k: int(lim[k]) for k in ("qps", "qpm", "reg_day")}
 
+    f = c.get("front") or {}
+
+    if f.get("ip") and f.get("for"):          # who is sent straight abroad; the node itself looks whether that way is open and falls back to its own address when it is not
+        doc["front"] = {"ip": f["ip"], "for": f["for"]}
+
     if over:          # customers past their share of today: the node answers them a game's real address
         doc["over"] = sorted(int(x) for x in over)
 
@@ -353,6 +373,17 @@ def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None
     if acme:          # the proof a certificate authority is about to ask this name for
         doc["acme"] = dict(acme)
 
+    doc["rev"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
+    return doc
+
+
+def front_state(c: dict, over: list[int] | None = None) -> dict:
+    """Pure: the document of the front abroad: the names, and only the customers who are sent there with their registered addresses (no key of theirs, not even its hash: nothing is asked for one there)."""
+    f = c["front"]
+    nodes = sorted({str(n["self"]) for n in c["nodes"] if n.get("self")})
+    customers = [{"id": int(x["id"]), "key": str(x["id"]), "max": max(1, int(x.get("max") or 1)), "until": int(x.get("until") or 0), "ips": [ip for ip in x.get("ips") or [] if public_v4(ip)]}
+                 for x in (c["customers"] if c["on"] else []) if not x.get("off") and not x.get("blocked") and (f["for"] == "all" or int(x["id"]) in f["for"])]
+    doc = {"role": "front", "self": f["ip"], "names": c["names"], "direct": c["direct"], "always": nodes, "probe": nodes, "customers": customers, **({"over": sorted(int(x) for x in over)} if over else {})}
     doc["rev"] = hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
     return doc
 
@@ -539,7 +570,7 @@ def _say(level: str, text: str, ref: str) -> None:
         emit(db, level, "servers", text, ref)
 
 
-KEPT = ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n", "limits")          # the document `gamedns`
+KEPT = ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n", "limits", "front")          # the document `gamedns`
 
 
 def _save(c: dict) -> None:
@@ -641,6 +672,136 @@ def remove_node(server_id: int) -> dict:
     return state()
 
 
+# ------------------------------------------------------------------ the owner's word: the front, the way straight abroad
+def _install_front(c: dict, row: dict) -> None:
+    _put(row, "node.py", CODE.read_bytes())
+    _put(row, "front.json", _doc(front_state(c, _over(c))))
+    _unit(row, "front")
+    c["front"]["code_rev"] = code_rev()
+
+
+def set_front(server_id: int, who: str | list[int]) -> dict:
+    """Which server abroad the games are reached on directly, and for whom: "all", or the numbers of the customers ([] = nobody yet). 0 = no front: everything goes through Iran again. The nodes
+    take it within half a minute, and use the front only while they can reach it. ValueError when the server cannot be one; SSHError when it did not take it."""
+    if get_settings().read_only:
+        raise ValueError("the panel is read-only")
+
+    row = _server(server_id) if server_id else None
+
+    if server_id and (row is None or row["role"] == "iran" or not row["enabled"]):
+        raise ValueError("the front is a server abroad that is in the panel")
+
+    if row is not None and not public_v4(row["host"]):
+        raise ValueError("the server must be known to the panel by its public IPv4 address: that address is what the games' names are answered with")
+
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        old = c["front"]
+
+        if row is not None and not c["nodes"]:
+            raise ValueError("add a node first: the DNS itself stays in Iran")
+
+        if isinstance(who, list) and any(all(int(x["id"]) != int(cid) for x in c["customers"]) for cid in who):
+            raise ValueError("there is no customer with this id")
+
+        if row is None or (old and old["server_id"] != row["id"]):
+            c["front"] = {}
+
+        if row is not None:
+            same = old.get("server_id") == row["id"] and old.get("ip") == row["host"]
+            c["front"] = front_of({"server_id": row["id"], "ip": row["host"], "for": who, "code_rev": old.get("code_rev") if same else ""})
+            look = _look(row)
+
+            if look["front"] != "active" or not same:
+                busy = [p for p in look["ports"] if look["front"] != "active"]
+
+                if busy:
+                    raise ValueError(f"port 80 or 443 of {row['name']} is in use by {', '.join(busy)}: the games come in on these two, so they must be free")
+
+                _install_front(c, row)
+
+        _save(c)
+
+        if old and old["server_id"] != c["front"].get("server_id"):          # the nodes first, so nobody is sent to a front that is not there any more
+            for n in c["nodes"]:
+                nrow = _server(int(n.get("server_id") or 0))
+
+                try:
+                    if nrow is not None:
+                        _put(nrow, "state.json", _doc(node_state(c, n, _panel_ip(), _MEM["acme"], _over(c))))
+                except SSHError as e:
+                    log.warning("%s was not told that the front is gone (the next round does it; it falls back by itself): %s", nrow["name"], e)
+
+            orow = _server(old["server_id"])
+
+            try:
+                if orow is not None:
+                    run_action(_node(orow), "gdns_remove", {"ROLE": "front"}, timeout=60)
+            except SSHError as e:
+                log.warning("the front could not be taken off %s: %s", orow["name"], e)
+
+    _MEM["front"] = {}
+    f = c["front"]
+    _say("info", f"Gaming DNS: the games go straight to {row['name']} for " + ("everybody." if f["for"] == "all" else f"{len(f['for'])} chosen customers.") if row else "Gaming DNS: no way straight abroad any more, the games go through Iran.", row["name"] if row else "gamedns")
+    return state()
+
+
+def _front_look(c: dict) -> tuple[dict, dict] | None:
+    """The front read once: (its server, what it said), None when there is none or it did not answer. It never stops the job: the nodes fall back by themselves."""
+    f = c["front"]
+
+    if not f:
+        return None
+
+    row, mem = _server(f["server_id"]), _MEM.setdefault("front", {})
+
+    try:
+        if row is None or not row["enabled"]:
+            raise ValueError("the server is not among the servers any more")
+
+        look = _look(row)
+
+        if not look["whole"]:
+            raise SSHError("the read came back cut")
+
+        error = "" if look["front"] == "active" else f"the service is {look['front'] or 'unknown'}"
+
+        if row["host"] != f["ip"]:
+            error = "the address of the server changed: set the front again"
+
+        mem.update(error=error, at=_now(), active=not error, stats=look["fstats"])
+        out = (row, {"stats": look["fstats"], "regs": []})
+    except (SSHError, ValueError, OSError, TypeError, AttributeError, KeyError) as e:
+        mem.update(error=str(e)[:200], at=_now(), active=False)
+        out = None
+
+    name, failing = row["name"] if row else "?", _MEM["failing"]
+
+    if mem["error"] and "front" not in failing:
+        failing.add("front")
+        _say("warn", f"Gaming DNS: the way straight abroad over {name} does not work ({mem['error'][:120]}). The games go through Iran meanwhile.", name)
+    elif not mem["error"] and "front" in failing:
+        failing.discard("front")
+        _say("ok", f"Gaming DNS: the way straight abroad over {name} works again.", name)
+
+    return out
+
+
+def _front_seen(looks: dict) -> None:
+    """Said once when a node that used the front cannot reach it any more, and once when it can again."""
+    ups = _MEM.setdefault("front_up", {})
+
+    for sid, (row, look) in looks.items():
+        up = bool((look["stats"].get("front") or {}).get("up"))
+
+        if ups.get(sid) and not up:
+            _say("warn", f"Gaming DNS on {row['name']}: the front abroad does not answer from there, the games go through Iran meanwhile.", row["name"])
+        elif ups.get(sid) is False and up:
+            _say("ok", f"Gaming DNS on {row['name']}: the front abroad answers, the chosen customers go straight there.", row["name"])
+
+        ups[sid] = up
+
+
 # ------------------------------------------------------------------ the job
 def run() -> None:
     """Every 30 seconds: read every node, take in what was registered there, write the document to the nodes that do not have the current one. Nothing without a node."""
@@ -681,6 +842,11 @@ def run() -> None:
 
         _tell(sid, row["name"], mem.get("error") or "")
 
+    flook = _front_look(c0)
+
+    if c0["front"]:
+        _front_seen(looks)
+
     sold = None
 
     if c0["bot"]:          # what the shop bot sold since the last look (one read of its table; a failed read changes nothing)
@@ -697,7 +863,7 @@ def run() -> None:
         if sold is not None and c["bot"] and merge_bot(c, sold, _now()):
             changed = True
 
-        for sid, (_row, look) in looks.items():
+        for sid, (_row, look) in [*looks.items(), *([("front", flook)] if flook else [])]:          # (what goes straight abroad is counted by the front, into the same use of the customer)
             seen = c["seen"].get(str(sid), 0.0)
             new = [r for r in look["regs"] if r["t"] > seen]
 
@@ -750,6 +916,20 @@ def run() -> None:
         _say("warn", text, ref)
 
     panel_ip, rev, pem, over = _panel_ip(), code_rev(), tls_pem(c), _over(c)
+
+    if flook and c["front"] and c["front"]["server_id"] == flook[0]["id"]:          # the front before the nodes: nobody is sent to a front that does not know him yet
+        try:
+            if c["front"]["code_rev"] != rev:
+                with _LOCK:
+                    c2 = conf(st.get("gamedns"))
+
+                    if c2["front"].get("server_id") == flook[0]["id"]:
+                        _install_front(c2, flook[0])
+                        _save(c2)
+            elif flook[1]["stats"].get("rev") != front_state(c, over)["rev"]:
+                _put(flook[0], "front.json", _doc(front_state(c, over)))
+        except (SSHError, ValueError, OSError, TypeError, KeyError) as e:
+            _MEM["front"]["error"] = str(e)[:200]
 
     for n in c["nodes"]:
         sid = int(n.get("server_id") or 0)
@@ -1047,6 +1227,10 @@ def remove_customer(cid: int) -> dict:
         c = conf(st.get("gamedns"))
         cust = _customer(c, cid)
         c["customers"] = [x for x in c["customers"] if x is not cust]
+
+        if isinstance(c["front"].get("for"), list):
+            c["front"]["for"] = [x for x in c["front"]["for"] if x != int(cid)]
+
         _save(c)
 
     return state()
@@ -1072,10 +1256,14 @@ def state() -> dict:
         nodes.append({"server_id": sid, "server": row["name"] if row else "", "address": n.get("self") or "", "exit_server_id": int(n.get("exit_server_id") or 0), "exit": ex["name"] if ex else "", "link": n.get("link") or "",
                       "active": bool(mem.get("active")), "error": mem.get("error") or "", "looked_at": mem.get("at") or 0, "current": bool(s) and s.get("rev") == node_state(c, n, _panel_ip(), _MEM["acme"], _over(c))["rev"], "tls": bool(pem) and s.get("tls") == tls_fp(pem),
                       "queries": int(s.get("queries") or 0), "game_queries": int(s.get("game_queries") or 0), "refused": int(s.get("refused") or 0), "carried": int(s.get("carried") or 0), "open": int(s.get("open") or 0),
-                      "bytes": int(s.get("bytes") or 0), "exit_failed": int(s.get("exit_failed") or 0), "since": int(s.get("since") or 0)})
+                      "bytes": int(s.get("bytes") or 0), "exit_failed": int(s.get("exit_failed") or 0), "since": int(s.get("since") or 0), "front_up": bool((s.get("front") or {}).get("up")), "front_bad": [str(x)[:80] for x in (s.get("front") or {}).get("bad") or []][:50]})
 
+    f, fm = c["front"], _MEM.get("front") or {}
+    frow, fs = _server(f["server_id"]) if f else None, fm.get("stats") or {}
+    front = {"server_id": f["server_id"], "server": frow["name"] if frow else "", "address": f["ip"], "for": f["for"], "active": bool(fm.get("active")), "error": fm.get("error") or "", "carried": int(fs.get("carried") or 0), "open": int(fs.get("open") or 0),
+             "refused": int(fs.get("refused") or 0), "bytes": int(fs.get("bytes") or 0)} if f else None
     customers = [_shown(c, x, now) for x in c["customers"]]
-    return {"limits": c["limits"], "on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
+    return {"front": front, "limits": c["limits"], "on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
             "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "page_host": c["page_host"], "page_art": c["page_art"], "page_art_n": c["page_art_n"],
             "cert": {"state": _MEM["cert"].get("state") or "", "text": _MEM["cert"].get("text") or "", "ready": bool(pem), "host": str(t.get("host") or ""), "not_after": int(t.get("not_after") or 0)}, "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
 

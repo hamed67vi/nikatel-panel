@@ -1030,6 +1030,9 @@ echo "GDNS_STATS $(cat /run/nikatel-gdns/stats.json 2>/dev/null)"
 [ -f /var/lib/nikatel-gdns/reg.jsonl ] && head -500 /var/lib/nikatel-gdns/reg.jsonl | sed -e 's/^/GDNS_REG /'
 ip -d -o link show type gre 2>/dev/null | while read -r _ n rest; do n=${n%%@*}; n=${n%:}; p=$(echo "$rest" | grep -oE 'peer [0-9.]+' | cut -d' ' -f2); a=$(ip -4 -o addr show dev "$n" 2>/dev/null | awk '{print $4}' | head -1)
   [ -n "$p" ] && [ -n "$a" ] && echo "GDNS_LINK $n $a $p"; done
+echo "GDNS_FRONT $(systemctl is-active nikatel-gdns-front 2>/dev/null)"
+echo "GDNS_FSTATS $(cat /run/nikatel-gdns-front/stats.json 2>/dev/null)"
+echo "GDNS_PORTS $(ss -Hltnp '( sport = :80 or sport = :443 )' 2>/dev/null | grep -oE '\("[^"]+"' | tr -d '("' | sort -u | tr '\n' ' ')"
 echo GDNS_END
 """, {}),
 
@@ -1813,14 +1816,14 @@ if [ '@MODE@' = on ]; then systemctl enable --now nikatel-rps.service >/dev/null
     "web_put": (r"""set -e; mkdir -p "$(dirname '@PATH@')"; echo '@B64@' | base64 -d > '@PATH@.nikatel-tmp'; chmod 0644 '@PATH@.nikatel-tmp'; mv -f '@PATH@.nikatel-tmp' '@PATH@'; echo "WROTE @PATH@"
 """, {"PATH": r"^/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}/(index\.html|data\.js|vazirmatn-(arabic|latin)\.woff2)$", "B64": _B64}),
 
-    # the GAMING DNS (services/gamedns.py, 1.69.373). `gdns_put`: ONE of its four files into /etc/nikatel-gdns (the program, the customer's page, the document of a node, the settings of an exit), readable by
+    # the GAMING DNS (services/gamedns.py, 1.69.373). `gdns_put`: ONE of its files into /etc/nikatel-gdns (the program, the customer's page, the document of a node, the settings of an exit), readable by
     # root only (the document holds the hashes of the customers' keys), written beside and moved so the service never reads half a file. "WROTE <file>".
     "gdns_put": (r"""set -e; umask 077; mkdir -p /etc/nikatel-gdns; echo '@B64@' | base64 -d > '/etc/nikatel-gdns/@FILE@.nikatel-tmp'; mv -f '/etc/nikatel-gdns/@FILE@.nikatel-tmp' '/etc/nikatel-gdns/@FILE@'; echo "WROTE @FILE@"
-""", {"FILE": r"^(node\.py|page\.html|state\.json|exit\.json|tls\.pem)$", "B64": _B64}),
+""", {"FILE": r"^(node\.py|page\.html|state\.json|exit\.json|front\.json|tls\.pem)$", "B64": _B64}),
 
-    # `gdns_unit`: the service of the node (on an Iran server: DNS on 53, the games on 80 and 443 of its own address) or of the exit (abroad: one port on the inner address of a link), written, enabled and
+    # `gdns_unit`: the service of the node (on an Iran server: DNS on 53, the games on 80 and 443 of its own address) or of the exit (abroad: one port on the inner address of a link) or of the front (abroad: 80 and 443 of its own address), written, enabled and
     # (re)started. It may write nothing but its own state and run folders. "GDNS_UNIT <role> <active|...>".
-    "gdns_unit": (r"""R='@ROLE@'; U=nikatel-gdns; [ "$R" = exit ] && U=nikatel-gdns-exit
+    "gdns_unit": (r"""R='@ROLE@'; U=nikatel-gdns; D=nikatel-gdns; [ "$R" = exit ] && U=nikatel-gdns-exit; [ "$R" = front ] && U=nikatel-gdns-front && D=$U
 [ -s /etc/nikatel-gdns/node.py ] || { echo "GDNS_UNIT $R failed the program is not on this server"; exit 0; }
 cat > /etc/systemd/system/$U.service <<UNIT
 [Unit]
@@ -1829,12 +1832,14 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+Environment=NK_GDNS_RUN=/run/$D
+Environment=NK_GDNS_VAR=/var/lib/$D
 ExecStart=/usr/bin/python3 /etc/nikatel-gdns/node.py $R
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
-StateDirectory=nikatel-gdns
-RuntimeDirectory=nikatel-gdns
+StateDirectory=$D
+RuntimeDirectory=$D
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -1844,14 +1849,14 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload; systemctl enable $U >/dev/null 2>&1 || true; systemctl restart $U 2>&1 | tail -2; sleep 2; echo "GDNS_UNIT $R $(systemctl is-active $U 2>/dev/null || echo unknown)"
-""", {"ROLE": r"^(node|exit)$"}),
+""", {"ROLE": r"^(node|exit|front)$"}),
 
-    # `gdns_remove`: one of the two services off this server; the files go when neither is left. "GDNS_REMOVED <role>".
-    "gdns_remove": (r"""R='@ROLE@'; U=nikatel-gdns; [ "$R" = exit ] && U=nikatel-gdns-exit
+    # `gdns_remove`: one of the three services off this server; the files go when none is left. "GDNS_REMOVED <role>".
+    "gdns_remove": (r"""R='@ROLE@'; U=nikatel-gdns; [ "$R" = exit ] && U=nikatel-gdns-exit; [ "$R" = front ] && U=nikatel-gdns-front
 systemctl disable --now $U >/dev/null 2>&1 || true; rm -f /etc/systemd/system/$U.service; systemctl daemon-reload
-[ -f /etc/systemd/system/nikatel-gdns.service ] || [ -f /etc/systemd/system/nikatel-gdns-exit.service ] || rm -rf /etc/nikatel-gdns /var/lib/nikatel-gdns
+[ -f /etc/systemd/system/nikatel-gdns.service ] || [ -f /etc/systemd/system/nikatel-gdns-exit.service ] || [ -f /etc/systemd/system/nikatel-gdns-front.service ] || rm -rf /etc/nikatel-gdns /var/lib/nikatel-gdns
 echo "GDNS_REMOVED $R"
-""", {"ROLE": r"^(node|exit)$"}),
+""", {"ROLE": r"^(node|exit|front)$"}),
 
     # the exit of the Google AI sites (services/googleexit.py, 1.69.358): it leaves with the other address of its server from now on. The new config is tested before it is used and the old one is put back when the service does not
     # come up. "GEXIT_USE ok <way>" or "GEXIT_USE failed <why>". The same way again = a restart of the service.

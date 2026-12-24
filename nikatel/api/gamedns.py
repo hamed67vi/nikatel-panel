@@ -1,4 +1,6 @@
 """The gaming DNS (services/gamedns.py, 1.69.373): its nodes, the names of the games, and the customers with their links and addresses."""
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -32,6 +34,11 @@ class ConfIn(BaseModel):
     bot_db: str | None = Field(None, pattern=r"^[A-Za-z0-9_]{1,40}$")   # the name of its database there
     bot: bool | None = None                                            # true: the customers the shop bot sold (its table gdns_subs) are taken in every half minute
     limits: LimitsIn | None = None                                     # what holds misuse back; only the numbers sent are changed
+
+
+class FrontIn(BaseModel):
+    server_id: int = Field(ge=0)                                       # the server abroad the games are reached on directly (0: none, everything through Iran)
+    who: Literal["all"] | list[int] = Field(default_factory=list, max_length=1000)          # for everybody, or for these customers
 
 
 class NodeIn(BaseModel):
@@ -86,6 +93,12 @@ def gamedns_put(body: ConfIn):
 def gamedns_cert():
     """Ask Let's Encrypt for a certificate of the page's name (the name must point to a node). It takes half a minute beside this call: `cert` of the state says how it went."""
     return {"ok": True, **_do(gamedns.cert_start)}
+
+
+@router.put("/gamedns/front")
+def gamedns_front(body: FrontIn):
+    """The way straight abroad (1.69.412): the names of the games are answered with the address of this foreign server for the chosen customers, so only their DNS questions touch Iran."""
+    return {"ok": True, **_do(gamedns.set_front, body.server_id, body.who)}
 
 
 @router.post("/gamedns/nodes")

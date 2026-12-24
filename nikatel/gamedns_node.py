@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """THE GAMING DNS of the panel, as it runs on a server (services/gamedns.py writes this file there; nothing but the standard library, so an Iran server needs no package).
 
-Two roles, one file:
+Three roles, one file:
 
   node   on an IRAN server. A customer puts the address of this server as the DNS of his console, PC or phone - nothing is installed on his side. For the names of the games
          (the list the panel writes) the DNS answers with the address of THIS server; every other name is asked of the server's own resolvers and answered as it is. So a
@@ -14,9 +14,15 @@ Two roles, one file:
   exit   on a server ABROAD, listening on the inner address of the link the two servers already have. It takes "C <name> <port>\n" from the node, opens the connection
          from abroad, says "OK\n" and carries the bytes. Only names (never an address), only ports 80 and 443, never a private destination, only from the node's address.
 
+  front  on a server ABROAD, open to the internet on 443 and 80 of its address (1.69.412; the owner, 2026-12-24: "can it be so that the traffic of Iran is not used at all?"). For the customers
+         the panel chose, the node answers a game's name with the address of the FRONT, so the connection goes from the customer straight abroad and only his DNS questions touch
+         Iran. The front takes the same registered addresses and the same names as a node, and opens the real connection itself. Every node asks the front every ten seconds, with
+         the hello of a real game's name: when it does not come back, the node answers with its OWN address again and the games go through Iran as before, by themselves.
+
 Files:   /etc/nikatel-gdns/state.json   written by the panel (read again within two seconds of a change)
          /etc/nikatel-gdns/page.html    the customer's page
          /etc/nikatel-gdns/exit.json    the exit's listen address and who may use it
+         /etc/nikatel-gdns/front.json   the document of a front (the same shape as state.json, with "role": "front")
          /var/lib/nikatel-gdns/reg.jsonl  what customers registered here since the panel last read it (the panel reads it, puts it into the state of every node and says up
                                           to which moment it did: `reg_seen`)
          /run/nikatel-gdns/stats.json   counters for the panel"""
@@ -52,6 +58,10 @@ NO_TYPES = (10, 251, 252, 255)          # questions never answered and never pas
 FORWARD_MAX = 500         # questions that wait for a resolver at one moment
 ANSWER_MAX = 1232         # bytes of a forwarded answer; a longer one goes back cut short and marked so (nothing here makes a small question into a big answer)
 TLS_WAIT = 20             # seconds one visit of the page over TLS may take, the handshake included
+FRONT_EVERY = 10          # seconds between two looks of a node at the front
+FRONT_WAIT = 4            # seconds one step of such a look may take
+PROBE_OK = b"\x15\x03\x03\x00\x02\x01\x5a"          # what a front answers the hello of a node with (a TLS alert nobody else sends first): seven bytes that prove the way there AND back, under the name of a game
+STATE_FILE = "state.json"          # (the front reads front.json: one server may be both a front and an exit)
 PAGE_PER_MINUTE = 40      # requests one address may send to the page's two calls in a minute
 NAME_RE = re.compile(r"[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62})){1,20}")
 
@@ -341,7 +351,7 @@ def may_register(cid: int, now: float | None = None) -> bool:
 
 
 def _read_state(force: bool = False) -> None:
-    path = CONF + "/state.json"
+    path = CONF + "/" + STATE_FILE
 
     try:
         m = os.stat(path).st_mtime
@@ -448,7 +458,7 @@ def _write_stats() -> None:
         os.makedirs(RUN, exist_ok=True)
 
         with open(RUN + "/stats.json.tmp", "w") as f:
-            json.dump({**STATS, "at": int(time.time()), "rev": BOOK.raw.get("rev"), "addresses": len(BOOK.allow), "waiting": len(BOOK.local), "tls": TLS["fp"]}, f)
+            json.dump({**STATS, "at": int(time.time()), "rev": BOOK.raw.get("rev"), "addresses": len(BOOK.allow), "waiting": len(BOOK.local), "tls": TLS["fp"], "front": {"up": FRONT["up"], "bad": sorted(FRONT["bad"])}}, f)
 
         os.replace(RUN + "/stats.json.tmp", RUN + "/stats.json")
     except OSError:
@@ -558,7 +568,7 @@ class _Dns(asyncio.DatagramProtocol):
 
         if qclass == 1 and qtype in (1, 28, 64, 65) and BOOK.wanted(name) and cid not in BOOK.over:          # (over his share of today: he gets the game's real address and goes his own way)
             STATS["game_queries"] += 1
-            self.tr.sendto(own_answer(data, end, BOOK.raw.get("self") if qtype == 1 else None), addr)
+            self.tr.sendto(own_answer(data, end, answer_ip(cid, addr[0], name) if qtype == 1 else None), addr)
             return
 
         if STATS["forwarding"] < FORWARD_MAX:
@@ -619,6 +629,9 @@ async def _carry(host: str, port: int, first: bytes, r, w, peer: str) -> None:
     ew = None
 
     try:
+        if BOOK.raw.get("role") == "front":          # abroad already: the real connection is opened here
+            er, ew = await _dial(host, port)
+
         for ex in BOOK.raw.get("exits") or []:
             try:
                 er, ew = await asyncio.wait_for(asyncio.open_connection(ex[0], int(ex[1])), 5)
@@ -717,6 +730,11 @@ async def _tls(r, w) -> None:
             return _shut(w)
 
         if not name or not NAME_RE.fullmatch(name) or not BOOK.wanted(name) or BOOK.allow.get(peer, 0) in BOOK.over:
+            return _shut(w)
+
+        if peer in (BOOK.raw.get("probe") or []):          # a node looks whether the way is open: answered, never carried
+            w.write(PROBE_OK)
+            await w.drain()
             return _shut(w)
 
         await _carry(name, 443, rec, r, w, peer)
@@ -944,12 +962,112 @@ async def _http(r, w) -> None:
 
             return await _carry(host, 80, raw, r, w, peer)
 
+        if BOOK.raw.get("role") == "front":          # the customers' page lives on the nodes, never here
+            return _shut(w)
+
         w.write(page_answer(method, path, body, peer))          # everything else on this port is the customer's page
         await asyncio.wait_for(w.drain(), HELLO_WAIT)
     except (asyncio.TimeoutError, OSError, ConnectionError):
         pass
 
     _shut(w)
+
+
+# ------------------------------------------------------------------ the way straight abroad, seen from a node
+FRONT: dict = {"ip": "", "up": False, "bad": set(), "oks": 0, "fails": 0, "i": 0}          # `bad`: names that do not come through while others do (a filter that knows a name): those stay on the way through Iran
+
+
+def answer_ip(cid: int, peer: str, name: str) -> str | None:
+    """The address a game's name is answered with: the front's for a customer the panel sends straight abroad, while the way there is open; this server's own in every other case."""
+    own, f = BOOK.raw.get("self"), BOOK.raw.get("front")
+
+    if not cid or not isinstance(f, dict) or not FRONT["up"] or FRONT["ip"] != f.get("ip"):
+        return own
+
+    who = f.get("for")
+
+    if who != "all" and not (isinstance(who, list) and cid in who):
+        return own
+
+    if any(r["ip"] == peer for r in BOOK.local) or on_list(name, FRONT["bad"]):          # (registered a moment ago: the front learns the address from the panel, within a minute)
+        return own
+
+    return FRONT["ip"]
+
+
+def client_hello(name: str) -> bytes:
+    """The first bytes of a TLS connection to this name, as a real program sends them (TLS 1.2: three hundred bytes)."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    out = ssl.MemoryBIO()
+
+    try:
+        ctx.wrap_bio(ssl.MemoryBIO(), out, server_hostname=name).do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+
+    return out.read()
+
+
+async def _front_probe(ip: str, port: int, name: str) -> bool:
+    w = None
+
+    try:
+        r, w = await asyncio.wait_for(asyncio.open_connection(ip, port), FRONT_WAIT)
+        w.write(client_hello(name))
+        return await asyncio.wait_for(r.readexactly(len(PROBE_OK)), FRONT_WAIT) == PROBE_OK
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ConnectionError, ValueError):
+        return False
+    finally:
+        if w is not None:
+            _shut(w)
+
+
+async def _front_step() -> None:
+    """One look: the next name of the list, asked twice before it counts as failed. Up after three good ones in a row, down after two bad ones."""
+    f = BOOK.raw.get("front")
+    ip = str(f.get("ip") or "") if isinstance(f, dict) else ""
+
+    if ip != FRONT["ip"]:
+        FRONT.update(ip=ip, up=False, bad=set(), oks=0, fails=0, i=0)
+
+    names = sorted(BOOK.names)
+
+    if not ip or not names:
+        FRONT["up"] = False
+        return
+
+    name, port = names[FRONT["i"] % len(names)], int(f.get("port") or 443)
+    FRONT["i"] += 1
+    ok = await _front_probe(ip, port, name)
+
+    if not ok:
+        await asyncio.sleep(1)
+        ok = await _front_probe(ip, port, name)
+
+    if FRONT["ip"] != ip:
+        return
+
+    if ok:
+        FRONT["bad"].discard(name)
+        FRONT.update(oks=FRONT["oks"] + 1, fails=0)
+        FRONT["up"] = FRONT["up"] or FRONT["oks"] >= 3
+    else:
+        FRONT["bad"].add(name)
+        FRONT.update(oks=0, fails=FRONT["fails"] + 1)
+        FRONT["up"] = FRONT["up"] and FRONT["fails"] < 2
+
+
+async def _front_watch() -> None:
+    while True:
+        try:
+            await _front_step()
+        except (OSError, ValueError, TypeError, AttributeError) as e:          # one odd look must not end the service, and never leaves the front in use
+            FRONT["up"] = False
+            print("front:", e, flush=True)
+
+        await asyncio.sleep(FRONT_EVERY)
 
 
 async def node() -> None:
@@ -962,7 +1080,41 @@ async def node() -> None:
     await loop.create_datagram_endpoint(_Dns, local_addr=(bind, int(ports["dns"])))
     servers = [await asyncio.start_server(_tls, bind, int(ports["tls"]), backlog=512), await asyncio.start_server(_http, bind, int(ports["http"]), backlog=512)]
     print(f"gaming DNS node on {bind}: {len(BOOK.names)} names, {len(BOOK.allow)} addresses", flush=True)
+    await asyncio.gather(_keeper(), _front_watch(), *(s.serve_forever() for s in servers))
+
+
+async def front() -> None:
+    """The front abroad: the two ports of the games on its own address, no DNS and no page."""
+    _read_state(force=True)
+
+    if BOOK.raw.get("role") != "front" or not BOOK.raw.get("self"):
+        raise SystemExit("front.json is not the document of a front")
+
+    ip = str(BOOK.raw["self"])
+    servers = [await asyncio.start_server(_tls, ip, 443, backlog=512), await asyncio.start_server(_http, ip, 80, backlog=512)]
+    print(f"gaming DNS front on {ip}: {len(BOOK.names)} names, {len(BOOK.allow)} addresses", flush=True)
     await asyncio.gather(_keeper(), *(s.serve_forever() for s in servers))
+
+
+async def _dial(host: str, port: int):
+    """The real connection to a game, from abroad: a name only, never an address, never a place inside. (None, None) when it cannot be opened."""
+    try:
+        found = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(host, port, family=socket.AF_INET, type=socket.SOCK_STREAM), 6)
+    except (asyncio.TimeoutError, OSError, ValueError):
+        return None, None
+
+    for info in found[:4]:
+        ip = info[4][0]
+
+        if not public_v4(ip) or ip == BOOK.raw.get("self"):          # a name that points inside, or back at us: never
+            continue
+
+        try:
+            return await asyncio.wait_for(asyncio.open_connection(ip, port), 6)
+        except (asyncio.TimeoutError, OSError):
+            pass
+
+    return None, None
 
 
 # ------------------------------------------------------------------ the exit
@@ -983,21 +1135,7 @@ async def _exit(r, w) -> None:
             return _shut(w)
 
         host, port = m.group(1).decode(), int(m.group(2))
-        loop = asyncio.get_running_loop()
-        found = await asyncio.wait_for(loop.getaddrinfo(host, port, family=socket.AF_INET, type=socket.SOCK_STREAM), 6)
-        ur = None
-
-        for info in found[:4]:
-            ip = info[4][0]
-
-            if not public_v4(ip):          # a name that points inside: never
-                continue
-
-            try:
-                ur, uw = await asyncio.wait_for(asyncio.open_connection(ip, port), 6)
-                break
-            except (asyncio.TimeoutError, OSError):
-                ur = uw = None
+        ur, uw = await _dial(host, port)
 
         if uw is None:
             return _shut(w)
@@ -1028,11 +1166,14 @@ async def exit_(c: dict) -> None:
 if __name__ == "__main__":
     role = sys.argv[1] if len(sys.argv) > 1 else ""
 
-    if role not in ("node", "exit"):
-        raise SystemExit("usage: node.py node|exit")
+    if role not in ("node", "exit", "front"):
+        raise SystemExit("usage: node.py node|exit|front")
 
     if role == "node":
         asyncio.run(node())
+    elif role == "front":
+        STATE_FILE = "front.json"
+        asyncio.run(front())
     else:
         with open(CONF + "/exit.json", encoding="utf-8") as f:
             asyncio.run(exit_(json.load(f)))

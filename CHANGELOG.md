@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.412 - Gaming DNS: the games can go straight abroad, so the traffic of the Iran servers is not used
+
+> به زبان ساده: در بخش Gaming DNS می‌شود یک سرور خارج انتخاب کرد تا بازی‌های مشتری‌های انتخاب‌شده مستقیم به آن وصل شوند. روی سرور ایران فقط سوال‌های DNS می‌ماند. اگر سرور خارج از ایران جواب ندهد، بازی‌ها خودکار از مسیر قبلی ایران می‌روند. تا وقتی خودتان روشنش نکنید چیزی عوض نمی‌شود.
+> In short: a `front` abroad answers the games directly for everybody or for chosen customers; every node looks at it every ten seconds and falls back to the way through Iran by itself. Off until it is set up.
+
+The owner, 2026-12-24: "can our DNS be so that the traffic of Iran is not used at all?" Measured first: 19 names of games pass from three Iran servers to two servers abroad without being filtered, a blocked name used as a control does not.
+
+- `gamedns_node.py front`: 443 and 80 of a server abroad, registered addresses and listed names only, the real connection is opened there.
+- A node answers a game's name with the address of the front only for a customer the panel chose, whose address the panel already knows, and while the look (a TLS hello under a game's name, every 10 s) comes back. One name that is filtered alone stays on the way through Iran.
+- What the front carries is counted into the same use of the customer.
+- `PUT /api/gamedns/front`; the card "Straight abroad" on the tab Nodes, a button in the window of a customer.
+
+Tested: `tests/test_gamedns_front.py`.
+
 ## 1.69.411 - A new probe takes its configs again: the probe writes the outbound form the new Xray accepts, and a refused copy is said
 
 > به زبان ساده: وقتی probe تازه‌ای نصب می‌شد، Xray جدید قالب قدیمی config‌های probe را قبول نمی‌کرد و لیست آن خالی می‌ماند، در حالی که log می‌گفت «کپی شد». حالا probe قالب جدید را می‌نویسد که هر دو نسخه قبول می‌کنند، و اگر probe چیزی را قبول نکند panel همان را در log می‌گوید.

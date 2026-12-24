@@ -1,7 +1,7 @@
 /* The Gaming DNS page (1.69.373; the owner, 2026-12-22: "build it, and build a management page for it in the monitor panel too"): the nodes (an Iran server that answers the customers + the foreign
    server it leaves through), the customers (a personal link each, on which a customer registers the address of his own line), and the names of the games.
    The page is one strip (how the service is) and five tabs: the customers first - that is the daily work - then the nodes, the names of the games, what holds misuse back, and the backup.
-   Routes used: GET|PUT /api/gamedns, GET /api/gamedns/customers/{id}, POST /api/gamedns/cert, POST /api/gamedns/nodes, DELETE /api/gamedns/nodes/{id}, POST /api/gamedns/customers, PUT|DELETE /api/gamedns/customers/{id}, GET /api/servers.
+   Routes used: GET|PUT /api/gamedns, GET /api/gamedns/customers/{id}, POST /api/gamedns/cert, POST /api/gamedns/nodes, DELETE /api/gamedns/nodes/{id}, POST /api/gamedns/customers, PUT|DELETE /api/gamedns/customers/{id}, PUT /api/gamedns/front, GET /api/servers.
    Uses the helpers of app.js: $, api, esc, toast, gconfirm, showModal, hideModal, refresh, PAGES, state. */
 const gd = {d: null, servers: [], q: "", tab: "customers", filter: "all", sort: "new", show: 100};
 const gdErr = e => toast("✕ " + e.message, "bad");
@@ -51,8 +51,31 @@ function gdNodes(d) {
     ${d.nodes.length ? `<table class="tbl"><colgroup><col style="width:32%"><col style="width:17%"><col style="width:13%"><col style="width:13%"><col style="width:8%"><col style="width:17%"></colgroup><thead><tr><th>Iran server → leaves through</th><th>State</th><th>Questions</th><th>Carried · open · refused</th><th>Traffic</th><th></th></tr></thead><tbody>${rows}</tbody></table>
       <div class="mut">The customers type these addresses as their DNS: <b class="num">${d.dns.map(esc).join(" , ")}</b></div>
       <div class="mut" style="margin-top:6px">The customers' page: <b class="num">${esc(d.cert.ready ? "https://" + d.page_host : "http://" + (d.dns[0] || ""))}</b> ${gdCert(d)} <button class="sm" onclick="gdPage2()">Name of the page</button>${d.page_host ? ` <button class="sm" onclick="gdCertAsk()"${d.cert.state === "working" ? " disabled" : ""}>${d.cert.ready ? "Renew the certificate" : "Get a certificate"}</button>` : ""}</div>`
-    : `<div class="mut">No node yet. A node is an Iran server that answers the customers and a foreign server it has a tunnel with, through which the games are reached. Nothing runs until you add one.</div>`}</div>`;
+    : `<div class="mut">No node yet. A node is an Iran server that answers the customers and a foreign server it has a tunnel with, through which the games are reached. Nothing runs until you add one.</div>`}</div>${d.nodes.length ? gdFront(d) : ""}`;
 }
+
+function gdFront(d) {          // the way straight abroad: only the DNS questions of the chosen customers touch Iran
+  const f = d.front, ups = d.nodes.filter(n => n.front_up).length, bad = [...new Set(d.nodes.flatMap(n => n.front_bad || []))];
+  return `<div class="card"><h3>Straight abroad<span class="sp"></span><button class="sm" onclick="gdFrontAsk()">${f ? "Change" : "Set up"}</button></h3>
+    ${f ? `<div><span class="name">${esc(f.server)}</span> <span class="num">${esc(f.address)}</span> ${f.error ? `<span class="pill err" title="${esc(f.error)}">${esc(f.error.slice(0, 60))}</span>` : f.active ? `<span class="pill ok">running</span>` : `<span class="pill">not read yet</span>`}
+      <span class="pill ${ups === d.nodes.length ? "ok" : "err"}" title="A node uses this way only while it can reach it; otherwise the games go through Iran, by themselves">reached from ${ups} of ${d.nodes.length} nodes</span></div>
+      <div class="mut" style="margin-top:6px">For <b class="num">${f.for === "all" ? "everybody" : f.for.length + " chosen customers"}</b> · carried <b class="num">${gdN(f.carried)}</b> · open <b class="num">${gdN(f.open)}</b> · refused <b class="num">${gdN(f.refused)}</b> · traffic <b class="num">${gdBytes(f.bytes)}</b>${bad.length ? ` · still through Iran: ${bad.map(esc).join(", ")}` : ""}</div>`
+    : `<div class="mut">Off: the games go customer → Iran → abroad. With a front, the chosen customers reach a server abroad directly and only their DNS questions touch Iran.</div>`}</div>`;
+}
+
+window.gdFrontAsk = () => {
+  const f = gd.d.front, opt = gd.servers.filter(s => s.role !== "iran" && s.enabled !== false).map(s => `<option value="${s.id}"${f && f.server_id === s.id ? " selected" : ""}>${esc(s.name)}</option>`).join("");
+  showModal("<b>Straight abroad</b>", `<div class="mut">Ports 80 and 443 of the server must be free. When a node cannot reach it, the games go through Iran again by themselves.</div>
+    <label style="display:block;margin:8px 0">Server abroad<select id="gd-fs"><option value="0">none (through Iran)</option>${opt}</select></label>
+    <label style="display:block;margin:8px 0">For<select id="gd-fw"><option value="some">chosen customers (switch it on in the window of each)</option><option value="all"${f && f.for === "all" ? " selected" : ""}>everybody</option></select></label>
+    <div class="row" style="display:flex;gap:8px;align-items:center"><span class="sp"></span><button onclick="gdFrontSave()">Save</button></div>`);
+};
+
+const gdFrontPut = async (server_id, who) => { try { await gdSend("/api/gamedns/front", "PUT", {server_id, who}); hideModal(); toast("✓ Saved: the nodes take it within a minute", "ok"); refresh(); } catch (e) { gdErr(e); } };
+
+window.gdFrontSave = () => { const f = gd.d.front; gdFrontPut(Number($("#gd-fs").value), $("#gd-fw").value === "all" ? "all" : f && f.for !== "all" ? f.for : []); };
+
+window.gdFrontOne = (id, on) => { const f = gd.d.front; gdFrontPut(f.server_id, on ? [...f.for, id] : f.for.filter(x => x !== id)); };
 
 function gdState(c, d) {
   return c.blocked ? `<span class="pill err" title="Blocked here in the panel">blocked</span>` : c.off ? `<span class="pill err">off</span>` : c.live ? `<span class="pill ok">active</span>` : `<span class="pill err">${d.on ? "ran out" : "service off"}</span>`;
@@ -281,7 +304,7 @@ window.gdOpen = async id => {
     <label style="display:block;margin:8px 0">His addresses (one to a line; he registers them himself on his page)<textarea id="gd-ips" rows="2" spellcheck="false" style="width:100%;min-height:52px;font-family:var(--mono)">${esc((c.ips || []).join("\n"))}</textarea></label>
     <label style="display:block;margin:8px 0">Note<input id="gd-note" maxlength="200" value="${esc(c.note || "")}"></label>
     <label style="display:block;margin:8px 0">His link<input style="width:100%" value="${esc(c.link || "")}" readonly onclick="this.select()"></label>
-    <div class="row" style="display:flex;gap:8px;align-items:center"><button onclick="gdRemove(${id})">Remove</button><button onclick="gdBlock(${id}, ${!c.blocked})" title="${c.blocked ? "Let him in again" : "He is let in nowhere until you unblock him - also a customer of the shop bot"}">${c.blocked ? "Unblock" : "Block"}</button>${bot ? "" : `<button onclick="gdOff(${id}, ${!c.off})">${c.off ? "Switch on" : "Switch off"}</button><button onclick="gdNewKey(${id})" title="The old link opens nothing any more">New link</button>`}<span class="sp"></span><button onclick="gdSave(${id}, ${bot})">Save</button></div>`);
+    <div class="row" style="display:flex;gap:8px;align-items:center"><button onclick="gdRemove(${id})">Remove</button><button onclick="gdBlock(${id}, ${!c.blocked})" title="${c.blocked ? "Let him in again" : "He is let in nowhere until you unblock him - also a customer of the shop bot"}">${c.blocked ? "Unblock" : "Block"}</button>${bot ? "" : `<button onclick="gdOff(${id}, ${!c.off})">${c.off ? "Switch on" : "Switch off"}</button><button onclick="gdNewKey(${id})" title="The old link opens nothing any more">New link</button>`}${gd.d.front && gd.d.front.for !== "all" ? `<button onclick="gdFrontOne(${id}, ${!gd.d.front.for.includes(id)})" title="His games go straight to the server abroad; only his DNS questions touch Iran">${gd.d.front.for.includes(id) ? "Through Iran" : "Straight abroad"}</button>` : ""}<span class="sp"></span><button onclick="gdSave(${id}, ${bot})">Save</button></div>`);
 };
 
 window.gdBlock = async (id, blocked) => {
