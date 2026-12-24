@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.69.406 - Gaming DNS - the customer's page teaches every kind of device step by step, like the bot; one user name everywhere
+
+> به زبان ساده: tab «آموزش وارد کردن DNS» در صفحهٔ مشتری کامل شد، مثل آموزش داخل bot: برای هر دستگاه (پلی‌استیشن ۵ و ۴، ایکس‌باکس، ویندوز، آیفون، اندروید، مودم) یک دکمه با لوگوی خودش هست و با زدنش مرحله‌های شماره‌دار همان دستگاه، همراه با دو آدرس DNS، باز می‌شود. نام کاربری هم همه‌جا یکی شد: همان نامی که bot نشان می‌دهد (`dns-شناسه-پنج رقم`) در صفحهٔ مشتری و در پنل هم می‌آید. اطلاعات اکانت بالای صفحه هم یک قاب یکپارچه شد. متن اضافهٔ زیر کلید به‌روزرسانی شبانهٔ PasarGuard هم برداشته شد و نتیجهٔ آخرین شب داخل پنجرهٔ همان i آمد. DNS گیمینگ هم backup جدا گرفت: هر ساعت یک فایل رمزدار در همان بخش backup مربوط به L2TP، و tab تازهٔ Backup برای برگرداندن آن.
+> In short: the tab "how to enter the DNS" of the customer's page is complete, like the tutorial in the bot: a button with its own mark for each kind of device, and behind it the numbered steps for that device with the two addresses on top. And a subscription has one user name everywhere: the one the bot shows (dns-<Telegram id>-<five digits>) is on the customer's page and in the panel too.
+
+The owner, 2026-12-24, with a picture of the tab: complete this part exactly like the bot, with their own logos. `gamedns_page.html`: seven buttons (`#devs`, the marks drawn as SVG inside the page: a node serves one file and asks
+nobody else for a picture), the card `#dev` with the steps; the words are those of the bot's module (`GDN_DEVS`), so a customer reads one text wherever he reads it. The four short lines it had before are gone.
+
+The same day, with a picture of the page and one of the bot: the user name must be the same everywhere, and in the monitor panel too - why is it another name in each place. The page said `NIKA-0001` (1.69.394), the bot
+`dns-<Telegram id>-<five digits>`, the panel `bot <Telegram id> #<number>`. Now all three show the bot's: `user_name` in `services/gamedns.py` and in `gamedns_node.py` do what `gdnName` of the bot does (the digits come from
+the hash of the key, so the node needs only the Telegram id beside what it had: `u` in its document). The panel shows it first, finds a customer by it and says it in the Log; a name the owner gave himself stands beside it
+and never leaves the panel. A customer added by hand has his number in the panel in place of the Telegram id.
+
+Tested: `tests/test_gamedns.py` (also that the page still fits what a node is written with).
+
+The owner, 2026-12-24, with a picture of the six boxes: these should be more of one piece. (The same day he had the tabs moved below the panel, saw it in a preview and took it back: they stay where they were.)
+`gamedns_page.html`: `.dash` has no gap and its tiles no box; a thin line stands between them. Tested: `tests/test_gamedns.py`.
+
+The same day, with a picture of Settings -> About & update: the extra text under "Update automatically every night" goes, the small (i) is enough. The row is the title, the (i) and the switch; what the last night updated,
+put back and left is in the window the (i) opens, and the (i) is red while a release is held back. Tested: `tests/test_pg_auto.py`.
+
+And, with a picture of the tabs of Gaming DNS (Customers, Nodes, Games, Protection): fix the size of the bubbles. They are one bar now, like on the other pages, with four tabs of one size; before, the bar cut the corners of the first one.
+
+And: put a backup section for the gaming DNS too, send it in the bot in that same L2TP backup section, separately, and do test it. A new backup part `gdns` (`services/backup.py`): an encrypted file every hour with the
+customers (keys, end dates, addresses), their use, the names of the games, the limits and the certificate of the page, sent to the topic of the L2TP backups as a message of its own. The page has a fifth tab, Backup: how
+often, back up now, download, restore. A restore puts back only the customers who are gone, or makes everything as in the backup; in both ways the nodes are not touched, a customer keeps the address he uses now, and what the
+shop bot sold stays the bot's. What was there before is kept as a file first. Tested: `tests/test_gamedns_backup.py`.
+
 ## 1.69.405 - The watchdog installs itself on a new Iran server
 
 > به زبان ساده: تا حالا نگهبان فقط روی سرورهای ایرانی بود که اسمشان در فهرست آمده بود. از این نسخه، وقتی کلیدش روشن است روی همهٔ سرورهای ایران panel هست و هر سرور ایران تازه‌ای که اضافه شود، یا با دکمهٔ Replace جایگزین شود، خودش در کمتر از یک دقیقه نگهبان می‌گیرد.

@@ -220,6 +220,10 @@ def _backup_view() -> dict:
         ready = bool(shopbot.conf().get("host")) if k == "bot" else backup.part_ready(k)
         parts[k] = {**pc[k], "label": label, "what": what, "last": last, "ready": ready, "sched": backup.part_state(k) if pc[k]["every_minutes"] else None}
 
+        if backup.topic_part(k) != k:          # (its files go to the topic of another part: the page says which)
+            home = pc[backup.topic_part(k)]
+            parts[k].update(topic_with=backup.PARTS[backup.topic_part(k)][0], topic=home["topic"], topic_name=home["topic_name"])
+
     shown = sorted((f for k in backup.PARTS if backup.part_on(k) for f in [x for x in files if x["part"] == k][:12]), key=lambda x: x["at"], reverse=True)          # (the newest of every part: an hourly part must not push the others out of the list)
     return {**{k: v for k, v in conf.items() if k != "parts"}, "parts": parts, "has_passphrase": backup.has_passphrase(), "backups": shown,
             "telegram_ready": bool(tg.get("enabled") and telegram.valid_token(tg.get("token", "")) and telegram.valid_chat(tg.get("chat_id", ""))),
@@ -326,7 +330,7 @@ def backup_now(send: bool = True, part: str = ""):
 class RestoreIn(BaseModel):
     file: str = Field(min_length=1, max_length=120)
     passphrase: str = Field(default="", max_length=200)
-    mode: str = Field(default="", pattern=r"^(|missing|all)$")          # an L2TP backup: only the accounts that are gone (the default), or everything as the backup
+    mode: str = Field(default="", pattern=r"^(|missing|all)$")          # an L2TP or a gaming DNS backup: only what is gone (the default), or everything as the backup
 
 
 def _restore(blob: bytes, passphrase: str, mode: str = "") -> dict:

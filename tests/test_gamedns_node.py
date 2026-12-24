@@ -186,7 +186,7 @@ def test_a_full_customer_replaces_his_oldest_address_and_the_page_says_so(book):
     assert 'rel="icon"' in page and "backdrop-filter" in page and "prefers-reduced-motion" in page and "function art(" in page          # its own icon, glass, still for who asks for it, a picture behind it
     assert g._mine({"id": 8}, "198.51.100.1")["art"] == [] and isinstance(g._mine({"id": 8}, "198.51.100.1")["hist"], list)
     assert '"PRIMARY" : "SECONDARY"' in page and "DNS اصلی" not in page and "PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم" in page          # the two addresses by the names a device shows
-    assert page.count("<details>") >= 8 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
+    assert page.count("<details>") >= 4 and page.count('<button data-d="') == 7 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
 
 
 def test_the_page_shows_a_customer_the_last_ten_addresses_he_registered(book, monkeypatch):
@@ -510,7 +510,8 @@ def test_a_customer_registers_only_so_many_new_addresses_a_day(book, monkeypatch
 
 # ------------------------------------------------------------------ 1.69.394: the customer's page shows his subscription
 def test_the_page_tells_a_customer_the_name_of_his_subscription(book):
-    assert g.user_name(7) == "NIKA-0007" and g.user_name("12345") == "NIKA-12345"
+    digits = 10000 + int(g.key_hash("key-of-eight")[:7], 16) % 90000
+    assert g.user_name({"id": 8, "key": g.key_hash("key-of-eight"), "u": 5445}) == f"dns-5445-{digits}"
     code, d = g.page_call("POST", "/gdns/me", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.40")
-    assert code == 200 and d["user"] == "NIKA-0008" and d["max"] == 1 and "name" not in d          # made of the number: the owner's own name for him (which may be a note) never leaves the panel
+    assert code == 200 and d["user"] == f"dns-8-{digits}" and d["max"] == 1 and "name" not in d          # the bot's name for him: the owner's own one (which may be a note) never leaves the panel
     assert "user" not in g.page_call("POST", "/gdns/me", json.dumps({"key": "wrong"}).encode(), "198.51.100.40")[1]

@@ -31,10 +31,13 @@ from .telegram import send_file
 
 log = get_logger("backup")
 FILES = ("auth.json", "secret.key", "known_hosts", "backup.pass")
+GDNS_FILES = ("gdns.json", "gdns-use.json", "gdns-tls.json", "gdns-info.json")
 PARTS = {"panel": ("Panel", "database, settings, SSH keys of the panel"), "bot": ("Shop bot", "the bot database (users, orders, payments, plans)"),
-         "l2tp": ("L2TP", "the accounts of the L2TP entry (names, passwords, devices, end dates, traffic, speeds)")}
-OWN = {"l2tp": {"every_minutes": 60, "send": True}}      # a part with a schedule of its own (minutes) and whether each file goes to Telegram; the other parts follow the one daily schedule
-TOPIC_ONLY = ("l2tp",)                                   # a part that is sent only to a topic of its own: an hourly file must never land on the main page of the group
+         "l2tp": ("L2TP", "the accounts of the L2TP entry (names, passwords, devices, end dates, traffic, speeds)"),
+         "gdns": ("Gaming DNS", "the customers of the gaming DNS (links, end dates, addresses, use), the names of the games, the limits and the certificate of the page")}
+OWN = {"l2tp": {"every_minutes": 60, "send": True}, "gdns": {"every_minutes": 60, "send": True}}      # a part with a schedule of its own (minutes) and whether each file goes to Telegram; the other parts follow the one daily schedule
+TOPIC_ONLY = ("l2tp", "gdns")                                   # a part that is sent only to a topic of its own: an hourly file must never land on the main page of the group
+TOPIC_WITH = {"gdns": "l2tp"}                              # a part whose files go to the topic of another part, each as a message of its own (the owner, 2026-12-24: "send it in that same L2TP backup section, separately")
 TOPIC_RETRY = 6 * 3600                                   # (a topic that could not be made is tried again after this long by the schedule; a click tries at once)
 
 
@@ -142,9 +145,33 @@ def make_l2tp_archive() -> bytes:
     return buf.getvalue()
 
 
+def make_gdns_archive() -> bytes:
+    """tar.gz with the gaming DNS as the panel keeps it: its document (customers with their keys, names, limits), what every customer used day by day, and the certificate of the page with its key."""
+    from .. import __version__
+    from . import gamedns
+
+    d = gamedns.backup_data()
+    now = int(time.time())
+    parts = [("gdns.json", d["doc"]), ("gdns-use.json", d["use"]), ("gdns-info.json", {"taken_at": now, "customers": len(d["doc"]["customers"]), "nodes": d["nodes"], "panel": __version__})]
+
+    if d["tls"]:
+        parts.append(("gdns-tls.json", d["tls"]))
+
+    buf = io.BytesIO()
+
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, val in parts:
+            data = json.dumps(val, indent=1, sort_keys=True).encode()
+            info = tarfile.TarInfo(name)
+            info.size, info.mtime, info.mode = len(data), now, 0o600
+            tar.addfile(info, io.BytesIO(data))
+
+    return buf.getvalue()
+
+
 def part_of(name: str) -> str:
-    """The part a backup file belongs to: nikatel-bot-... is the bot, nikatel-l2tp-... the L2TP entry; every other file (also the older nikatel-<date>... ones) is the panel."""
-    m = re.match(r"^nikatel-(panel|bot|l2tp)-", name)
+    """The part a backup file belongs to: nikatel-bot-... is the bot, nikatel-l2tp-... the L2TP entry, nikatel-gdns-... the gaming DNS; every other file (also the older nikatel-<date>... ones) is the panel."""
+    m = re.match(r"^nikatel-(panel|bot|l2tp|gdns)-", name)
     return m.group(1) if m else "panel"
 
 
@@ -167,6 +194,11 @@ def part_on(k: str) -> bool:
 
         return license.has("l2tp")
 
+    if k == "gdns":
+        from . import license
+
+        return not license.lite()                      # (the limited edition has no Services at all)
+
     return True
 
 
@@ -177,6 +209,11 @@ def part_ready(k: str) -> bool:
 
         return part_on(k) and l2tp.backup_ready()
 
+    if k == "gdns":
+        from . import gamedns
+
+        return part_on(k) and gamedns.backup_ready()
+
     return True
 
 
@@ -184,6 +221,12 @@ def part_state(k: str) -> dict:
     """How the part's own schedule did last: when, whether it worked, what went wrong, whether the file reached Telegram."""
     m = _marker(f"backup_part_{k}")
     return {"last_run": int(m.get("at", 0)), "ok": bool(m.get("ok", True)), "error": str(m.get("error", "")), "sent": bool(m.get("sent", False)), "telegram": str(m.get("telegram", ""))}
+
+
+def topic_part(k: str) -> str:
+    """The part whose topic this part's files go to: its own - or, for one that shares (gaming DNS), the topic of the other part as long as it was not given one of its own."""
+    other = TOPIC_WITH.get(k, "")
+    return other if other and part_on(other) and not parts_conf()[k]["topic"] else k
 
 
 def make_topic(part: str) -> tuple[int, str]:
@@ -247,7 +290,7 @@ def run(send: bool | None = None, part: str = "", auto: str = "") -> dict:
     keep = int(conf.get("keep_days", 14)) * 86400
     do_send = send if send is not None else conf.get("send_telegram")
     results: dict[str, dict] = {}
-    makers = {"panel": make_archive, "bot": make_bot_archive, "l2tp": make_l2tp_archive}
+    makers = {"panel": make_archive, "bot": make_bot_archive, "l2tp": make_l2tp_archive, "gdns": make_gdns_archive}
 
     for k in chosen:
         label = PARTS[k][0]
@@ -274,7 +317,8 @@ def run(send: bool | None = None, part: str = "", auto: str = "") -> dict:
         sent, why = False, "not requested"
 
         if do_send:
-            tid, blocked = pc[k]["topic"], ""
+            home = topic_part(k)
+            tid, blocked = parts_conf()[home]["topic"], ""          # (read now: the part before this one may have just made the topic they share)
 
             if k in TOPIC_ONLY and not tid and tgm.ready():                      # (this part is sent only to a topic of its own: make one, in this group, when it has none)
                 fail = _marker(f"backup_topic_{k}")
@@ -282,7 +326,7 @@ def run(send: bool | None = None, part: str = "", auto: str = "") -> dict:
                 if auto == "part" and time.time() - int(fail.get("at", 0)) < TOPIC_RETRY:
                     blocked = str(fail.get("why", "")) or "the topic could not be made"
                 else:
-                    tid, why_t = make_topic(k)
+                    tid, why_t = make_topic(home)
                     blocked = "" if tid else f"the Telegram topic could not be made: {why_t}"
                     _mark(f"backup_topic_{k}", {} if tid else {"at": int(time.time()), "why": blocked[:200]})
 
@@ -293,7 +337,7 @@ def run(send: bool | None = None, part: str = "", auto: str = "") -> dict:
 
                 if not sent and k in TOPIC_ONLY and "thread not found" in why.lower():          # (the topic was deleted in Telegram: forget it, the next backup makes a new one)
                     parts = st.get("backup").get("parts") or {}
-                    parts[k] = {**parts_conf()[k], "topic": 0, "topic_name": ""}
+                    parts[home] = {**parts_conf()[home], "topic": 0, "topic_name": ""}
                     st.put("backup", {"parts": parts})
                     why += " (the topic is gone: a new one is made at the next backup)"
 
@@ -441,6 +485,11 @@ def restore(path: Path, passphrase: str, data_dir: Path | None = None) -> list[s
                 (data_dir / "l2tp-restore" / m.name).write_bytes(data)
                 os.chmod(data_dir / "l2tp-restore" / m.name, 0o600)
                 restored.append(f"l2tp-restore/{m.name} (restore it from the L2TP page of the panel)")
+            elif m.name in GDNS_FILES:          # the gaming DNS: put aside too - its page in the panel restores it
+                (data_dir / "gdns-restore").mkdir(exist_ok=True)
+                (data_dir / "gdns-restore" / m.name).write_bytes(data)
+                os.chmod(data_dir / "gdns-restore" / m.name, 0o600)
+                restored.append(f"gdns-restore/{m.name} (restore the backup file from the Gaming DNS page of the panel)")
             elif m.name == "nikatel.sql":
                 db_path = data_dir / "nikatel.db"
 
@@ -524,6 +573,18 @@ def read_archive(blob: bytes, passphrase: str = "") -> tuple[str, dict[str, byte
             raise ValueError("this is not an L2TP backup")
 
         return "l2tp", files
+
+    if "gdns.json" in files:
+        for name in ("gdns.json", "gdns-use.json", "gdns-tls.json"):
+            try:
+                val = json.loads(files.get(name, b"{}"))
+            except (ValueError, UnicodeDecodeError) as e:
+                raise ValueError("the gaming DNS inside is damaged: " + str(e)[:80])
+
+            if not isinstance(val, dict) or (name == "gdns.json" and not isinstance(val.get("customers"), list)):
+                raise ValueError("this is not a gaming DNS backup")
+
+        return "gdns", files
 
     raise ValueError("this is not a Nikatel backup")
 
@@ -649,6 +710,25 @@ def restore_l2tp(files: dict[str, bytes], mode: str) -> dict:
             "message": l2tp.restore_text(d) + (f" A copy of it is also kept here as {safety}." if safety else "")}
 
 
+def restore_gdns(files: dict[str, bytes], mode: str) -> dict:
+    """Gaming DNS part: an encrypted copy of what is there now is kept here first, then the backup is taken in: `missing` = only the customers who are gone (the default, it removes nothing), `all` = the customers, the names and the
+    limits as in the backup. The nodes are never touched; they get the new document within half a minute."""
+    from . import gamedns
+
+    safety = ""
+
+    if has_passphrase():
+        out_dir = get_settings().data_dir.parent / "backups"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        path = out_dir / f"nikatel-gdns-{time.strftime('%Y%m%d-%H%M%S')}-before-restore.tar.gz.enc"
+        path.write_bytes(encrypt(make_gdns_archive(), pass_file().read_text().strip()))
+        path.chmod(0o600)
+        safety = path.name
+
+    d = gamedns.restore(json.loads(files["gdns.json"]), json.loads(files.get("gdns-use.json", b"{}")), json.loads(files.get("gdns-tls.json", b"{}")), mode or "missing")
+    return {"ok": True, "part": "gdns", "restarts": False, **d, "message": gamedns.restore_text(d) + (f" What was there before is kept as {safety}." if safety else "")}
+
+
 def restore_blob(blob: bytes, passphrase: str = "", mode: str = "") -> dict:
     """The restore the Backups card asks for: any backup file (made here or uploaded). Panel part: staged, then the panel restarts. Bot part: loaded at once. L2TP part: put on the entry at once (`mode`: missing | all)."""
     if get_settings().read_only:
@@ -661,6 +741,9 @@ def restore_blob(blob: bytes, passphrase: str = "", mode: str = "") -> dict:
 
     if part == "l2tp":
         return restore_l2tp(files, mode)
+
+    if part == "gdns":
+        return restore_gdns(files, mode)
 
     if part == "bot":
         note = restore_bot(files["bot.sql.gz"])

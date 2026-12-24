@@ -162,9 +162,10 @@ def public_v4(ip: str) -> bool:
     return a.version == 4 and a.is_global
 
 
-def user_name(cid) -> str:
-    """The name a customer sees for his subscription on his page (and the owner in the panel): made of its number, so it tells nothing about him and nothing of the owner's own notes."""
-    return f"NIKA-{int(cid):04d}"
+def user_name(c: dict) -> str:
+    """The name of a subscription, the SAME one the shop bot and the panel show: dns-<his Telegram id>-<five digits of the hash of the key> (gdnName in the bot, user_name in services/gamedns.py). A customer
+    the owner added by hand has no Telegram id: his number in the panel stands there. The document carries the hash of the key, never the key: its first digits are all this needs."""
+    return f"dns-{int(c.get('u') or c['id'])}-{10000 + int(str(c.get('key') or '0')[:7], 16) % 90000}"
 
 
 def key_hash(key: str) -> str:
@@ -747,7 +748,7 @@ def _page_hit(peer: str) -> bool:
 
 def _mine(c: dict, peer: str) -> dict:
     ips = list(BOOK.ips.get(int(c["id"]), []))
-    return {"ok": True, "user": user_name(c["id"]), "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
+    return {"ok": True, "user": user_name(c), "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
 
 
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:

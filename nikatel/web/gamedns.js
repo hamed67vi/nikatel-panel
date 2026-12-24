@@ -1,6 +1,6 @@
 /* The Gaming DNS page (1.69.373; the owner, 2026-12-22: "build it, and build a management page for it in the monitor panel too"): the nodes (an Iran server that answers the customers + the foreign
    server it leaves through), the customers (a personal link each, on which a customer registers the address of his own line), and the names of the games.
-   The page is one strip (how the service is) and four tabs: the customers first - that is the daily work - then the nodes, the names of the games and what holds misuse back.
+   The page is one strip (how the service is) and five tabs: the customers first - that is the daily work - then the nodes, the names of the games, what holds misuse back, and the backup.
    Routes used: GET|PUT /api/gamedns, GET /api/gamedns/customers/{id}, POST /api/gamedns/cert, POST /api/gamedns/nodes, DELETE /api/gamedns/nodes/{id}, POST /api/gamedns/customers, PUT|DELETE /api/gamedns/customers/{id}, GET /api/servers.
    Uses the helpers of app.js: $, api, esc, toast, gconfirm, showModal, hideModal, refresh, PAGES, state. */
 const gd = {d: null, servers: [], q: "", tab: "customers", filter: "all", sort: "new", show: 100};
@@ -10,19 +10,19 @@ const gdBytes = b => b >= 1073741824 ? (b / 1073741824).toFixed(2) + " GB" : b >
 const gdDay = ts => ts ? new Date(ts * 1000).toLocaleDateString(undefined, {year: "numeric", month: "short", day: "numeric"}) : "no end";
 const gdLeft = c => !c.until ? "" : c.until < Date.now() / 1000 ? "ran out" : Math.ceil((c.until - Date.now() / 1000) / 86400) + " d left";
 const gdAgo = ts => { if (!ts) return "never"; const s = Date.now() / 1000 - ts; return s < 120 ? "now" : s < 3600 ? Math.round(s / 60) + " min" : s < 86400 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d"; };
-const gdUser = c => "NIKA-" + String(c.id).padStart(4, "0");          // the name the customer sees on his own page (the node makes it the same way)
 const gdSend = (path, method, body) => api(path, {method, body: body == null ? undefined : JSON.stringify(body)});
 const GD_FLAG = {heavy: ["heavy", "Carried much today (the number is on the tab Protection)"], capped: ["capped", "Used up his share of today: his games go his own way until tomorrow"],
   moves: ["addresses", "Changed his address often today: a link that is passed around looks like this"], limited: ["held back", "A limit held him back many times today: a flood, or a program that asks without end"]};
 const GD_FILTER = {all: ["All", () => true], live: ["Active", c => c.live], ended: ["Ran out", c => c.until && c.until < Date.now() / 1000], off: ["Off or blocked", c => c.off || c.blocked],
   noip: ["No address yet", c => !(c.ips || []).length], look: ["To look at", c => (c.flags || []).length], soon: ["Ends within 3 days", c => c.live && c.until && c.until - Date.now() / 1000 < 259200]};
 const GD_SORT = {new: ["Newest", (a, b) => b.id - a.id], today: ["Use today", (a, b) => b.today - a.today], d30: ["Use in 30 days", (a, b) => b.d30 - a.d30], end: ["Ends first", (a, b) => (a.until || 9e12) - (b.until || 9e12)],
-  seen: ["Seen last", (a, b) => b.last - a.last], name: ["Name", (a, b) => a.name.localeCompare(b.name)]};
+  seen: ["Seen last", (a, b) => b.last - a.last], name: ["Name", (a, b) => a.user.localeCompare(b.user)]};
 
 window.gdPage = async () => {
   const [d, s] = await Promise.all([api("/api/gamedns"), gd.servers.length ? Promise.resolve(null) : api("/api/servers")]);
   gd.d = d;
   if (s) gd.servers = Array.isArray(s) ? s : (s.servers || []);
+  if (gd.tab === "backup") api("/api/settings/backup").then(b => { gd.bk = b; if (gd.tab === "backup" && !document.querySelector(".gamedns select:focus")) gdDraw(); }).catch(() => { /* the tab keeps what it showed */ });
   if (!document.querySelector(".gamedns input:focus, .gamedns textarea:focus, .gamedns select:focus")) gdDraw();          // (something being typed or chosen is not redrawn away by the page's own round)
 };
 
@@ -36,7 +36,7 @@ function gdTop(d) {
     <span class="pill ${d.bot && d.bot_error ? "err" : d.bot ? "ok" : ""}" title="${esc(d.bot_error || "")}">${d.bot ? (d.bot_error ? "shop bot: not read" : `shop bot: ${d.bot_rows} sold`) : "shop bot: off"}</span>
     <span style="flex:1"></span>
     <span class="mut">Active <b class="num">${live}</b> of ${d.customers.length} · today <b class="num">${gdBytes(sum("today"))}</b> · 30 days <b class="num">${gdBytes(sum("d30"))}</b>${look ? ` · <a class="lnk" onclick="gdGo('customers','look')">to look at <b>${look}</b></a>` : ""}</span></div>
-  <div class="tabs" style="margin:0 0 10px">${[["customers", "Customers"], ["nodes", "Nodes"], ["games", "Games"], ["guard", "Protection"]].map(([k, t]) => `<button class="${gd.tab === k ? "on" : ""}" onclick="gdGo('${k}')">${t}</button>`).join("")}</div>`;
+  <div class="ap-ttabs" style="display:grid;grid-template-columns:repeat(5,1fr);width:min(100%,540px);margin:0 0 10px">${[["customers", "Customers"], ["nodes", "Nodes"], ["games", "Games"], ["guard", "Protection"], ["backup", "Backup"]].map(([k, t]) => `<button class="${gd.tab === k ? "on" : ""}" style="justify-content:center;padding:0 2px;font-size:clamp(11.5px,3.3vw,13px)" onclick="gdGo('${k}')">${t}</button>`).join("")}</div>`;
 }
 
 function gdNodes(d) {
@@ -60,11 +60,11 @@ function gdState(c, d) {
 
 function gdCustomers(d) {
   const q = gd.q.trim().toLowerCase(), pick = (GD_FILTER[gd.filter] || GD_FILTER.all)[1];
-  const list = d.customers.filter(c => pick(c) && (!q || c.name.toLowerCase().includes(q) || (c.ips || []).some(ip => ip.includes(q)) || String(c.id) === q || gdUser(c).toLowerCase().includes(q) || String(c.bot_uid || "").includes(q) || (c.note || "").toLowerCase().includes(q)))
+  const list = d.customers.filter(c => pick(c) && (!q || c.name.toLowerCase().includes(q) || (c.ips || []).some(ip => ip.includes(q)) || String(c.id) === q || c.user.includes(q) || String(c.bot_uid || "").includes(q) || (c.note || "").toLowerCase().includes(q)))
     .sort((GD_SORT[gd.sort] || GD_SORT.new)[1]);
   const opt = (set, cur) => Object.entries(set).map(([k, v]) => `<option value="${k}"${k === cur ? " selected" : ""}>${v[0]}</option>`).join("");
   const rows = list.slice(0, gd.show).map(c => `<tr class="${c.live ? "up" : "down"}" style="cursor:pointer" onclick="gdOpen(${c.id})">
-    <td><span class="name">${esc(c.name)}</span>${c.bot_uid ? ` <span class="pill" title="Sold by the shop bot: its time, its key and its number of addresses are the bot's">bot</span>` : ""}${(c.flags || []).map(f => ` <span class="pill err" title="${esc((GD_FLAG[f] || [f, ""])[1])}">${esc((GD_FLAG[f] || [f])[0])}</span>`).join("")}</td>
+    <td><span class="name">${esc(c.user)}</span>${c.own ? ` <span class="mut">${esc(c.own)}</span>` : ""}${c.bot_uid ? ` <span class="pill" title="Sold by the shop bot: its time, its key and its number of addresses are the bot's">bot</span>` : ""}${(c.flags || []).map(f => ` <span class="pill err" title="${esc((GD_FLAG[f] || [f, ""])[1])}">${esc((GD_FLAG[f] || [f])[0])}</span>`).join("")}</td>
     <td>${gdState(c, d)}</td>
     <td>${esc(gdDay(c.until))} <span class="mut">${esc(gdLeft(c))}</span></td>
     <td class="num" title="${esc((c.ips || []).join("  "))}">${(c.ips || []).length ? esc(c.ips[c.ips.length - 1]) + (c.max > 1 ? ` <span class="mut">${c.ips.length}/${c.max}</span>` : "") : `<span class="mut">none yet</span>`}</td>
@@ -73,7 +73,7 @@ function gdCustomers(d) {
     <td class="num mut">${gdAgo(c.last)}</td>
     <td><button class="sm" onclick="event.stopPropagation();gdCopy(${c.id})" title="Copy his personal link: the page where he registers the address of his line">Link</button></td></tr>`).join("");
   return `<div class="card"><h3>Customers <span class="pill">${list.length === d.customers.length ? list.length : list.length + " of " + d.customers.length}</span><span class="sp"></span>
-    <input id="gd-q" style="width:210px" placeholder="Name, NIKA-0001, address, Telegram id" value="${esc(gd.q)}" oninput="gdSearch(this.value)">
+    <input id="gd-q" style="width:210px" placeholder="dns-… name, address, Telegram id" value="${esc(gd.q)}" oninput="gdSearch(this.value)">
     <select onchange="gd.filter=this.value;gd.show=100;this.blur();gdDraw()" title="Which customers">${opt(GD_FILTER, gd.filter)}</select>
     <select onchange="gd.sort=this.value;this.blur();gdDraw()" title="In which order">${opt(GD_SORT, gd.sort)}</select>
     <button class="sm" onclick="gdBot()" title="${d.bot ? (d.bot_error ? esc(d.bot_error) : `Read every half minute: ${d.bot_rows} sold by the bot`) : "Off: what the shop bot sells is not taken in"}">${d.bot ? (d.bot_error ? "Shop bot: not read" : "Shop bot: on") : "Shop bot: off"}</button><button class="sm" onclick="gdEdit(0)">＋ Add</button></h3>
@@ -101,18 +101,71 @@ function gdGuard(d) {
     ${f("warn_gb", "GB carried in a day that put a customer on the list below (0 = never)", "Only a mark and one line in the Log; nothing is done to him.")}
     ${f("day_cap_gb", "GB one customer may carry in a day (0 = no cap)", "Past it his games go his own way until midnight of Iran; his DNS keeps answering. It is off until you set a number.")}
     <h3 style="margin-top:14px">To look at today <span class="pill">${look.length}</span></h3>
-    ${look.length ? look.map(c => `<div class="row" style="display:flex;gap:8px;align-items:center;margin:5px 0;cursor:pointer" onclick="gdOpen(${c.id})"><span class="name">${esc(c.name)}</span>${c.flags.map(x => ` <span class="pill err">${esc((GD_FLAG[x] || [x])[0])}</span>`).join("")}<span class="sp"></span><span class="mut num">${gdBytes(c.today)} today · ${c.moves} address changes · held back ${gdN(c.limited)}</span></div>`).join("") : `<div class="mut">Nobody stands out today.</div>`}</div>`;
+    ${look.length ? look.map(c => `<div class="row" style="display:flex;gap:8px;align-items:center;margin:5px 0;cursor:pointer" onclick="gdOpen(${c.id})"><span class="name">${esc(c.user)}</span>${c.own ? ` <span class="mut">${esc(c.own)}</span>` : ""}${c.flags.map(x => ` <span class="pill err">${esc((GD_FLAG[x] || [x])[0])}</span>`).join("")}<span class="sp"></span><span class="mut num">${gdBytes(c.today)} today · ${c.moves} address changes · held back ${gdN(c.limited)}</span></div>`).join("") : `<div class="mut">Nobody stands out today.</div>`}</div>`;
 }
 
 function gdDraw() {
   const page = $("#page"); if (!page || state.page !== "gamedns" || !gd.d) return;
-  const body = {customers: gdCustomers, nodes: gdNodes, games: gdGames, guard: gdGuard}[gd.tab] || gdCustomers;
+  const body = {customers: gdCustomers, nodes: gdNodes, games: gdGames, guard: gdGuard, backup: gdBackup}[gd.tab] || gdCustomers;
   page.innerHTML = `<div class="gamedns">${gdTop(gd.d)}${body(gd.d)}</div>`;
 }
 
 window.gdDraw = gdDraw;
 window.gd = gd;
-window.gdGo = (tab, filter) => { gd.tab = tab; if (filter) gd.filter = filter; gdDraw(); };
+window.gdGo = (tab, filter) => { gd.tab = tab; if (filter) gd.filter = filter; gdDraw(); if (tab === "backup") gdBkLoad(); };
+
+/* the tab Backup (the owner, 2026-12-24: "put a backup section for the gaming DNS too, and send it in the bot in that same L2TP backup section, separately"): the part "gdns" of services/backup.py.
+   Routes: GET /api/settings/backup, POST /api/settings/backup/part/gdns, POST /api/backup/now?part=gdns, GET /api/backup/download/{file}, POST /api/backup/restore, POST /api/backup/restore-upload */
+const GD_EVERY = [[30, "every 30 minutes"], [60, "every hour"], [180, "every 3 hours"], [360, "every 6 hours"], [720, "every 12 hours"], [1440, "once a day"], [0, "with the daily backup of the panel"]];
+async function gdBkLoad() { try { gd.bk = await api("/api/settings/backup"); } catch (e) { return gdErr(e); } if (gd.tab === "backup") gdDraw(); }
+
+function gdBackup() {
+  const b = gd.bk, p = b && b.parts.gdns;
+  if (!b) return `<div class="card"><h3>Backup</h3><div class="mut">Reading the backups…</div></div>`;
+  if (!p) return `<div class="card"><h3>Backup</h3><div class="mut">This panel has no backup of the gaming DNS.</div></div>`;
+  const sc = p.sched || {}, files = (b.backups || []).filter(f => f.part === "gdns").slice(0, 10), every = GD_EVERY.some(x => x[0] === p.every_minutes) ? GD_EVERY : GD_EVERY.concat([[p.every_minutes, `every ${p.every_minutes} minutes`]]);
+  const bad = !b.has_passphrase ? "No backup password yet: nothing is backed up until you set one in Settings → Backups." : sc.last_run && sc.ok === false ? `The last try did not work: ${sc.error || "no reason given"}. It tries again in a few minutes.`
+    : p.send && !b.telegram_ready ? "Telegram is not set up or switched off (Settings → Api & Key): the files stay on this server only." : p.send && sc.last_run && !sc.sent && sc.telegram ? `The last file was not sent to the group: ${sc.telegram}` : "";
+  const rows = files.map(f => `<tr><td>${gdAgo(f.at)}${gdAgo(f.at) === "now" ? "" : " ago"}</td><td class="num">${gdBytes(f.bytes)}</td><td class="num" title="${esc(f.file)}">${esc(f.file)}</td>
+    <td><a class="sm btn" href="/api/backup/download/${encodeURIComponent(f.file)}" title="Save this file on your computer">Download</a> <button class="sm" onclick="gdBkRestore('${esc(f.file)}')">Restore</button></td></tr>`).join("");
+  return `<div class="card"><h3>Backup <span class="pill ${bad ? "err" : p.last ? "ok" : ""}">${p.last ? "latest " + gdAgo(p.last.at) + (gdAgo(p.last.at) === "now" ? "" : " ago") : "none yet"}</span><span class="sp"></span><button class="sm" onclick="gdBkNow()"${b.has_passphrase ? "" : " disabled"}>Back up now</button><button class="sm" onclick="document.getElementById('gd-bkf').click()" title="A file you downloaded, or got from the Telegram group (.tar.gz.enc)">Restore from a file…</button><input id="gd-bkf" type="file" hidden accept=".enc" onchange="gdBkFile(this)"></h3>
+    ${bad ? `<div class="err" style="margin-bottom:8px">${esc(bad)}</div>` : ""}
+    <div class="mut" style="margin-bottom:8px">One encrypted file with the customers (links, end dates, addresses, use), the names of the games, the limits and the certificate of the page.</div>
+    <div style="display:flex;gap:8px 18px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox"${p.enabled ? " checked" : ""} onchange="gdBkSet({enabled: this.checked})">By itself</label>
+      <select onchange="const v=+this.value;this.blur();gdBkSet({every_minutes: v})" title="How often">${every.map(([v, t]) => `<option value="${v}"${v === p.every_minutes ? " selected" : ""}>${t}</option>`).join("")}</select>
+      <label style="display:flex;gap:8px;align-items:center"><input type="checkbox"${p.send ? " checked" : ""} onchange="gdBkSet({send: this.checked})">Send each file to the Telegram group</label>
+      <span class="mut">${p.topic ? `topic <b>${esc(p.topic_name || "")}</b>, a message of its own` : `the topic is made at the first backup${p.topic_with ? ` (shared with ${esc(p.topic_with)})` : ""}`}</span></div>
+    ${rows ? `<table class="tbl"><colgroup><col style="width:16%"><col style="width:12%"><col style="width:46%"><col style="width:26%"></colgroup><thead><tr><th>Made</th><th>Size</th><th>File</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : `<div class="mut">No file yet. Press Back up now.</div>`}
+    <div class="mut" style="margin-top:8px">Files are kept ${+b.keep_days || 14} days on this server (Settings → Backups).</div></div>`;
+}
+
+window.gdBkSet = async patch => { try { gd.bk = await gdSend("/api/settings/backup/part/gdns", "POST", patch); toast("✓ Saved", "ok"); gdDraw(); } catch (e) { gdErr(e); gdBkLoad(); } };
+window.gdBkNow = async () => {
+  const send = gd.bk.parts.gdns.send; toast("Backing up…");
+  try { const r = await api(`/api/backup/now?part=gdns&send=${send ? "true" : "false"}`, {method: "POST"}); toast(`✓ ${gdBytes(r.bytes)} kept on this server` + (r.sent ? " and sent to the group" : send ? " · not sent: " + r.telegram : ""), r.sent || !send ? "ok" : "bad"); } catch (e) { gdErr(e); }
+  gdBkLoad();
+};
+window.gdBkFile = inp => { const f = inp.files[0]; if (!f) return; if (f.size > 120e6) return toast("✕ The file is too big for a backup", "bad"); f.arrayBuffer().then(buf => { inp.value = ""; gdBkRestore(f.name, buf); }); };
+window.gdBkRestore = (file, blob) => {
+  gd.rs = {file, blob: blob || null};
+  const opt = (v, t, s) => `<label style="display:flex;gap:10px;align-items:flex-start;margin:10px 0"><input type="radio" name="gd-rm" value="${v}"${v === "missing" ? " checked" : ""} style="margin-top:3px"><span><b>${t}</b><br><span class="mut">${s}</span></span></label>`;
+  showModal("<b>Restore the gaming DNS</b>", `<div class="mut">From ${esc(file)}. What is here now is kept as a file first.</div>
+    ${opt("missing", "Only the customers who are gone", "Nothing that exists is changed or removed. A customer you removed on purpose after this backup comes back too.")}
+    ${opt("all", "Everything as in the backup", "Names of the games, limits and customers as they were; customers you added by hand after it are removed. The address a customer uses now stays, and what the shop bot sold stays the bot's.")}
+    <label style="display:block;margin:8px 0">Password of the file<input id="gd-rp" type="password" autocomplete="off" placeholder="only when it was made on another panel"></label>
+    <div class="row" style="display:flex;gap:8px;align-items:center"><span class="sp"></span><button onclick="gdBkGo()">Restore</button></div>`);
+};
+window.gdBkGo = async () => {
+  const r = gd.rs, mode = (document.querySelector("input[name=gd-rm]:checked") || {}).value || "missing", pw = $("#gd-rp").value;
+  if (!r || (mode === "all" && !await gconfirm("Make the customers, the names and the limits as in this backup? The customers you added by hand after it are removed and lose the service.", {danger: true}))) return;
+  try {
+    toast("Restoring…");
+    const x = r.blob ? await api("/api/backup/restore-upload", {method: "POST", headers: {"Content-Type": "application/octet-stream", "X-Backup-Passphrase": pw, "X-Backup-Mode": mode}, body: r.blob})
+      : await gdSend("/api/backup/restore", "POST", {file: r.file, passphrase: pw, mode});
+    hideModal(); gd.rs = null; toast("✓ " + x.message, "ok"); refresh(); gdBkLoad();
+  } catch (e) { toast(/passphrase/i.test(e.message) ? "✕ The saved backup password does not open this file: type the password it was made with" : "✕ " + e.message, "bad"); }
+};
 
 window.gdGuardSave = async () => {
   const limits = {};
@@ -219,11 +272,11 @@ window.gdOpen = async id => {
   try { c = (await api("/api/gamedns/customers/" + id)).customer; } catch (e) { return gdErr(e); }
   const bot = !!c.bot_uid, lock = bot ? ` disabled title="The shop bot's: a change made here would be put back at the next look"` : "";
   const tile = (k, v) => `<div style="flex:1;min-width:92px"><div class="mut" style="font-size:11.5px">${k}</div><div class="num" style="font-size:15px;font-weight:600">${v}</div></div>`;
-  showModal(`<b>${esc(c.name)}</b> <span class="mut">#${c.id}</span> ${gdState(c, gd.d)}${(c.flags || []).map(f => ` <span class="pill err" title="${esc((GD_FLAG[f] || [f, ""])[1])}">${esc((GD_FLAG[f] || [f])[0])}</span>`).join("")}`, `
+  showModal(`<b>${esc(c.user)}</b>${c.own ? ` <span class="mut">${esc(c.own)}</span>` : ""} ${gdState(c, gd.d)}${(c.flags || []).map(f => ` <span class="pill err" title="${esc((GD_FLAG[f] || [f, ""])[1])}">${esc((GD_FLAG[f] || [f])[0])}</span>`).join("")}`, `
     <div style="display:flex;gap:10px;flex-wrap:wrap">${tile("Today", gdBytes(c.today))}${tile("7 days", gdBytes(c.d7))}${tile("30 days", gdBytes(c.d30))}${tile("All", gdBytes(c.used || 0))}${tile("Questions today", gdN(c.questions))}${tile("Seen", gdAgo(c.last))}</div>
     ${gdBars(c.days)}
-    <div class="mut" style="margin:6px 0 10px">On his page he is <b class="num">${gdUser(c)}</b> · until ${esc(gdDay(c.until))} ${esc(gdLeft(c))} · address changes today ${c.moves} · held back by a limit today ${gdN(c.limited)}${bot ? ` · Telegram id <b class="num">${esc(c.bot_uid)}</b>, his time and link are kept by the shop bot` : ""}</div>
-    <label style="display:block;margin:8px 0">Name<input id="gd-name" maxlength="60" value="${esc(c.name)}"></label>
+    <div class="mut" style="margin:6px 0 10px">Until ${esc(gdDay(c.until))} ${esc(gdLeft(c))} · address changes today ${c.moves} · held back by a limit today ${gdN(c.limited)}${bot ? ` · Telegram id <b class="num">${esc(c.bot_uid)}</b>, his time and link are kept by the shop bot` : ""}</div>
+    <label style="display:block;margin:8px 0">Your own name for him (only you see it)<input id="gd-name" maxlength="60" value="${esc(c.own)}"></label>
     <div style="display:flex;gap:10px"><label style="flex:1">Days to add (30 = one renewal)<input id="gd-days" type="number" value="0"${lock}></label><label style="flex:1">Addresses at a time<input id="gd-max" type="number" min="1" max="10" value="${c.max}"${lock}></label></div>
     <label style="display:block;margin:8px 0">His addresses (one to a line; he registers them himself on his page)<textarea id="gd-ips" rows="2" spellcheck="false" style="width:100%;min-height:52px;font-family:var(--mono)">${esc((c.ips || []).join("\n"))}</textarea></label>
     <label style="display:block;margin:8px 0">Note<input id="gd-note" maxlength="200" value="${esc(c.note || "")}"></label>
@@ -241,7 +294,7 @@ window.gdOff = async (id, off) => {
 };
 
 window.gdSave = async (id, bot) => {
-  const days = Number($("#gd-days").value || 0), body = {name: $("#gd-name").value.trim(), note: $("#gd-note").value};
+  const days = Number($("#gd-days").value || 0), name = $("#gd-name").value.trim(), body = {note: $("#gd-note").value, ...(name || !id ? {name} : {})};
   try {
     if (id) {
       Object.assign(body, {ips: $("#gd-ips").value.split(/[\s,]+/).filter(Boolean)}, bot ? {} : {max_ips: Number($("#gd-max").value || 1)}, days && !bot ? {add_days: days} : {});
@@ -252,12 +305,12 @@ window.gdSave = async (id, bot) => {
 };
 
 window.gdNewKey = async id => {
-  if (!await gconfirm("Give this customer a new link? His old link opens nothing any more; his registered addresses stay.")) return;
+  if (!await gconfirm("Give this customer a new link? His old link opens nothing any more and the five digits at the end of his user name change; his registered addresses stay.")) return;
   try { await gdSend("/api/gamedns/customers/" + id, "PUT", {new_key: true}); hideModal(); toast("✓ A new link was made", "ok"); refresh(); } catch (e) { gdErr(e); }
 };
 
 window.gdRemove = async id => {
   const c = gd.d.customers.find(x => x.id === id);
-  if (!c || !await gconfirm(`Remove the customer “${c.name}”? His addresses are not let in any more.`)) return;
+  if (!c || !await gconfirm(`Remove the customer ${c.user}${c.own ? " (" + c.own + ")" : ""}? His addresses are not let in any more.`)) return;
   try { await gdSend("/api/gamedns/customers/" + id, "DELETE"); hideModal(); toast("✓ The customer is removed", "ok"); refresh(); } catch (e) { gdErr(e); }
 };

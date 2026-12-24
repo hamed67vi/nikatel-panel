@@ -314,13 +314,26 @@ def merge_bot(c: dict, rows: list[dict], now: int) -> bool:
     return changed
 
 
+def user_name(x: dict) -> str:
+    """Pure: the name of a subscription - one name everywhere (the owner, 2026-12-24: "the user name must be the same everywhere, and in the monitor panel too"). It is the shop bot's own (gdnName in its
+    game_dns.php): dns-<his Telegram id>-<five digits of the hash of the key>; a customer added by hand has his number in the panel in place of the Telegram id. The node makes the same from its document."""
+    uid = str(x.get("bot_uid") or "")
+    return f"dns-{int(uid) if uid.isdigit() else int(x['id'])}-{10000 + int(hashlib.sha256(str(x.get('key') or '').encode()).hexdigest()[:7], 16) % 90000}"
+
+
+def own_name(x: dict) -> str:
+    """Pure: the name the owner himself gave a customer ('' while a customer of the bot still has the one he was taken in with)."""
+    name = str(x.get("name") or "")
+    return "" if x.get("bot_uid") and re.fullmatch(r"bot \d+( #\d+)?", name) else name
+
+
 def _bot_ref(uid, sid) -> str:
     return f"{uid}/{sid}" if sid else str(uid)
 
 
 def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None, over: list[int] | None = None) -> dict:
     """Pure: the document of one node. Its `rev` is a hash of everything else in it, so "does the node have the current one" is one compare. A key leaves as its hash only."""
-    customers = [{"id": int(x["id"]), "key": hashlib.sha256(str(x.get("key") or "").encode()).hexdigest()[:32], "max": max(1, int(x.get("max") or 1)), "until": int(x.get("until") or 0),
+    customers = [{"id": int(x["id"]), "key": hashlib.sha256(str(x.get("key") or "").encode()).hexdigest()[:32], "max": max(1, int(x.get("max") or 1)), "until": int(x.get("until") or 0), **({"u": int(x["bot_uid"])} if str(x.get("bot_uid") or "").isdigit() else {}),
                   "ips": [ip for ip in x.get("ips") or [] if public_v4(ip)]} for x in (c["customers"] if c["on"] else []) if not x.get("off") and not x.get("blocked")]          # (no name: a node needs none; a customer who is switched off or blocked is not in it at all)
     doc = {"self": node.get("self") or "", "names": c["names"], "direct": c["direct"], "upstream": c["upstream"] or ["8.8.8.8", "1.1.1.1"], "exits": [[node.get("exit_inner") or "", EXIT_PORT]] if node.get("exit_inner") else [],
            "dns": [n.get("self") for n in c["nodes"] if n.get("self")], "always": sorted({ip for ip in [*c["always"], panel_ip] if ip}), "reg_seen": float(c["seen"].get(str(node.get("server_id")), 0)), "customers": customers}
@@ -526,8 +539,11 @@ def _say(level: str, text: str, ref: str) -> None:
         emit(db, level, "servers", text, ref)
 
 
+KEPT = ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n", "limits")          # the document `gamedns`
+
+
 def _save(c: dict) -> None:
-    st.put("gamedns", {k: c[k] for k in ("on", "nodes", "names", "direct", "upstream", "always", "customers", "next_id", "seen", "bot", "bot_server", "bot_db", "page_host", "page_art", "page_art_n", "limits")})
+    st.put("gamedns", {k: c[k] for k in KEPT})
 
 
 def _write_exit(c: dict, exit_server_id: int) -> None:
@@ -846,7 +862,7 @@ def _warn(c: dict, use: dict, now: float) -> list[tuple[str, str]]:
         for f in flags_of(u, c["limits"], now):
             if said.get(f) != day:
                 said[f] = day
-                out.append((f"Gaming DNS: the customer {str(x.get('name'))[:60]} (#{x['id']}) " + words[f].format(gb=use_sum(u, "b", now) / 2 ** 30, moves=use_sum(u, "m", now), lim=use_sum(u, "l", now)) + ".", "gamedns"))
+                out.append((f"Gaming DNS: the customer {user_name(x)}{' (' + own_name(x)[:60] + ')' if own_name(x) else ''} " + words[f].format(gb=use_sum(u, "b", now) / 2 ** 30, moves=use_sum(u, "m", now), lim=use_sum(u, "l", now)) + ".", "gamedns"))
 
     return out
 
@@ -1040,7 +1056,7 @@ def remove_customer(cid: int) -> dict:
 def _shown(c: dict, x: dict, now: int) -> dict:
     """One customer as the page gets him: what is kept, his link, is he let in now, and his use in short (the days themselves come with customer_use)."""
     u = _use().get(str(x.get("id"))) or {}
-    return {**copy.deepcopy(x), "link": link_of(c, str(x.get("key") or "")), "blocked": bool(x.get("blocked")), "live": bool(c["on"]) and not x.get("off") and not x.get("blocked") and not (x.get("until") and x["until"] < now),
+    return {**copy.deepcopy(x), "user": user_name(x), "own": own_name(x), "link": link_of(c, str(x.get("key") or "")), "blocked": bool(x.get("blocked")), "live": bool(c["on"]) and not x.get("off") and not x.get("blocked") and not (x.get("until") and x["until"] < now),
             "today": use_sum(u, "b", now), "d7": use_sum(u, "b", now, 7), "d30": use_sum(u, "b", now, 30), "questions": use_sum(u, "q", now), "moves": use_sum(u, "m", now), "limited": use_sum(u, "l", now),
             "last": int(u.get("last") or 0), "flags": flags_of(u, c["limits"], now)}
 
@@ -1062,6 +1078,200 @@ def state() -> dict:
     return {"limits": c["limits"], "on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],
             "every": EVERY, "max_customers": MAX_CUSTOMERS, "bot": c["bot"], "bot_server": c["bot_server"], "bot_db": c["bot_db"], "page_host": c["page_host"], "page_art": c["page_art"], "page_art_n": c["page_art_n"],
             "cert": {"state": _MEM["cert"].get("state") or "", "text": _MEM["cert"].get("text") or "", "ready": bool(pem), "host": str(t.get("host") or ""), "not_after": int(t.get("not_after") or 0)}, "bot_at": _MEM["bot_at"], "bot_error": _MEM["bot_error"], "bot_rows": _MEM["bot_rows"]}
+
+
+# ------------------------------------------------------------------ backup and restore (the encrypted file itself is made by services/backup.py)
+def backup_ready() -> bool:
+    c = conf(st.get("gamedns"))
+    return bool(c["customers"] or c["nodes"])
+
+
+def backup_data() -> dict:
+    """Everything the panel keeps about the gaming DNS: the document, the use day by day, the certificate - and, to read by a person, which servers the nodes were."""
+    with _LOCK:
+        c = conf(st.get("gamedns"))
+        out = {"doc": {k: c[k] for k in KEPT}, "use": copy.deepcopy(_use()), "tls": dict(_tls())}
+
+    pairs = [(_server(int(n.get("server_id") or 0)), _server(int(n.get("exit_server_id") or 0))) for n in c["nodes"]]
+    return {**out, "nodes": [{"server": a["name"] if a else "", "address": n.get("self") or "", "exit": b["name"] if b else ""} for n, (a, b) in zip(c["nodes"], pairs, strict=True)]}
+
+
+def clean_customer(x) -> dict | None:
+    """Pure: one customer of a backup file as the document keeps him, or None when it is not one (a file is never taken at its word)."""
+    if not isinstance(x, dict) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", str(x.get("key") or "")):
+        return None
+
+    try:
+        cid, top = int(x["id"]), max(1, min(10, int(x.get("max") or 1)))
+        out = {"id": cid, "name": str(x.get("name") or f"customer {cid}")[:60], "key": str(x["key"]), "max": top, "until": max(0, int(x.get("until") or 0)), "off": bool(x.get("off")),
+               "ips": [ip for ip in x.get("ips") or [] if isinstance(ip, str) and public_v4(ip)][-top:], "used": max(0, int(x.get("used") or 0)), "made": max(0, int(x.get("made") or 0)), "note": str(x.get("note") or "")[:200]}
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return None
+
+    if cid < 1:
+        return None
+
+    if re.fullmatch(r"\d{3,20}", str(x.get("bot_uid") or "")):
+        out["bot_uid"] = str(x["bot_uid"])
+
+        if re.fullmatch(r"\d{1,10}", str(x.get("bot_sid") or "")):
+            out["bot_sid"] = str(x["bot_sid"])
+
+    if x.get("blocked"):
+        out["blocked"] = True
+
+    return out
+
+
+def merge_backup(c: dict, doc: dict, mode: str) -> dict:
+    """Pure: the document of a backup into the one of now (`c`, changed in place). `missing`: only the customers who are gone come back, and what is empty now is filled. `all`: the customers, the names and the limits are the
+    backup's. Never, in either way: a node (a program on a server is put there by Add node), the address a customer who is still here uses NOW (an old one would cut him off), and what belongs to the shop bot (whom it sold to,
+    until when, with which key: the bot itself is the master of that). Returns what was done, with `ids` = {number in the backup: number here}."""
+    old = [y for y in (clean_customer(x) for x in doc.get("customers") or []) if y]
+    here = c["customers"]
+    by_ref = {_bot_ref(x["bot_uid"], x.get("bot_sid")): x for x in here if x.get("bot_uid")}
+    by_key = {str(x.get("key")): x for x in here}
+    by_born = {(int(x["id"]), int(x.get("made") or 0)): x for x in here if not x.get("bot_uid")}
+    done = {"added": 0, "updated": 0, "removed": 0, "skipped": len(doc.get("customers") or []) - len(old), "ids": {}}
+    met: set = set()
+    b = conf({k: doc.get(k) for k in KEPT if k != "customers"})
+    c["next_id"] = max([c["next_id"], min(b["next_id"], 10 ** 9), *(int(x["id"]) + 1 for x in here)])          # (the number of a customer who was removed is never given again)
+
+    for y in old:
+        cur = by_ref.get(_bot_ref(y["bot_uid"], y.get("bot_sid"))) if y.get("bot_uid") else None
+        cur = cur or by_key.get(y["key"]) or (None if y.get("bot_uid") else by_born.get((y["id"], y["made"])))
+
+        if cur is not None:
+            done["ids"][str(y["id"])] = int(cur["id"])
+            met.add(int(cur["id"]))
+
+            if mode == "all":
+                want = {k: y[k] for k in (("name", "note") if cur.get("bot_uid") else ("name", "note", "key", "max", "until", "off"))}
+                want["blocked"] = bool(y.get("blocked"))
+
+                if any((cur.get(k) or False) != (v or False) for k, v in want.items()):
+                    cur.update(want)
+                    cur["ips"] = (cur.get("ips") or [])[-max(1, int(cur.get("max") or 1)):]
+                    done["updated"] += 1
+
+            continue
+
+        if len(here) >= MAX_CUSTOMERS:
+            done["skipped"] += 1
+            continue
+
+        was = y["id"]
+
+        if any(int(x["id"]) == was for x in here):
+            y["id"] = c["next_id"]
+
+        c["next_id"] = max(c["next_id"], y["id"] + 1)
+        taken = {ip for x in here for ip in x.get("ips") or []}
+        y["ips"] = [ip for ip in y["ips"] if ip not in taken]          # (an address belongs to one customer: the one who has it now keeps it)
+        here.append(y)
+        by_key[y["key"]] = y
+        met.add(y["id"])
+        done["ids"][str(was)] = y["id"]
+        done["added"] += 1
+
+    if mode == "all":
+        gone = [x for x in here if int(x["id"]) not in met and not (c["bot"] and x.get("bot_uid"))]
+        c["customers"] = [x for x in here if x not in gone]
+        done["removed"] = len(gone)
+
+    for k in ("names", "direct"):
+        if mode == "all" or not c[k]:
+            c[k] = clean_names(b[k], k)
+
+    if mode == "all":
+        c["on"], c["limits"] = b["on"], b["limits"]
+        c["upstream"], c["always"] = [x for x in b["upstream"] if public_v4(x)][:8], [x for x in b["always"] if public_v4(x)][:8]
+
+    if (mode == "all" or not c["page_host"]) and re.fullmatch(NAME_RE, b["page_host"] or "-"):
+        c["page_host"] = b["page_host"]
+
+    if (mode == "all" or not c["page_art"]) and re.fullmatch(ART_RE, b["page_art"]) and b["page_art"].endswith("/"):
+        c["page_art"], c["page_art_n"] = b["page_art"], max(0, min(200, b["page_art_n"]))
+
+    have = {str(n.get("self")) for n in c["nodes"]}
+    done["nodes_gone"] = [str(n.get("self"))[:40] for n in b["nodes"] if n.get("self") and str(n.get("self")) not in have]
+    return done
+
+
+def merge_use(use: dict, old: dict, ids: dict) -> bool:
+    """Pure: the days of a backup into the use of now: a day that is already here stays as it is. True when something came in."""
+    changed = False
+
+    for cid, u in old.items():
+        to = ids.get(str(cid))
+
+        if to is None or not isinstance(u, dict):
+            continue
+
+        cur = use.setdefault(str(to), {})
+
+        for letter in ("b", "q", "n", "l", "m"):
+            for day, n in (u.get(letter) if isinstance(u.get(letter), dict) else {}).items():
+                if re.fullmatch(r"\d{8}", str(day)) and isinstance(n, int) and not isinstance(n, bool) and n >= 0 and day not in cur.setdefault(letter, {}):
+                    cur[letter][day] = n
+                    changed = True
+
+            if len(cur.get(letter) or {}) > KEEP_DAYS:
+                cur[letter] = {k: cur[letter][k] for k in sorted(cur[letter])[-KEEP_DAYS:]}
+
+        if isinstance(u.get("last"), int) and u["last"] > int(cur.get("last") or 0):
+            cur["last"] = u["last"]
+            changed = True
+
+    return changed
+
+
+def restore(doc: dict, use: dict, tls: dict, mode: str = "missing") -> dict:
+    """Take a backup in (see merge_backup). ValueError, with nothing changed, when it does not fit. The job writes the result to the nodes."""
+    if get_settings().read_only:
+        raise ValueError("the panel is read-only")
+
+    if mode not in ("missing", "all"):
+        raise ValueError("the way to restore is 'missing' (only the customers who are gone) or 'all' (as in the backup)")
+
+    with _LOCK:
+        c = conf(copy.deepcopy(st.get("gamedns")))
+
+        try:
+            done = merge_backup(c, doc, mode)
+        except (TypeError, AttributeError, KeyError, OverflowError) as e:
+            raise ValueError("this is not a gaming DNS backup: " + str(e)[:80])
+
+        for n in c["nodes"]:          # refused here, in words, when a node could not hold it
+            _doc(node_state(c, n))
+
+        _save(c)
+
+        if merge_use(_use(), use, done["ids"]):
+            _use_save()
+
+        now = _tls()
+
+        if tls.get("host") == c["page_host"] and c["page_host"] and now.get("host") != c["page_host"] and all(isinstance(tls.get(k), str) and tls[k] for k in ("cert", "key")) and int(tls.get("not_after") or 0) > _now():
+            _tls_save({k: tls[k] for k in ("host", "cert", "key", "account", "not_after", "made") if k in tls})
+            done["cert"] = True
+
+    del done["ids"]
+    _say("info", "Gaming DNS: " + restore_text(done), "gamedns")
+    return done
+
+
+def restore_text(d: dict) -> str:
+    bits = [f"{d[k]} {word}" for k, word in (("added", "put back"), ("updated", "set as in the backup"), ("removed", "removed (they were not in the backup)"), ("skipped", "left out (not a customer, or no room)")) if d.get(k)]
+    text = "customers restored: " + ", ".join(bits) + "." if bits else "nothing had to be put back: every customer of the backup is here."
+
+    if d.get("cert"):
+        text += " The certificate of the page came back too."
+
+    if d.get("nodes_gone"):
+        text += f" These nodes of the backup are not here now, add them on the tab Nodes: {', '.join(d['nodes_gone'])}."
+
+    return text
 
 
 # the list a first node starts with (the owner changes it on the page). Names whose game talks on ports other than 80 and 443 do NOT belong here: such a name would be answered with our address and the game

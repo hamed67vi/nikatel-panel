@@ -73,10 +73,11 @@ button.del.sure{color:#fff;background:linear-gradient(180deg,#ff7d92,#d81f49);bo
 .addr{display:flex;align-items:center;justify-content:space-between;gap:8px;direction:ltr}
 .addr span{font:700 17px Unbounded,ui-monospace,Consolas,monospace}
 .locked{opacity:.45;filter:blur(3px);pointer-events:none}
-.dash{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:14px}
-@media (max-width:560px){.dash{grid-template-columns:repeat(2,1fr)}}
+.dash{display:grid;grid-template-columns:repeat(3,1fr);gap:0;padding:6px 10px}
+@media (min-width:561px){.dash div:nth-child(3n+1){border-inline-start:0}.dash div:nth-child(n+4){border-bottom:0}}
+@media (max-width:560px){.dash{grid-template-columns:repeat(2,1fr)}.dash div:nth-child(2n+1){border-inline-start:0}.dash div:nth-child(n+5){border-bottom:0}}
 .dash[hidden]{display:none}
-.dash div{border-radius:16px;padding:10px 12px;text-align:center;border:1px solid var(--line);background:rgba(5,8,22,.42);box-shadow:inset 0 2px 8px rgba(0,0,0,.45)}
+.dash div{padding:12px 8px 10px;text-align:center;border-bottom:1px solid rgba(255,255,255,.13);border-inline-start:1px solid rgba(255,255,255,.13)}
 .dash small{display:block;color:var(--mut);font-size:12.5px;margin-bottom:2px}
 .dash b{display:block;font-size:16px;line-height:1.7;color:#fff4e4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dash b.en{font-family:Poppins,ui-monospace,Consolas,monospace;direction:ltr;letter-spacing:.5px}
@@ -84,6 +85,15 @@ button.del.sure{color:#fff;background:linear-gradient(180deg,#ff7d92,#d81f49);bo
 .facts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .facts span{border:1px solid var(--line);border-radius:999px;padding:3px 13px;font-size:13px;color:#dfe5fa;background:rgba(255,255,255,.08);box-shadow:inset 0 1px 0 rgba(255,255,255,.22)}
 .facts span.low{color:var(--warn);border-color:var(--warn)}
+.devs{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:16px}
+@media (max-width:560px){.devs{grid-template-columns:repeat(2,1fr)}}
+.devs button{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 6px 10px;font-size:13.5px;line-height:1.5;color:#e6ebff;border-radius:18px;background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,.03));border:1px solid var(--line);box-shadow:0 5px 0 rgba(4,6,18,.75),0 12px 18px -6px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.3)}
+.devs button:last-child{grid-column:span 2}.devs svg{width:38px;height:38px;filter:drop-shadow(0 4px 4px rgba(0,0,0,.5))}
+.devs span{font-family:Poppins,system-ui,sans-serif;direction:ltr}
+.devs button.on{color:#fff;border-color:rgba(255,255,255,.5);background:linear-gradient(180deg,rgba(255,120,180,.5),rgba(140,60,220,.4));box-shadow:0 5px 0 #7c1457,0 14px 26px -6px rgba(255,70,150,.6),inset 0 1px 0 rgba(255,255,255,.5)}
+#dev-steps li{margin-bottom:9px;line-height:2}#dev-steps b,#dev-steps code{color:#fff4e4;font-family:Poppins,ui-monospace,Consolas,monospace;font-size:14px;unicode-bidi:isolate}
+#dev-steps code{background:rgba(5,8,22,.5);border:1px solid var(--line);border-radius:8px;padding:1px 7px}
+#dev-dns{margin-bottom:14px}.tip{margin-top:0}#dev{scroll-margin-top:200px}
 .steps{color:#dfe5fa;font-size:15px;margin:0 0 14px;padding-inline-start:22px}
 details{padding:11px 16px;margin-top:10px}
 details[open]{border-color:rgba(255,120,180,.7)}
@@ -139,15 +149,17 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
   <div class="card">
     <h2><span>آموزش وارد کردن DNS</span></h2>
     <ol class="steps">
-      <li>فیلترشکن را خاموش کنید و آی‌پی را ثبت کنید.</li>
-      <li>در تنظیمات شبکهٔ دستگاه، DNS را دستی کنید: PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم.</li>
-      <li>دستگاه را یک بار از شبکه جدا و دوباره وصل کنید.</li>
+      <li>فیلترشکن را خاموش کنید و آی‌پی خود را ثبت کنید.</li>
+      <li>دستگاه خود را از دکمه‌های پایین انتخاب کنید و مرحله‌هایش را انجام دهید.</li>
     </ol>
-    <details><summary>پلی‌استیشن ۵</summary><p><span class="en">Settings › Network › Settings › Set Up Internet Connection</span></p><p>روی شبکهٔ خودتان دکمهٔ Options را بزنید، <span class="en">Advanced Settings › DNS Settings › Manual</span> را انتخاب کنید و دو خانهٔ <span class="en">Primary DNS</span> و <span class="en">Secondary DNS</span> را پر کنید.</p></details>
-    <details><summary>پلی‌استیشن ۴</summary><p><span class="en">Settings › Network › Set Up Internet Connection › Custom</span></p><p>مرحله‌ها را روی حالت خودکار رد کنید تا به <span class="en">DNS Settings</span> برسید؛ آنجا <span class="en">Manual</span> را بزنید و دو آدرس را وارد کنید.</p></details>
-    <details><summary>ایکس‌باکس</summary><p><span class="en">Settings › General › Network settings › Advanced settings › DNS settings › Manual</span></p><p>اول PRIMARY و بعد SECONDARY را وارد کنید.</p></details>
-    <details><summary>ویندوز</summary><p><span class="en">Settings › Network &amp; Internet › Wi-Fi / Ethernet › DNS server assignment › Edit › Manual › IPv4</span></p><p>PRIMARY را در <span class="en">Preferred DNS</span> و SECONDARY را در <span class="en">Alternate DNS</span> بگذارید.</p></details>
-    <details><summary>مودم (برای همهٔ دستگاه‌های خانه)</summary><p>وارد صفحهٔ تنظیمات مودم شوید و در بخش <span class="en">LAN</span> یا <span class="en">DHCP</span> دو خانهٔ DNS را با آدرس‌های بالا پر کنید، بعد مودم را ذخیره کنید و دستگاه‌ها را دوباره وصل کنید.</p></details>
+    <p class="hint tip">هر دو آدرس را وارد کنید: PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم. PRIMARY همیشه کار می‌کند و SECONDARY فقط وقتی به کار می‌آید که اصلی جواب ندهد، تا بازی شما قطع نشود. اگر دستگاه شما فقط یک خانه برای DNS دارد، همان PRIMARY کافی است.</p>
+    <div class="devs" id="devs"><button data-d="ps5"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.985 2.596v17.548l3.915 1.261V6.688c0-.69 .304-1.151 .794-.991 .636 .181 .76 .814 .76 1.505v5.876c2.441 1.193 4.362-.002 4.362-3.153 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zM13.641 18.838l6.296-2.275c.715-.258 .826-.625 .246-.818-.586-.192-1.637-.139-2.357 .123l-4.205 1.5v-2.385l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785 .029 5.437 .661 1.848 .601 2.041 1.472 1.576 2.072s-1.622 1.036-1.622 1.036l-8.544 3.107v-2.297zM1.811 18.6c-1.9-.545-2.214-1.668-1.352-2.321 .801-.585 2.159-1.051 2.159-1.051l5.616-2.013v2.313L4.205 17c-.705 .271-.825 .632-.239 .826 .586 .195 1.637 .15 2.343-.12L8.247 17v2.074c-.12 .03-.256 .044-.39 .073-1.939 .331-3.996 .196-6.038-.479z" fill="#fff" fill-rule="evenodd"/></svg><span>PlayStation 5</span></button><button data-d="ps4"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.985 2.596v17.548l3.915 1.261V6.688c0-.69 .304-1.151 .794-.991 .636 .181 .76 .814 .76 1.505v5.876c2.441 1.193 4.362-.002 4.362-3.153 0-3.237-1.126-4.675-4.438-5.827-1.307-.448-3.728-1.186-5.39-1.502zM13.641 18.838l6.296-2.275c.715-.258 .826-.625 .246-.818-.586-.192-1.637-.139-2.357 .123l-4.205 1.5v-2.385l.24-.085s1.201-.42 2.913-.615c1.696-.18 3.785 .029 5.437 .661 1.848 .601 2.041 1.472 1.576 2.072s-1.622 1.036-1.622 1.036l-8.544 3.107v-2.297zM1.811 18.6c-1.9-.545-2.214-1.668-1.352-2.321 .801-.585 2.159-1.051 2.159-1.051l5.616-2.013v2.313L4.205 17c-.705 .271-.825 .632-.239 .826 .586 .195 1.637 .15 2.343-.12L8.247 17v2.074c-.12 .03-.256 .044-.39 .073-1.939 .331-3.996 .196-6.038-.479z" fill="#fff" fill-rule="evenodd"/></svg><span>PlayStation 4</span></button><button data-d="xbox"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.102 21.033C6.211 22.881 8.977 24 12 24c3.026 0 5.789-1.119 7.902-2.967 1.877-1.912-4.316-8.709-7.902-11.417-3.582 2.708-9.779 9.505-7.898 11.417zM15.262 6.627c2.5 2.961 7.484 10.313 6.076 12.912C23.002 17.48 24 14.861 24 12.004c0-3.34-1.365-6.362-3.57-8.536 0 0-.027-.022-.082-.042-.063-.022-.152-.045-.281-.045-.592 0-1.985 .434-4.805 3.246zM3.654 3.426c-.057 .02-.082 .041-.086 .042C1.365 5.642 0 8.664 0 12.004c0 2.854 .998 5.473 2.661 7.533-1.401-2.605 3.579-9.951 6.08-12.91-2.82-2.813-4.216-3.245-4.806-3.245-.131 0-.223 .021-.281 .046zM12 3.551S9.055 1.828 6.755 1.746c-.903-.033-1.454 .295-1.521 .339C7.379 .646 9.659 0 11.984 0H12c2.334 0 4.605 .646 6.766 2.085-.068-.046-.615-.372-1.52-.339C14.946 1.828 12 3.545 12 3.545z" fill="#4fd44f" fill-rule="evenodd"/></svg><span>Xbox</span></button><button data-d="win"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 6h17v17H6zM25 6h17v17H25zM6 25h17v17H6zM25 25h17v17H25z" fill="#35b6ff"/></svg><span>Windows</span></button><button data-d="ios"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04 .027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35 .987 3.96 .948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207 .052-2.662 .805-3.532 1.818-.78 .896-1.454 2.338-1.273 3.714 1.338 .104 2.715-.688 3.559-1.701z" fill="#f4f6ff" fill-rule="evenodd"/></svg><span>iPhone / iPad</span></button><button data-d="and"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M4 36a20 20 0 0140 0z" fill="#3ddc84"/><path d="M13 14l4.500 7.500M35 14l-4.500 7.500" stroke="#3ddc84" stroke-width="2.6" stroke-linecap="round"/><circle cx="15" cy="28.500" r="2.200" fill="#0b1f14"/><circle cx="33" cy="28.500" r="2.200" fill="#0b1f14"/></svg><span>Android</span></button><button data-d="mod"><svg viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="28" width="38" height="12" rx="4" fill="#5fd9ff"/><circle cx="12" cy="34" r="2" fill="#0a2330"/><circle cx="19" cy="34" r="2" fill="#0a2330"/><path d="M34 34h4" stroke="#0a2330" stroke-width="2.400" stroke-linecap="round"/><path d="M12 28V16M36 28V16" stroke="#5fd9ff" stroke-width="3" stroke-linecap="round"/><path d="M17.500 14.500a9 9 0 0113 0M20.800 18.500a4.500 4.500 0 016.400 0" fill="none" stroke="#bdf0ff" stroke-width="2.600" stroke-linecap="round"/><circle cx="24" cy="22.500" r="1.700" fill="#bdf0ff"/></svg><span>Modem</span></button></div>
+  </div>
+  <div class="card" id="dev" hidden>
+    <h2><span id="dev-name"></span></h2>
+    <div class="dns" id="dev-dns"></div>
+    <ol class="steps" id="dev-steps"></ol>
+    <p class="hint" id="dev-note"></p>
   </div>
 
   </section>
@@ -204,6 +216,23 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     k.onmousemove = function (e) { var r = k.getBoundingClientRect(); k.style.setProperty("--ry", ((e.clientX - r.left) / r.width - .5) * 5 + "deg"); k.style.setProperty("--rx", (.5 - (e.clientY - r.top) / r.height) * 4 + "deg"); };
     k.onmouseleave = function () { k.style.setProperty("--rx", "0deg"); k.style.setProperty("--ry", "0deg"); };
   });
+
+  var DEVS = {"ps5":["پلی‌استیشن ۵",["در صفحهٔ اصلی، چرخ‌دندهٔ بالای صفحه <b>Settings</b> را باز کنید و وارد <b>Network</b> شوید.","از ستون کناری <b>Settings</b> و بعد <b>Set Up Internet Connection</b> را بزنید.","روی شبکه‌ای که به آن وصل هستید دکمهٔ ضربدر دسته را بزنید و <b>Advanced Settings</b> را انتخاب کنید.","گزینهٔ <b>DNS Settings</b> را از Automatic به <b>Manual</b> تغییر دهید.","در <b>Primary DNS</b> آدرس PRIMARY و در <b>Secondary DNS</b> آدرس SECONDARY را بنویسید.","دکمهٔ <b>OK</b> را بزنید و صبر کنید تا تست اینترنت تمام شود."],""],"ps4":["پلی‌استیشن ۴",["وارد <b>Settings</b>، بعد <b>Network</b> و بعد <b>Set Up Internet Connection</b> شوید.","اگر با وای‌فای وصل هستید <b>Use Wi-Fi</b> و اگر با کابل وصل هستید <b>Use a LAN Cable</b> را بزنید.","گزینهٔ <b>Custom</b> را انتخاب کنید. در وای‌فای، اسم مودم خود را هم انتخاب کنید.","در <b>IP Address Settings</b> گزینهٔ <b>Automatic</b> را بزنید.","در <b>DHCP Host Name</b> گزینهٔ <b>Do Not Specify</b> را بزنید.","در <b>DNS Settings</b> گزینهٔ <b>Manual</b> را بزنید. در Primary DNS آدرس PRIMARY و در Secondary DNS آدرس SECONDARY را بنویسید و <b>Next</b> را بزنید.","در <b>MTU Settings</b> گزینهٔ <b>Automatic</b> و در <b>Proxy Server</b> گزینهٔ <b>Do Not Use</b> را بزنید.","در آخر <b>Test Internet Connection</b> را بزنید."],""],"xbox":["ایکس‌باکس",["دکمهٔ Xbox روی دسته را بزنید و از <b>Profile &amp; system</b> وارد <b>Settings</b> شوید.","وارد <b>General</b> و بعد <b>Network settings</b> شوید.","وارد <b>Advanced settings</b> و بعد <b>DNS settings</b> شوید و <b>Manual</b> را بزنید.","اول آدرس PRIMARY را بنویسید و تایید کنید. بعد آدرس SECONDARY را بنویسید و تایید کنید.","دکمهٔ <b>B</b> دسته را بزنید تا ذخیره شود.","کنسول را یک بار خاموش و روشن کنید."],""],"win":["ویندوز",["روی کیبورد دکمه‌های <b>Win + R</b> را با هم بزنید.","در پنجره‌ای که باز می‌شود <code>ncpa.cpl</code> را بنویسید و Enter بزنید.","روی اینترنتی که به آن وصل هستید <b>(Wi-Fi یا Ethernet)</b> کلیک راست کنید و <b>Properties</b> را بزنید.","روی <b>Internet Protocol Version 4 (TCP/IPv4)</b> دو بار کلیک کنید.","گزینهٔ <b>Use the following DNS server addresses</b> را انتخاب کنید.","در <b>Preferred DNS server</b> آدرس PRIMARY و در <b>Alternate DNS server</b> آدرس SECONDARY را بنویسید.","دکمهٔ <b>OK</b> و بعد <b>Close</b> را بزنید."],"این روش در ویندوز ۱۰ و ۱۱ یکی است."],"ios":["آیفون و آیپد",["برنامهٔ <b>Settings</b> را باز کنید و <b>Wi-Fi</b> را بزنید.","جلوی اسم وای‌فای خودتان، علامت آبی <b>(i)</b> را بزنید.","صفحه را پایین ببرید و <b>Configure DNS</b> را بزنید.","بالای صفحه <b>Manual</b> را انتخاب کنید.","اگر آدرسی از قبل در لیست هست، دایرهٔ قرمز کنارش و بعد <b>Delete</b> را بزنید تا پاک شود.","روی <b>Add Server</b> بزنید و آدرس PRIMARY را بنویسید.","دوباره روی <b>Add Server</b> بزنید و آدرس SECONDARY را بنویسید.","بالای صفحه <b>Save</b> را بزنید (در بعضی نسخه‌ها به شکل تیک است).","وای‌فای را یک بار خاموش و روشن کنید."],"این تنظیم فقط برای همین وای‌فای است و روی اینترنت سیم‌کارت کار نمی‌کند."],"and":["اندروید",["وارد <b>Settings</b> و بعد <b>Wi-Fi</b> شوید. در سامسونگ اول <b>Connections</b> را بزنید.","کنار اسم وای‌فای خودتان، علامت چرخ‌دنده یا فلش را بزنید. اگر نبود، انگشت را روی اسم آن نگه دارید و <b>Modify network</b> را بزنید.","اگر <b>View more</b> یا <b>Advanced options</b> دیدید، آن را باز کنید.","گزینهٔ <b>IP settings</b> را از DHCP به <b>Static</b> تغییر دهید.","در <b>DNS 1</b> آدرس PRIMARY و در <b>DNS 2</b> آدرس SECONDARY را بنویسید. به خانه‌های دیگر دست نزنید.","دکمهٔ <b>Save</b> را بزنید و وای‌فای را یک بار خاموش و روشن کنید.","در جست‌وجوی تنظیمات گوشی <b>Private DNS</b> را پیدا کنید و روی <b>Off</b> بگذارید."],"این تنظیم فقط برای همین وای‌فای است و روی اینترنت سیم‌کارت کار نمی‌کند. اسم گزینه‌ها در گوشی‌های مختلف کمی فرق دارد."],"mod":["مودم (همهٔ خانه)",["با گوشی یا کامپیوتری که به مودم وصل است، در مرورگر آدرس <code>192.168.1.1</code> را باز کنید. اگر باز نشد، آدرس درست روی برچسب زیر مودم نوشته شده است.","نام کاربری و رمز مودم را وارد کنید. این هم معمولاً روی همان برچسب هست.","وارد بخش <b>LAN</b> و بعد <b>DHCP Server</b> شوید. در بعضی مودم‌ها داخل <b>Network</b> یا <b>Interface Setup</b> است.","در <b>Primary DNS</b> آدرس PRIMARY و در <b>Secondary DNS</b> آدرس SECONDARY را بنویسید.","دکمهٔ <b>Save</b> یا <b>Apply</b> را بزنید و مودم را یک بار خاموش و روشن کنید.","بعد از روشن شدن مودم، آی‌پی خود را دوباره ثبت کنید، چون معمولاً عوض می‌شود."],"با این روش لازم نیست روی تک‌تک دستگاه‌ها چیزی تنظیم کنید."]};          // the same words as the shop bot's tutorial
+  var DNS = [], devNow = "";
+
+  function dev(k) {          // the steps of one kind of device, with the two addresses on top
+    var v = DEVS[k]; if (!v) return;
+    devNow = k;
+    Array.prototype.forEach.call($("devs").children, function (b) { b.className = b.getAttribute("data-d") === k ? "on" : ""; });
+    $("dev").hidden = false;
+    $("dev-name").textContent = "DNS در " + v[0];
+    $("dev-dns").innerHTML = "";
+    DNS.forEach(function (ip, i) { var one = el("div", "one"), a = el("span", "addr", ip); one.appendChild(el("b", i === 0 ? "p1" : "p2", i === 0 ? "PRIMARY" : "SECONDARY" + (i > 1 ? " " + i : ""))); one.appendChild(a); $("dev-dns").appendChild(one); });
+    $("dev-steps").innerHTML = v[1].map(function (x) { return "<li>" + x + "</li>"; }).join("");
+    $("dev-note").textContent = (v[2] ? v[2] + " " : "") + "اگر بازی باز نشد، ببینید فیلترشکن خاموش باشد و آی‌پی شما هنوز ثبت باشد؛ با خاموش و روشن شدن مودم، آی‌پی عوض می‌شود.";
+  }
+
+  Array.prototype.forEach.call($("devs").children, function (b) { b.onclick = function () { dev(b.getAttribute("data-d")); $("dev").scrollIntoView({behavior: "smooth", block: "start"}); }; });
 
   function draw(d) {
     $("ip").textContent = d.ip || "—";
@@ -277,6 +306,9 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
     $("dns").className = "dns" + (ips.length ? "" : " locked");
     $("dns").innerHTML = "";
+    DNS = d.dns || [];
+    if (devNow) dev(devNow);
+
     (d.dns || []).forEach(function (ip, i) {
       var one = el("div", "one"), a = el("div", "addr"), c = el("button", "line", "کپی");
 

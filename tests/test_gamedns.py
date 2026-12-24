@@ -663,4 +663,39 @@ def test_the_customers_page_shows_his_subscription_as_a_small_dashboard():      
     assert 'id="dash" hidden' in page and all(f'id="{k}"' in page for k in ("d-user", "d-state", "d-dev", "d-left", "d-until")) and "نام کاربری" in page and "تعداد دستگاه" in page
     assert 'd.user' in page and '$("dash").hidden = false' in page
     js = (WEB / "gamedns.js").read_text(encoding="utf-8")
-    assert 'const gdUser = c => "NIKA-" + String(c.id).padStart(4, "0")' in js          # the panel names him as his page does, so the owner finds who writes "I am NIKA-0007"
+    assert "NIKA-" not in js and "c.user.includes(q)" in js and '<span class="name">${esc(c.user)}</span>' in js          # the panel names him as his page and the bot do
+
+
+def test_on_the_customers_page_his_subscription_is_one_panel_and_the_tabs_stay_in_the_head():          # (1.69.406; the owner, 2026-12-24, with a picture of the six boxes: "these should be more of one piece")
+    page = gd.PAGE.read_text(encoding="utf-8")
+    assert ".dash div{padding:12px 8px 10px;text-align:center;border-bottom:1px solid" in page and "gap:0;padding:6px 10px" in page          # thin lines between the tiles, no box around each
+    top, tabs, dash = page.index('<div class="top">'), page.index('<div class="tabs" id="tabs">'), page.index('id="dash" hidden')
+    assert top < tabs < dash          # (the same day he had the tabs moved below the panel, saw it, and said: back to where they were)
+
+
+def test_the_customers_page_teaches_every_kind_of_device_step_by_step_like_the_bot():          # (1.69.406; the owner, 2026-12-24, with a picture of the tab: "complete this part exactly like the bot, with their own logos")
+    page = gd.PAGE.read_text(encoding="utf-8")
+    assert all(f'<button data-d="{k}"><svg' in page for k in ("ps5", "ps4", "xbox", "win", "ios", "and", "mod")) and page.count('<button data-d="') == 7          # a button for each, with its own mark drawn in the page (a node serves one file)
+    assert "var DEVS = {" in page and "ncpa.cpl" in page and "Configure DNS" in page and "Private DNS" in page and "DHCP Server" in page and 'id="dev-steps"' in page
+    assert "<details><summary>پلی‌استیشن" not in page          # the four short lines it had before are gone
+    assert len(base64.b64encode(gd.page_bytes())) < 200_000          # what the action that writes it on a node takes
+
+
+def test_a_subscription_has_one_name_in_the_bot_in_the_panel_and_on_its_page(monkeypatch):          # (1.69.406; the owner, 2026-12-24, with two pictures: "the user name must be the same everywhere, and in the monitor panel too")
+    from nikatel import gamedns_node as g
+
+    key = "0123456789abcdef01234567"
+    bot = {"id": 1, "name": "bot 5445 #1", "key": key, "max": 1, "until": 0, "ips": [], "bot_uid": "5445", "bot_sid": "1"}
+    hand = {"id": 2, "name": "Ali", "key": "k" * 24, "max": 1, "until": 0, "ips": []}
+    assert gd.user_name(bot) == "dns-5445-" + str(10000 + int(hashlib.sha256(key.encode()).hexdigest()[:7], 16) % 90000) == "dns-5445-24106"          # what gdnName of the bot gives for the same row
+    assert re.fullmatch(r"dns-2-\d{5}", gd.user_name(hand)) and gd.own_name(bot) == "" and gd.own_name({**bot, "name": "Reza"}) == "Reza" and gd.own_name(hand) == "Ali"
+    c = gd.conf({"on": True, "nodes": [{"server_id": 5, "self": "198.51.100.1"}], "customers": [bot, hand]})
+    doc = gd.node_state(c, c["nodes"][0])
+    assert [g.user_name(x) for x in doc["customers"]] == [gd.user_name(bot), gd.user_name(hand)] and key not in json.dumps(doc)          # the node makes the same name without ever having the key
+    monkeypatch.setattr(gd, "_use", dict)
+    assert gd._shown(c, bot, NOW)["user"] == gd.user_name(bot) and gd._shown(c, bot, NOW)["own"] == ""
+
+
+def test_the_tabs_of_the_panels_page_are_one_bar_with_tabs_of_one_size():          # (1.69.406; the owner, 2026-12-24, with a picture: "fix the size of the bubbles" - the plain .tabs of the page cut the round corners of the first one)
+    js = (gd.PAGE.parent / "web" / "gamedns.js").read_text(encoding="utf-8")
+    assert '<div class="ap-ttabs" style="display:grid;grid-template-columns:repeat(5,1fr);' in js and '<div class="tabs"' not in js

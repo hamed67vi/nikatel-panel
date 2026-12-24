@@ -90,7 +90,7 @@ def test_a_free_install_is_refused_by_the_guard(monkeypatch):
 
 # ------------------------------------------------------------------ the L2TP backup
 def test_the_l2tp_backup_part_is_there_only_where_l2tp_is_licensed(client, monkeypatch):
-    assert set(client.get("/api/settings/backup").json()["parts"]) == {"panel", "bot", "l2tp"}
+    assert set(client.get("/api/settings/backup").json()["parts"]) == {"panel", "bot", "l2tp", "gdns"}
     free(monkeypatch)
     got = client.get("/api/settings/backup").json()
     assert set(got["parts"]) == {"panel", "bot"} and all(b["part"] != "l2tp" for b in got["backups"])
