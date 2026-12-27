@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.69.414 - The tunnel list: every row has the same height, and the text is tidy
+
+> به زبان ساده: در لیست tunnelها ارتفاع همهٔ کارت‌ها یکی شد. قبلاً هر tunnel که پورت بیشتری داشت کارتش بلندتر می‌شد. حالا فقط دو پورت دیده می‌شود و بقیه پشت عدد «+N» هستند (با نگه داشتن ماوس همه دیده می‌شوند). متن‌ها هم مرتب‌تر و خواناتر شدند.
+> In short: the rows of the tunnel list no longer grow with the number of ports: two ports, "+N" for the rest, the whole list in the tip; one scale of text in every cell.
+
+The owner, 2026-12-28: "fix the size of the cards, it must be constant, and make the text much nicer, tidy and stylish".
+
+- `web/app.js`: `portsCell` draws two ports at most; a port that does not listen always comes first, so a problem is never hidden behind "+N".
+- `web/lab.css`: a row is 64 px on a computer, whatever it holds; names 14 px, what explains them 12 px, addresses and ports in the same letters as the rest. Phones keep their own cards.
+
 ## 1.69.413 - The name of a node that runs on an Iran server itself stays with that server
 
 > به زبان ساده: بعضی configها (مثل «آی‌پی ایران») tunnel ندارند و روی node خودِ یک سرور ایران کار می‌کنند. تا حالا وقتی دکتر همهٔ tunnelهای آن سرور را جابه‌جا می‌کرد، اسم DNS این config را هم با خودش می‌برد و config قطع می‌شد، بدون اینکه کسی خبردار شود. از این نسخه دکتر این اسم را هیچ‌وقت جابه‌جا نمی‌کند، و اگر به هر دلیلی جابه‌جا شده باشد هر پنج دقیقه نگاه می‌کند، خودش آن را برمی‌گرداند و در Log می‌نویسد.

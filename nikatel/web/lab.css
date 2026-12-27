@@ -1440,3 +1440,33 @@ html[data-mode="light"] .rp-tr.now > span, html[data-mode="light"] .rp-head > i 
 .rp-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; } .rp-foot .sp { flex: 1; }
 .rp-log > summary { cursor: pointer; font-size: 12px; color: var(--mut); } .rp-log #rp-story { margin-top: 8px; max-height: 220px; overflow: auto; }
 @media (max-width: 560px) { .rp-row { grid-template-columns: 110px minmax(0, 1fr); } .rp-row small { grid-column: 1 / -1; } .rp-tr { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 40px; } .rp-tr > small { display: none; } }
+
+/* ---- the tunnel list: ONE height for every row and one scale of text (the owner, 2026-12-28: "fix the size of the cards, keep it constant, and make the text much nicer, tidy and stylish").
+   A row holds two lines at most: 14 px for what it is, 12 px for what explains it; the ports never make a row taller (app.js, portsCell). On a phone (mobile.css / mobile2.css) the rows are cards of their own. */
+@media (min-width: 761px) {
+  html body #page .tun-tbl { --tun-pad: 16px; --tun-dot: 9px; --tun-gap: 13px; }
+  html body #page .tun-tbl tbody tr.clk > td { box-sizing: border-box; height: 64px; padding-top: 0; padding-bottom: 0; vertical-align: middle; white-space: nowrap; }
+  html body #page .tun-tbl td.name { font-size: 14px; font-weight: 650; letter-spacing: -.005em; }
+  html body #page .tun-tbl td.td-node > b { font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; line-height: 18px; }
+  html body #page .tun-tbl td.td-node > b > .nm { font-size: inherit; }      /* (app.css gives every span of this cell 10.5 px: the name was smaller than the address under it) */
+  html body #page .tun-tbl thead th:nth-child(4) { padding-right: 20px; }
+  html body #page .tun-tbl thead th:nth-child(6) { padding-left: 20px; }      /* (a header starts where its column starts) */
+  html body #page .tun-tbl td.td-node .ip-copy { margin-top: 2px; font-family: "Inter", "SF Pro Text", -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 12px; font-weight: 450; line-height: 16px; letter-spacing: .01em; font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+  html body #page .tun-tbl td.td-ty2 .td-type { box-sizing: border-box; height: 18px; padding: 0 8px; border-radius: 6px; font-size: 10.5px; font-weight: 650; line-height: 16px; letter-spacing: .02em; vertical-align: top; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  html body #page .tun-tbl td.td-ty2 small { margin-top: 2px; padding-left: 1px; font-size: 12px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; }
+  html body #page .tun-tbl .bwm { gap: 6px; width: 152px; vertical-align: middle; }      /* (every bar is as long as the others, whatever is written under it) */
+  html body #page .tun-tbl .bwm-bar { height: 5px; }
+  html body #page .tun-tbl .bwm-t { font-size: 12px; line-height: 16px; }
+  html body #page .tun-tbl .bwm-t b { font-size: 13.5px; font-weight: 650; }
+  html body #page .tun-tbl .bwm-t .bwm-u { font-weight: 500; }
+  html body #page .tun-tbl .tlink .ms { font-size: 12px; line-height: 16px; min-height: 16px; }
+  html body #page .tun-tbl .tlink .loss { font-size: 11px; font-weight: 500; line-height: 14px; min-height: 14px; }
+  html body #page .tun-tbl .tlink .loss.hi { font-weight: 700; }
+  html body #page .tun-tbl .tlink .wire { height: 10px; }
+}
+/* two ports under each other, "+N" beside the second */
+html body #page .tun-tbl .td-ports.two { display: grid; grid-template-columns: minmax(0, max-content) auto; justify-content: start; gap: 4px 6px; align-items: center; }
+html body #page .tun-tbl .td-ports.two i, html body #page .tun-tbl .td-ports.two em { box-sizing: border-box; height: 20px; padding: 0 7px; border-radius: 6px; font-family: "Inter", "SF Pro Text", -apple-system, "Segoe UI", system-ui, sans-serif; font-size: 11.5px; font-style: normal; font-weight: 500; line-height: 18px; font-variant-numeric: tabular-nums; }
+html[data-mode="light"] body #page .tun-tbl .bwm-bar { background: rgba(30, 50, 100, .13); }      /* (an empty bar was white on white) */
+html body #page .tun-tbl .td-ports.two i { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html body #page .tun-tbl .td-ports.two em { grid-column: 2; grid-row: 2; padding: 0 2px; color: var(--mut); }
