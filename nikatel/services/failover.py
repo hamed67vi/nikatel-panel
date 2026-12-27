@@ -494,12 +494,16 @@ def _host_ports() -> tuple[dict[str, set[int]], str]:
 def _records(ip: str, tunnels: list[dict], hosts: bool = True) -> tuple[list[dict], str]:
     """The records that carry `ip`, each with the configs that use its name and the tunnels (of this server) they go through - by a probe config that names the record, by the origin port of a CDN record,
     and by a host of a PasarGuard panel that dials the name on the port of a tunnel (the owner, 2026-11-03: the US config died after its tunnel moved: its TLS host lives in the panel, not in the probe
-    configs, and its record has no origin port, so the record was tied to no tunnel and stayed on the old server). `hosts=False` leaves the panels alone (a whole-server move takes every record anyway)."""
+    configs, and its record has no origin port, so the record was tied to no tunnel and stayed on the old server). `hosts=False` leaves the panels alone (a whole-server move takes every record anyway).
+    (1.69.413) `own`: the record is the name of a node of a PasarGuard panel that runs on this server itself and no tunnel of the server carries it (`nodehome.at_home`, nothing is fetched) - no plan lets
+    it follow a move."""
     if not dnsprov.accounts():
         return [], ""
 
     with session() as db:
         configs = [(c.name, str((c.meta or {}).get("address", "")).lower(), int((c.meta or {}).get("port") or 0)) for c in db.scalars(select(Config))]
+
+    from . import nodehome
 
     recs, err = _fetch_records(ip)
     dialled: dict[str, set[int]] = {}
@@ -519,6 +523,9 @@ def _records(ip: str, tunnels: list[dict], hosts: bool = True) -> tuple[list[dic
         ports = set().union(*(ps for n, ps in dialled.items() if n == fq or n == "*." + fq or ("*" in fq and n not in named and fnmatch.fnmatchcase(n, fq))))      # (1.69.403: a host that dials `*.name` dials the record `name` - its wildcard is a CNAME of it, or sits on the same address and is tied by itself)        # (a wildcard record serves the names under it that have no record of their own)
         by_host = {t["id"] for t in tunnels if ports & t["ports"]}
         r["tunnels"] = sorted(by_config | by_port | by_host)
+
+        if not r["tunnels"] and nodehome.at_home(fq, ip):          # (1.69.413, the owner, 2026-12-27: the only tunnel of a server moved and took the name of the node that runs on that server along - its config was cut for three days)
+            r["own"] = True
 
     return recs, err
 
@@ -653,8 +660,8 @@ def _make_plan(server_id: int, move: set[int] | None, reason: str, target_id: in
     whole = moved == all_ids
     kept = [t["name"] for t in tunnels if t["id"] in fixed and (move is None or t["id"] in move)]
     moving = [t for t in tunnels if t["id"] in moved]
-    dns = [r for r in recs if whole or (r["tunnels"] and set(r["tunnels"]) <= moved)]
-    left = [] if whole else [{"fqdn": r["fqdn"], "configs": r["configs"], "tunnels": r["tunnels"]} for r in recs if r not in dns]
+    dns = [r for r in recs if not r.get("own") and (whole or (r["tunnels"] and set(r["tunnels"]) <= moved))]          # (1.69.413: the name of a node that runs on this server itself follows no move, not even a move of every tunnel)
+    left = [{"fqdn": r["fqdn"], "configs": r["configs"], "tunnels": r["tunnels"], **({"own": True} if r.get("own") else {})} for r in recs if r not in dns and (r.get("own") or not whole)]
     rankings, problems, skipped, candidates = {}, [], {}, []
     ports = set().union(*(t["ports"] for t in moving)) if moving else set()
     spare: dict[int, set[int]] = spare_ports(moving, config_ports(moving, recs, info["ip"])) if move is not None and any(t.get("state") in CUT_STATES for t in moving) else {}          # (1.69.304: a whole-server plan keeps the old rule)
@@ -2236,6 +2243,10 @@ def _say_left(aid: int, p: dict) -> None:
     """The records that still carry the old server's address after a partial move, and why - said in the story where the operator reads it (the owner, 2026-11-03: a record tied to no tunnel stayed behind and a config died without a word)."""
     for d in p.get("left_alone") or []:
         if not isinstance(d, dict):          # (never again: a line that is not a record must not stop the story after the DNS changed)
+            continue
+
+        if d.get("own"):          # (1.69.413)
+            autopilot._say(aid, f"DNS {d['fqdn']}: stays at {p['ip']} - it is the name of a node of a PasarGuard panel that runs on {p.get('server') or 'this server'} itself, no tunnel carries it: it never follows a move.")
             continue
 
         why = "it also serves a tunnel that stays" if d.get("tunnels") else "nothing tells which tunnel it serves"

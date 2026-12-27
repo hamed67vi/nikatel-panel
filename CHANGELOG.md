@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.69.413 - The name of a node that runs on an Iran server itself stays with that server
+
+> به زبان ساده: بعضی configها (مثل «آی‌پی ایران») tunnel ندارند و روی node خودِ یک سرور ایران کار می‌کنند. تا حالا وقتی دکتر همهٔ tunnelهای آن سرور را جابه‌جا می‌کرد، اسم DNS این config را هم با خودش می‌برد و config قطع می‌شد، بدون اینکه کسی خبردار شود. از این نسخه دکتر این اسم را هیچ‌وقت جابه‌جا نمی‌کند، و اگر به هر دلیلی جابه‌جا شده باشد هر پنج دقیقه نگاه می‌کند، خودش آن را برمی‌گرداند و در Log می‌نویسد.
+> In short: a config that is served by a node ON an Iran server (no tunnel) lost its DNS name whenever the Doctor moved every tunnel of that server, and nobody was told. From this version that name never follows a move, and when it was carried away the Doctor points it home again and says so.
+
+The owner, 2026-12-27: "our Iran IP is cut - why did the Doctor do nothing for it?" Found: three days earlier the only tunnel of that Iran server had moved to another Iran server. A move of every tunnel of
+a server takes every record that points at it, so the name of the node went along - to a server where another program answers on that port, so the port looked open and the config was dead. When the tunnel
+went back the name was tied to no tunnel and stayed behind; that was said only inside the story of the move. No probe config names it, so nothing saw the cut.
+
+- `services/nodehome.py` (new). `homes` (pure): a host of a PasarGuard panel dials a name on the port its own inbound listens on, and a node that runs that core has an address - the name belongs to that
+  address. A host on the port of a tunnel has no home; a name dialled on another port as well, or served at two addresses, is not judged. Only homes on an Iran server of the panel are kept (`refresh`,
+  three read-only questions to each panel every five minutes; a panel that does not answer keeps its last reading).
+- `failover._records` marks such a record `own` when no tunnel of the server carries it, and a plan never lets it follow - also a move of every tunnel, a failover of a server that is off or cut from
+  abroad. The story says: "stays at ... it never follows a move".
+- `nodehome.look` (from `dnsheal.look`, every five minutes): a home name whose record points at another server of this panel on which no tunnel forwards the port is pointed home after four minutes -
+  in the Doctor's mode "move", one repair of a name in six hours and six in 24 hours for the whole panel, in the Changes box with Restore, and a line in the log. In another mode: a warning once in six
+  hours. Never touched: a CDN name, a name without a record of its own, a name that points at an address the panel does not know, a name that points at a server where a tunnel forwards the port.
+- Until the first look after a restart of the panel (five minutes) the homes are not known yet; a move in that time is put right by the look.
+- Tests: `tests/test_node_home.py`.
+- Nothing is limited for customers.
+
 ## 1.69.412 - Gaming DNS: the games can go straight abroad, so the traffic of the Iran servers is not used
 
 > به زبان ساده: در بخش Gaming DNS می‌شود یک سرور خارج انتخاب کرد تا بازی‌های مشتری‌های انتخاب‌شده مستقیم به آن وصل شوند. روی سرور ایران فقط سوال‌های DNS می‌ماند. اگر سرور خارج از ایران جواب ندهد، بازی‌ها خودکار از مسیر قبلی ایران می‌روند. تا وقتی خودتان روشنش نکنید چیزی عوض نمی‌شود.

@@ -16,6 +16,8 @@ carry. Rails: one repair of one name in six hours, six repairs in 24 hours for t
 no config is needed to know what it serves - `cdn_strays` finds the CDN records that point at an Iran server on which no tunnel forwards that port. They are said (a warning, once in six hours a name), not changed: several
 tunnels usually forward the same origin port, so the port alone does not tell which server is the right one.
 
+(1.69.413) The name of a node that runs ON an Iran server (no tunnel, no probe config) has its own look, called from here: `nodehome.look`.
+
 The pure part (`stale_names`) carries the decisions and is tested."""
 from __future__ import annotations
 
@@ -304,6 +306,13 @@ def look(ux_by_tunnel: dict[int, dict]) -> None:
         cdn_look()
     except Exception:
         log.exception("dns look at the names behind a CDN failed")
+
+    try:
+        from . import nodehome
+
+        nodehome.look()                                      # (1.69.413: the name of a node that runs on an Iran server itself must point at that server)
+    except Exception:
+        log.exception("dns look at the names of the nodes that run on an Iran server failed")
 
     for tid, down in wanted.items():
         try:

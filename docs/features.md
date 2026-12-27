@@ -288,6 +288,9 @@ Three more things since 1.69.390, after a look at a week of cuts. (1) The panel'
 (2) The end of a move (`failover._finish_old`) removes the old tunnel only when the new one is up: a new tunnel that is degraded gets ten minutes (`_wait_new`), one that is down keeps the old one in the list.
 (3) `dnsheal`: a config that rides no tunnel is judged after four minutes (it was fifteen), and a CDN record that points at an Iran server on which no tunnel forwards its origin port is said as a warning (`cdn_strays`;
 never changed: several tunnels forward the same origin port).
+Since 1.69.413 the name of a node that runs ON an Iran server (a host of a PasarGuard panel dials it on the very port its inbound listens on, and the node's address is an Iran server of the panel) belongs to
+that server: a move of the server's tunnels, also of all of them, leaves it (`own` in the plan, said in the story), and `nodehome.look` - every five minutes - points it home when it points at another
+server of the panel on which no tunnel forwards the port (the Doctor's mode "move", the rails of `dnsheal`; otherwise a warning once in six hours).
 Since 1.69.391 the stop script of a link deletes only its OWN firewall rules (`grep -F -- "--comment $TAG "`, the tag and the blank after it). Before, the script of the link X matched every tag that begins with
 `nikatel-gre-X` - X-sb, X-fs, X-mv, X-rp - so a stop, a restart or the removal of a tunnel took the rules of its standby, its far standby and the new tunnel of its move with it. Where the abuse rules of a foreign
 server drop what goes to 10.0.0.0/8 (the inner addresses of every link), that ACCEPT is what lets the link's own traffic out: the sibling carried nothing until its own check put its rules back, up to a minute later.
