@@ -84,6 +84,7 @@ from .services import (
     sentinel,
     speedcap,
     standby,
+    standin,
     statuspage,
     trident,
     tunnel_test,
@@ -325,6 +326,7 @@ def _register_jobs() -> None:
     jobs.register("googleexit", googleexit.JOB_EVERY, googleexit.run)        # (1.69.358) does Google still accept the address the AI configs use for Flow, Gemini and NotebookLM? asked every three hours; a refused address is changed for the other one of its server
     jobs.register("farstandby", farstandby.EVERY, farstandby.run)             # (1.69.375) the far standby of every tunnel: a second tunnel from ANOTHER Iran server, kept idle; a tunnel that is cut hands its users to it inside Iran (the detour's rules), and they go back when it has held
     jobs.register("twin", twin.EVERY, twin.run)                           # (1.69.392) a foreign server that is OFF: the users of its tunnels are carried on inside Iran to a tunnel of the other server of the same location (the detour's rules), and go back when their own tunnel has held
+    jobs.register("standin", standin.EVERY, standin.run)                    # (1.69.418) a foreign server that is OFF or FILTERED in Iran: the names its direct configs dial are pointed at another server of the same core until it is fine again, and its card says so
     jobs.register("watch", watch.EVERY, watch.run)                        # (1.69.398) the watchdog on the Iran servers the owner chose: their list is kept up to date, their state is read, a takeover they made is adopted
     jobs.register("detour", detour.EVERY, detour.run)                     # (1.69.353) the detours of the Iran servers that are cut from abroad: a port goes back to the server's own tunnel when that carries again, a port that leads nowhere is let go, rules a reboot took away are put again
     jobs.register("replace", replace.EVERY, replace.run)                    # (1.69.355) the replacement of a server that a restart of the panel cut short goes on; a new node gets the old name back at night

@@ -422,6 +422,20 @@ old type, the moves of a crowded server, a failover, the return to the home serv
 Since 1.69.397 a better type IS taken for a tunnel whose users are fine (the owner: "it must take its place, but without a cut"): the automatic change of type waits for the quiet hours (01:00-07:00 Tehran,
 `duel.in_quiet_hours`) and is then the swap beside the tunnel as always. The repair and the move for quality stay held while the users are fine.
 config about every 30 seconds, so a cut is still felt for roughly 20 to 40 seconds before the users are carried on.
+### The stand-in of a foreign server that is off or filtered (1.69.418)
+
+The twin (below) carries the users of the TUNNELS of a foreign server that is off. A direct config - a host of a PasarGuard panel dials a name whose record points at the foreign server itself - has no
+Iran server in between, so nothing carried it: on 2026-12-28 one server was off for hours and its direct config was dead until the record was pointed at another server by hand. `services/standin.py`
+(job `standin`, every 30 s) does that by itself. A foreign server needs a stand-in when it has not answered for `after` seconds (180) and its PasarGuard node is not connected either, or when the filter
+check calls its address filtered / blocked (a verdict now carries the address it judged; one made for another address of the server does not count). Its names: the A records that point at its address
+alone and that a host dials (`direct_names`; for a filtered address the names behind a CDN stay). The stand-in (`pick`): on, not filtered, a connected node of the same core of the same panel, with direct
+names of its own - of the same location first, then the same country, then the one that carries the fewest and has the lowest CPU - and it must answer on every port a name is dialled on (a TCP connection
+from the panel's host; the next best server is asked when it does not). The way back: the server is switched on, answers, is clean and its node is connected for `hold` seconds (600); the records that
+still point at the stand-in go to the address the server has NOW (found by its name, so «Replace server» and an edit of the address are followed), a record changed by hand meanwhile is left. A stand-in
+that fails is replaced by the next. Rails: the Doctor's mode "move", no failover of several servers, not while the server is being replaced, four stand-ins of one server in 24 hours; every change is in
+the Changes box with Restore and in a story. The cards: «Stand-in → X» on the server that is away (beside «Offline» too), «Stands in: …» on the carrier, and «Change IP» beside «Filtered».
+`GET /api/standin` shows what stands; `PUT /api/standin` takes `{"on", "after", "hold_minutes", "avoid"}` (`avoid`: the names of servers that never stand in for another). The users leave through the stand-in's country meanwhile.
+
 ### The twin of a foreign server that is off (1.69.392)
 
 Nothing inside Iran cures a foreign server that is off: the warm standby, the far standby and the temporary tunnels of a failover all end at the same dead server (2026-12-20: one server off for four hours, its

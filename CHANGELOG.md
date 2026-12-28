@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.69.418 - A server that is off or filtered: its direct configs go through another server, and its card says «Change IP»
+
+> به زبان ساده: تا حالا وقتی یک سرور خارج خاموش می‌شد، Doctor فقط مشتری‌های tunnel آن را نجات می‌داد و config مستقیمِ همان سرور قطع می‌ماند تا کسی دستی درستش کند. از این نسخه Doctor خودش اسم DNS آن config را موقت روی یک سرور سالم دیگر می‌برد و وقتی سرور برگشت دوباره برمی‌گرداند. برای سروری که IP آن در ایران فیلتر شده هم همین کار را می‌کند و روی کارتش tag «Change IP» می‌گذارد تا بدانید باید IP عوض شود.
+> In short: a new job of the Doctor (`standin`) points the names of the direct configs of a foreign server that is off, or whose address is filtered in Iran, at another server of the same core, and home again when the server is fine. The card of the server says «Stand-in → X», and a filtered one says «Change IP».
+
+The owner, 2026-12-28: "tell the Doctor: when an address is filtered, put another in its place for the time being; when the address of a server must be changed, say it with a tag on its card; and when a
+server is switched off, another server takes its place until its problem is solved." That day a foreign server was off for hours: the twin had carried the users of its tunnels on within minutes, its
+direct config stayed dead until its record was pointed at another server by hand.
+
+- `services/standin.py` (new), job `standin` every 30 seconds. Pure and tested: `needing` (no answer for `after` = 180 seconds, or filtered / blocked), `direct_names` (the A records at the server's
+  address that a host of a PasarGuard panel dials; for a filtered address not the names behind a CDN), `pick` (on, not filtered, a connected node of the same core of the same panel, with direct names of
+  its own; the same location, then the same country, then the fewest carried and the lowest CPU), `way_back`.
+- A name moves only when the stand-in answers on every port it is dialled on; when the best server answers on none, the next best is asked. A server whose PasarGuard node is still connected is not
+  called off (only the panel's own way to it is cut).
+- The way back after `hold` = 600 seconds of a server that answers, is clean and has its node connected - to the address the server has NOW: «Replace server» and an edit of the address are followed by
+  the server's name. A record somebody changed meanwhile is left. A stand-in that goes off or is filtered itself hands the names to the next one.
+- Rails: the Doctor's mode "move" only (in another mode it is said once in six hours), never during a failover of several servers or a replacement of that server, four stand-ins of one server in 24
+  hours. Every change is in the Changes box with Restore and in a story of the Doctor.
+- The filter check stores the address it judged (`iran_filter.host`); a verdict made for another address of the server does not count here. The daily check calls a server that is switched off "blocked" as well, so a stand-in for a filtered address begins only on a verdict younger than half an hour (an older one is taken again first), and a server that comes back from being off is checked again before it is called filtered.
+- The server list: «Change IP» beside «Filtered»; «Stand-in → X» on the server whose names are away (shown beside «Offline» as well); «Stands in: …» on the server that carries them.
+- `GET /api/standin`, `PUT /api/standin {"on", "after", "hold_minutes", "avoid"}`; `avoid` is the list of servers that never stand in for another. On by default.
+- Tests: `tests/test_standin.py`.
+- Nothing is limited for customers. While a stand-in stands, the users of that direct config leave through the stand-in's country.
+
 ## 1.69.417 - The Abuse rules also close outbound mail on port 25 on every exit, a new server with them
 
 > به زبان ساده: از این نسخه وقتی panel قانون‌های ضد abuse را روی یک سرور خارج نصب می‌کند (چه با دکمه و چه خودکار برای سرور جدید)، راه فرستادن spam یعنی port 25 هم بسته می‌شود تا شرکت سرور به خاطر spam اخطار ندهد. برنامه‌های ایمیل معمولی کار خودشان را می‌کنند.

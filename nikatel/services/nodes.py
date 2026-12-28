@@ -997,7 +997,7 @@ def filter_check(server_id: int, wait: int = 28) -> dict:
         except (SSHError, ValueError, RuntimeError):
             pass                                                           # (the second look could not be made: the ping verdict stands)
 
-    res = {"checked_at": int(time.time()), "level": level, "verdict": text, "nodes": rows, "source": "your Iran servers" + ("" if note else " + check-host.net"), "note": note}
+    res = {"checked_at": int(time.time()), "level": level, "verdict": text, "nodes": rows, "host": host, "source": "your Iran servers" + ("" if note else " + check-host.net"), "note": note}
     _set_extra(server_id, iran_filter=res)
 
     with session() as db:
