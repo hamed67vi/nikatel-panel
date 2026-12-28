@@ -750,6 +750,12 @@ c() { timeout 7 openssl s_client -connect "$ip:@PORT@" -servername "$1" </dev/nu
 echo "SNI $ip own=$(c '@HOST@') control=$(c example.com)"
 """, {"HOST": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,100}$", "PORT": r"^\d{1,5}$"}),
 
+    # (1.69.419, services/directlook.py) a download THROUGH the REALITY port of a foreign server, as the user of a direct config makes it: the cover site's own file, asked with the cover's name at the
+    # server's address (a REALITY inbound hands a visitor it does not know to its cover site). One target after the other: "PULL ip:port <http code> <bytes> <seconds to the first byte> <seconds in all>".
+    # Read-only: nothing is kept, nothing is installed.
+    "direct_pull": (r'''for t in @TARGETS@; do r=$(curl -s -o /dev/null -m @SECS@ --connect-to '@SNI@:443:'"$t" -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}' 'https://@SNI@@PATH@' 2>/dev/null); echo "PULL $t ${r:-000 0 0 0}"; done
+''', {"TARGETS": r"^\d{1,3}(\.\d{1,3}){3}:\d{1,5}( \d{1,3}(\.\d{1,3}){3}:\d{1,5}){0,39}$", "SNI": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,100}$", "PATH": r"^/[A-Za-z0-9@._/\-]{1,200}$", "SECS": r"^\d{1,2}$"}),
+
     # is the server there at all, and what is it
     "ping": (r"""echo "HOST=$(hostname) $(uname -sr)" """, {}),
 

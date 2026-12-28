@@ -9,7 +9,7 @@ points at. A foreign server NEEDS a stand-in when it has not answered the panel 
 address filtered / blocked in Iran - on a FRESH verdict: the daily check calls a server that is switched off "blocked" as well, so a verdict older than half an hour is taken again first, and a server that
 comes back from being off is checked again before it is called filtered. Its NAMES are the A records that point at its address and that a host of a PasarGuard panel dials (`direct_names`; for a filtered address only the names without a CDN:
 a CDN reaches the server whatever Iran filters). They are pointed at the STAND-IN (`pick`): a foreign server that is on, not filtered, whose node is connected and runs the same core of the same panel, and
-that serves direct names of its own already and is not on the owner's `avoid` list - of the same location first, then of the same country, then the one that carries the fewest others and has the lowest CPU. A name moves only when the stand-in
+that serves direct names of its own already, is not on the owner's `avoid` list and has no finding of the direct look (1.69.419: `extra.direct_look`, an address that is bad from an Iranian network) - of the same location first, then of the same country, then the one that carries the fewest others and has the lowest CPU. A name moves only when the stand-in
 answers on every port the hosts dial it on (a TCP connection from the panel's host).
 
 The way back (`way_back`): the server is switched on in the panel, answers, is not filtered and its node is connected, for `hold` seconds (ten minutes) - then the records that still point at the stand-in
@@ -117,7 +117,7 @@ def pick(s: dict, servers: list[dict], needs: dict[int, str], nodes: dict[str, d
 
     for t in servers:
         n = nodes.get(t["host"]) or {}
-        usable = t.get("role") == "foreign" and t.get("enabled") and t.get("online") is True and t.get("level") not in LEVELS and t["id"] not in needs and t["id"] != s["id"] and t["id"] not in skip
+        usable = t.get("role") == "foreign" and t.get("enabled") and t.get("online") is True and t.get("level") not in LEVELS and t["id"] not in needs and t["id"] != s["id"] and t["id"] not in skip and t.get("look") not in ("weak", "bad")
 
         if usable and n.get("ok") and (n.get("panel"), n.get("core")) == (mine.get("panel"), mine.get("core")) and serving.get(t["id"]):
             good.append(t)
@@ -229,7 +229,7 @@ def _servers() -> list[dict]:
             f = (s.extra or {}).get("iran_filter") or {}
             mine = f.get("host") in (None, s.host)          # (a verdict that was made for another address of this server says nothing about the address it has now)
             out.append({"id": s.id, "name": s.name, "host": s.host, "role": s.role, "enabled": bool(s.enabled), "online": s.online, "level": f.get("level") if mine else None, "stamped": bool(f.get("host")), "checked": int(f.get("checked_at") or 0),
-                        "cpu": (s.facts or {}).get("cpu"), "country": str(s.country or "").upper(), "place": detect.place(s.name)})
+                        "cpu": (s.facts or {}).get("cpu"), "country": str(s.country or "").upper(), "place": detect.place(s.name), "look": ((s.extra or {}).get("direct_look") or {}).get("level")})
 
     return out
 

@@ -436,6 +436,19 @@ that fails is replaced by the next. Rails: the Doctor's mode "move", no failover
 the Changes box with Restore and in a story. The cards: «Stand-in → X» on the server that is away (beside «Offline» too), «Stands in: …» on the carrier, and «Change IP» beside «Filtered».
 `GET /api/standin` shows what stands; `PUT /api/standin` takes `{"on", "after", "hold_minutes", "avoid"}` (`avoid`: the names of servers that never stand in for another). The users leave through the stand-in's country meanwhile.
 
+### The direct look: an address that is bad from an Iranian network (1.69.419)
+
+Ping, the SSH port and the filter check call a server fine while a download through its address stalls from one Iranian network, or its TLS hello gets no answer from two others (both seen on 2026-12-27 /
+28; the customers of the direct configs there had a dead config). `services/directlook.py` (job `directlook`) asks the way a direct config travels. A REALITY inbound hands a visitor it does not know to
+its cover site, so each Iran server that is on runs `curl` for one file of the cover site, with the cover's name, at the address and REALITY port of the foreign server (action `direct_pull`; no
+account, nothing installed). The pull is graded `none` / `stall` / `slow` / fine. The panel's own host makes the same pull first: a server that does not pass this control is not judged, and the first
+REALITY port that passes is the one used. An Iran server that fails toward most servers is left out of that look; a pair that fails is asked again after ten minutes and counts when it fails twice in a
+row. The Iran servers are grouped into networks by their names without the number (four servers of one provider are one voice); a network has a finding when half of its servers count. One network
+makes the server `weak`, two (or half of the networks asked) `bad`: the card says «Bad from Iran n/N» with the networks and the kind of fault, a `bad` one «Change IP» too, the log
+says it once, and `standin.pick` never takes such a server as a stand-in. A server that serves direct configs is looked at every six hours, any other node once a day, a new server or a new address at
+the next minute; the file is 1.27 MB, about half a gigabyte a day for the fleet. `GET /api/directlook`, `PUT /api/directlook {"on", "every_hours"}`; the cover and the file are in the settings
+(`directlook.sni`, `.path`, `.size`).
+
 ### The twin of a foreign server that is off (1.69.392)
 
 Nothing inside Iran cures a foreign server that is off: the warm standby, the far standby and the temporary tunnels of a failover all end at the same dead server (2026-12-20: one server off for four hours, its

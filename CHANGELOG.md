@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.69.419 - A server whose address is bad from an Iranian network says so on its card
+
+> به زبان ساده: بعضی وقت‌ها یک سرور خارج از نظر ping و بقیهٔ بررسی‌ها سالم است، ولی از یک شبکهٔ ایران دانلود از آدرسش وسط کار می‌ایستد یا اصلاً جواب نمی‌دهد و مشتری config مستقیم آن شبکه قطع می‌ماند. از این نسخه هر سرور ایران چند ساعت یک‌بار یک فایل کوچک را درست از همان مسیری که مشتری می‌رود از هر سرور خارج می‌کشد. اگر دو بار پشت سر هم خراب بود، روی کارت آن سرور tag «Bad from Iran» می‌آید و نوشته می‌شود از کدام شبکه و چه ایرادی؛ اگر از چند شبکه خراب بود «Change IP» هم می‌آید تا بدانید باید IP عوض شود.
+> In short: a new job (`directlook`) lets every Iran server pull a 1.27 MB file of the cover site through the REALITY port of every foreign server. A pair that fails twice in a row is a finding: the card says «Bad from Iran n/N», a server with two findings says «Change IP», and such a server is never picked as a stand-in.
+
+The owner, 2026-12-29: "whenever a server has a fault like this one, it must say its fault, so that I know the server must be changed." The fault was found by hand on 2026-12-27 / 28: through one
+server's address a download stalled after 53 KB from one Iranian network, and a new server answered no TLS hello from two others, while ping, the SSH port and the filter check called both fine.
+
+- `services/directlook.py` (new), job `directlook`. Pure and tested: `ports_of` (the REALITY inbounds over TCP of a node's core that carry the cover name), `grade`, `network`, `own_fault`, `verdict`, `due`.
+- `ssh.SCRIPTS["direct_pull"]`: `curl` for the cover's file with `--connect-to <cover>:443:<address>:<port>`, one target after the other, six seconds each at the most; read-only.
+- The control from the panel's own host first (the cover's certificate is checked): a server that does not pass is not judged and is tried again after an hour.
+- Twice in a row before anything is said; an Iran server in trouble of its own is left out; nothing during a failover of several servers. The Iran servers vote as NETWORKS (the name without its
+  number): a network counts when half of its servers fail; one network = `weak`, two or half of the networks = `bad`.
+- The server list: «Bad from Iran n/N» (yellow for one network, red for more), «Change IP» for a `bad` one. `standin.pick` leaves a server with a finding out.
+- `GET /api/directlook`, `PUT /api/directlook {"on", "every_hours"}`. On by default. About half a gigabyte a day for the whole fleet (six hours for the servers of the direct configs, a day for the rest).
+- Tests: `tests/test_directlook.py`.
+- Nothing is limited for customers and no record is changed by this job: it only says what it sees.
+
 ## 1.69.418 - A server that is off or filtered: its direct configs go through another server, and its card says «Change IP»
 
 > به زبان ساده: تا حالا وقتی یک سرور خارج خاموش می‌شد، Doctor فقط مشتری‌های tunnel آن را نجات می‌داد و config مستقیمِ همان سرور قطع می‌ماند تا کسی دستی درستش کند. از این نسخه Doctor خودش اسم DNS آن config را موقت روی یک سرور سالم دیگر می‌برد و وقتی سرور برگشت دوباره برمی‌گرداند. برای سروری که IP آن در ایران فیلتر شده هم همین کار را می‌کند و روی کارتش tag «Change IP» می‌گذارد تا بدانید باید IP عوض شود.
