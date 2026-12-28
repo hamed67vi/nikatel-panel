@@ -259,7 +259,7 @@ def test_the_tunnel_window_has_a_layers_row(tmp_path):
 
     web = Path(pathprobe.__file__).resolve().parents[1] / "web"
     app, css = (web / "app.js").read_text(encoding="utf-8"), (web / "app.css").read_text(encoding="utf-8")
-    assert 'row("Layers", tunLayersCell(t), ' in app and ".lay-c" in css
+    assert 'row("Layers", tunLayersCell(t), ' in app and '!["ok", "unknown"].includes(code)' in app and ".lay-c" in css
     code = app[app.index("const LAYER_WORD ="): app.index("const UP_WORD =")]
     driver = tmp_path / "ly.js"
     driver.write_text(

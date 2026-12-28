@@ -28,9 +28,8 @@ def test_the_live_paint_replaces_only_the_block_of_the_cell_not_a_label():
 def test_the_capacity_row_does_not_repeat_the_sentence_of_the_bandwidth_row():
     js = _js()
     grid = js.split("function tunGrid(t) {", 1)[1].split("/* the \"times the tunnel was down\" box", 1)[0]
-    cap = grid.split("const cap = (", 1)[1].split("const lat = ", 1)[0]
+    assert "bwWhy(t)" not in grid and grid.count("bw-why") == 1 and 't.cap && t.cap.state === "full" ? row("Capacity", `<div class="bw-why">${esc(capTip(t))}</div>`)' in grid and "measure now</a>" in grid          # (the sentence about a drop was twice in the window, one row under the other; only what the Doctor does about a full tunnel is said here)
     big = js.split("const tunBwBoxInner = t => {", 1)[1].split("const capTip", 1)[0]
-    assert "bwWhy(t)" not in cap and cap.count("bw-why") == 1 and 't.cap && t.cap.state === "full" ? `<div class="bw-why">${esc(capTip(t))}</div>`' in cap and "measure now</a>" in cap          # (the sentence about a drop was twice in the window, one row under the other; only what the Doctor does about a full tunnel is said here)
     assert 'class="bwbig-w"' in big and "bwWhy(t)" in big and "Nearly full" in big
 
 
@@ -53,8 +52,8 @@ def test_the_window_is_squeezed_so_that_it_needs_no_scroll():
     js, css = _js(), (WEB / "lab.css").read_text(encoding="utf-8")
     grid = js.split("function tunGrid(t) {", 1)[1].split("/* the \"times the tunnel was down\" box", 1)[0]
     assert "Room to spare" not in js and 'util != null ? "Room' not in js          # (nothing is said while there is room: the bar says it)
-    assert grid.count("kv(\"") == 4 and '<span class="ts-kv"><em>${k}</em>${v}</span>' in grid          # (latency, loss, capacity and score are one row of pairs)
-    for sel in (".tsum td.bwbox .bwbig { display: flex;", ".tsum td.bwbox .bwbig-track { flex: 1 1 200px;", ".tsum .ts-kv {", ".tsum .us-row { display: flex;", ".tsum .lab-ups-row { height: 14px; }"):
+    assert grid.count("tile(\"") == 4          # (ping, loss, quality and users are one row of numbers)
+    for sel in (".tw { display: grid; gap: 10px; }", ".tw .bwbig-track { height: 10px;", ".tw .bwbig-n { display: grid;", ".tsum .us-row { display: flex;", ".tw .lab-ups-row { height: 18px; }"):
         assert "html body #modal .tunwin " + sel in css, sel
     assert "html body #modal .tunwin .lab-ban { min-height: 34px;" in css and "padding: 5px 14px 5px 0;" in css.split("html body #modal .tunwin .tsum td {", 1)[1].split("}", 1)[0]
 

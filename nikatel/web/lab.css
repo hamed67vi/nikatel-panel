@@ -1023,24 +1023,8 @@ html body #modal .tunwin .tsum td { min-width: 0; padding: 5px 14px 5px 0; text-
 html body #modal .tunwin .tsum tr + tr > th, html body #modal .tunwin .tsum tr + tr > td { border-top: 1px solid rgba(128, 140, 170, .16); }
 html body #modal .tunwin .tsum td small { font-size: 11.5px; font-weight: 500; color: var(--mut); }
 html body #modal .tunwin .tsum td b { font-weight: 700; }
-html body #modal .tunwin .tsum .ts-sv { display: inline-flex; align-items: baseline; gap: 6px; margin-right: 4px; }
-html body #modal .tunwin .tsum .ts-ar { margin: 0 8px 0 4px; font-style: normal; color: var(--mut); }
-html body #modal .tunwin .tsum .ts-ty { margin-left: 18px; }
 html body #modal .tunwin .tsum .ts-u { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: 14px; }
-html body #modal .tunwin .tsum .td-ports { display: inline-flex; flex-wrap: wrap; gap: 5px; margin-left: 10px; vertical-align: middle; }
-html body #modal .tunwin .tsum .ts-kv { display: inline-flex; align-items: baseline; gap: 6px; margin-right: 22px; }
-html body #modal .tunwin .tsum .ts-kv em { font-style: normal; font-weight: 500; color: var(--mut); }
 html body #modal .tunwin .tsum .ts-err { margin-top: 2px; font-size: 12px; font-weight: 500; }
-html body #modal .tunwin .tsum .ts-stab { display: flex; flex-wrap: wrap; gap: 0 18px; }
-html body #modal .tunwin .tsum .lab-ups { min-height: 0; margin-top: 4px; padding: 0; }
-html body #modal .tunwin .tsum .lab-ups-row { height: 14px; }
-html body #modal .tunwin .tsum .lab-ups-x { margin-top: 2px; font-size: 10px; }
-html body #modal .tunwin .tsum td.bwbox .bwbig { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; }
-html body #modal .tunwin .tsum td.bwbox .bwbig-track { flex: 1 1 200px; min-width: 160px; height: 10px; margin: 0; }
-html body #modal .tunwin .tsum td.bwbox .bwbig-n { flex: 0 1 auto; gap: 2px 16px; }
-html body #modal .tunwin .tsum td.bwbox .bwbig-n span b { font-size: 14px; }
-html body #modal .tunwin .tsum td.bwbox .bwbig-n small { font-size: 10px; }
-html body #modal .tunwin .tsum td.bwbox .bwbig-w { flex: 1 1 100%; margin: 0; }
 html body #modal .tunwin .tsum .us-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
 html body #modal .tunwin .tsum .us-line { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; max-width: 100%; font-size: 12px; font-weight: 500; }
 html body #modal .tunwin .tsum .us-line b { flex: none; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; color: var(--text); }
@@ -1048,7 +1032,7 @@ html body #modal .tunwin .tsum .us-line span { min-width: 0; overflow: hidden; t
 html body #modal .tunwin .tsum .us-line.mut { color: var(--mut); }
 html body #modal .tunwin .tsum .bw-why { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; margin: 2px 0 0; overflow: hidden; font-size: 12px; font-weight: 500; line-height: 1.35; color: var(--mut); }      /* (two lines of a sentence: the whole of it is the tooltip) */
 html body #modal .tunwin .lab-ban { min-height: 34px; margin-bottom: 6px; padding-top: 3px; padding-bottom: 3px; }
-@media (max-width: 640px) { html body #modal .tunwin .tsum col.ts-k { width: 80px; } html body #modal .tunwin .tsum th { padding-left: 12px; } html body #modal .tunwin .tsum td { padding-right: 12px; } html body #modal .tunwin .tsum .ts-u, html body #modal .tunwin .tsum .ts-ty { margin-left: 6px; } }
+@media (max-width: 640px) { html body #modal .tunwin .tsum col.ts-k { width: 80px; } html body #modal .tunwin .tsum th { padding-left: 12px; } html body #modal .tunwin .tsum td { padding-right: 12px; } html body #modal .tunwin .tsum .ts-u { margin-left: 6px; } }
 
 /* 1.62.0 - the Knowledge tab of the Tunnel Doctor: what it knows about every pair of servers and what it remembers of the cuts */
 html body #page .kn-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 4px 2px 10px; min-height: 38px; }
@@ -1470,3 +1454,55 @@ html body #page .tun-tbl .td-ports.two i, html body #page .tun-tbl .td-ports.two
 html[data-mode="light"] body #page .tun-tbl .bwm-bar { background: rgba(30, 50, 100, .13); }      /* (an empty bar was white on white) */
 html body #page .tun-tbl .td-ports.two i { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 html body #page .tun-tbl .td-ports.two em { grid-column: 2; grid-row: 2; padding: 0 2px; color: var(--mut); }
+
+/* ---- the body of the tunnel window (the owner, 2026-12-28: "redesign this box and tidy it, do not show the extra information"; app.js, tunGrid): four numbers, two cards, the two ends. One gap, one radius, two sizes of text: 12 px for a label, the number large. */
+html body #modal .tunwin .tw { display: grid; gap: 10px; }
+html body #modal .tunwin .lab-body[data-sec="overview"] > .lab-ban { margin-bottom: 10px; }
+html body #modal .modal.srvwin.tunwin:has(.lab-body[data-sec="overview"]) { min-height: 0; }      /* (as tall as what it shows: no empty half under the last card) */
+html body #modal .tunwin .tw :is(.bwbox, .bwbig) { margin: 0; padding: 0; }
+html body #modal .tunwin .tw .tsum .ts-err { margin: 0; } html body #modal .tunwin .tw .tsum .ts-u { margin: 0 16px 0 0; }
+html body #modal .tunwin .tw .tsumbox { margin: 0; border-color: rgba(255, 196, 77, .4); }
+html body #modal .tunwin .tw-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+html body #modal .tunwin :is(.tw-tile, .tw-card) { box-sizing: border-box; min-width: 0; margin: 0; border: 1px solid var(--line, rgba(255, 255, 255, .1)); border-radius: 14px; background: var(--panel); }
+html body #modal .tunwin .tw-tile { display: grid; gap: 4px; padding: 12px 16px; }
+html body #modal .tunwin .tw small { font-size: 12px; font-weight: 500; line-height: 1.4; letter-spacing: 0; text-transform: none; color: var(--mut); }
+html body #modal .tunwin .tw-tile > b { font-size: 22px; font-weight: 700; line-height: 1.2; letter-spacing: -.3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+html body #modal .tunwin .tw-tile > b > i { margin-inline-start: 4px; font-size: 13px; font-style: normal; font-weight: 500; letter-spacing: 0; color: var(--mut); }
+html body #modal .tunwin .tw-tile .tw-word { font-size: 15px; font-weight: 600; letter-spacing: 0; }
+html body #modal .tunwin .tw-card { padding: 14px 16px; }
+html body #modal .tunwin .tw-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin: 0 0 12px; }
+html body #modal .tunwin .tw-h h5 { margin: 0; padding: 0; border: 0; font-size: 13.5px; font-weight: 650; letter-spacing: 0; text-transform: none; color: var(--text); }
+html body #modal .tunwin .tw-h h5 span { margin-inline-start: 6px; font-size: 12px; font-weight: 600; }
+html body #modal .tunwin .tw-r { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 18px; font-size: 12.5px; font-weight: 600; }
+html body #modal .tunwin .tw .bwbig-track { height: 10px; margin: 0 0 12px; }
+html[data-mode="light"] body #modal .tunwin .tw .bwbig-track { background: rgba(30, 50, 100, .12); }
+html body #modal .tunwin .tw .bwbig-n { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+html body #modal .tunwin .tw .bwbig-n > span { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
+html body #modal .tunwin .tw .bwbig-n > span:nth-child(2) { justify-content: center; } html body #modal .tunwin .tw .bwbig-n > span:nth-child(3) { justify-content: flex-end; }
+html body #modal .tunwin .tw .bwbig-n b { font-size: 15px; font-weight: 700; letter-spacing: 0; font-variant-numeric: tabular-nums; }
+html body #modal .tunwin .tw .bwbig-n em { font-size: 12.5px; font-style: normal; font-weight: 500; color: var(--mut); font-variant-numeric: tabular-nums; }
+html body #modal .tunwin .tw .lab-ups { min-height: 0; margin: 0; padding: 0; }
+html body #modal .tunwin .tw .lab-ups-row { height: 18px; }
+html body #modal .tunwin .tw .lab-ups-x { margin-top: 6px; font-size: 11px; }
+html body #modal .tunwin .tw-ends { display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); align-items: center; gap: 10px 22px; }
+html body #modal .tunwin .tw-end { display: grid; gap: 2px; min-width: 0; }
+html body #modal .tunwin .tw-end > b { font-size: 14px; font-weight: 650; }
+html body #modal .tunwin .tw-end .ip-copy { font-size: 12px; font-weight: 400; color: var(--mut); cursor: pointer; }
+html body #modal .tunwin .tw-end .ip-copy:hover { color: var(--text); }
+html body #modal .tunwin .tw-ar { font-style: normal; color: var(--mut); }
+html body #modal .tunwin .tw-end.pts { justify-items: end; gap: 6px; }
+html body #modal .tunwin .tw-end .td-ports { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+/* the message of an action stands on the line of the tabs, beside them: its empty strip was a hole under the header */
+@media (min-width: 761px) { html body #modal .modal.tunwin > .hmsg { position: relative; inset: auto; z-index: 3; margin: 14px 22px -44px 240px; } html body #modal .modal.tunwin > .hmsg:empty { visibility: hidden; } }
+@media (max-width: 760px) {
+  html body #modal .modal.tunwin > .hmsg:empty { display: none; }
+  html body #modal .tunwin .lab-ban.ok:not([data-b]) { flex-wrap: nowrap; padding: 8px 10px; }
+  html body #modal .tunwin .lab-ban.ok:not([data-b]) .lb-t { flex: 1 1 0; gap: 0 8px; } html body #modal .tunwin .lab-ban.ok:not([data-b]) .lb-a { flex: 0 0 auto; }
+}
+@media (max-width: 640px) {
+  html body #modal .tunwin .tw-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  html body #modal .tunwin .tw-ends { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 12px; }
+  html body #modal .tunwin .tw-end.pts { grid-column: 1 / -1; justify-items: start; } html body #modal .tunwin .tw-end .td-ports { justify-content: flex-start; }
+  html body #modal .tunwin .tw .bwbig-n > span { flex-direction: column; }
+  html body #modal .tunwin .tw .bwbig-n > span:nth-child(2) { align-items: center; } html body #modal .tunwin .tw .bwbig-n > span:nth-child(3) { align-items: flex-end; }
+}

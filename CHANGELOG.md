@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.416 - The window of a tunnel shows what matters, and the rest only when it is wrong
+
+> به زبان ساده: پنجرهٔ هر tunnel از نو چیده شد. بالا چهار عدد اصلی هست (پینگ، loss، کیفیت و وضع کاربرها)، زیرش پهنای باند، پایداری، و آدرس دو سرور با پورت‌ها. اطلاعات اضافی دیگر نشان داده نمی‌شود؛ فقط وقتی چیزی خراب باشد ردیف همان مشکل ظاهر می‌شود. روشن کردن Trident به منوی سه‌نقطه رفت.
+> In short: four numbers, the bandwidth, the stability and the two ends with the ports. Units, layers, the users' configs and the wire cost are shown only when something is wrong with them; the details of a number are its tip. "Turn on Trident" moved into the menu of the window.
+
+The owner, 2026-12-28, with a picture of the window: "redesign this box and tidy it, do not show the extra information".
+
+- `web/app.js`: `tunGrid` draws tiles and cards in place of the table of eight rows; `tunWrong` holds the rows that come only with a problem (an error of a check, a unit that is not active, a full capacity, a config with a problem, a bad layer).
+  The banner no longer repeats the ping and the loss, and it does not say "nothing needs attention" over such a row.
+- `tunTrident`: no bar while the Trident is off.
+- `web/lab.css`: the message of an action stands beside the tabs, so there is no empty strip under the header; the window is as tall as what it shows.
+
 ## 1.69.415 - After an update of a tunnel core the Doctor tests every type of tunnel it runs
 
 > به زبان ساده: از این نسخه هر بار که یک core (مثل BackPack یا Backhaul) روی سرورها آپدیت می‌شود، دکتر بلافاصله همهٔ tunnelهای آن core را تست می‌کند: وصل بودن، پینگ و loss همه، و سرعت یک tunnel از هر نوع. نتیجه در Log نوشته می‌شود و با نگه داشتن ماوس روی «Up to date» هم دیده می‌شود. اگر آپدیتی به خاطر یک tunnel متوقف شود، از این به بعد اسم آن tunnel و وضعیتش هم نوشته می‌شود.

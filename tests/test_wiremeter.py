@@ -202,5 +202,5 @@ def test_the_script_is_reviewed_takes_only_names_and_ports_and_gives_the_packets
 def test_the_page_says_the_wire_cost_in_the_tip_and_in_the_big_meter():
     app = (Path(__file__).resolve().parent.parent / "nikatel" / "web" / "app.js").read_text(encoding="utf-8")
     assert "const wireText = t =>" in app and "Wire cost: " in app and "still collecting" in app
-    assert 'uxTip(t) + wireTip(t)' in app and "wireText(t) ? `<div class=\"bwbig-w\">" in app
+    assert 'uxTip(t) + wireTip(t)' in app and "(wireOf(t) || {}).ratio >= 1.35 ? `<div class=\"bwbig-w\">" in app
     assert "w.ratio >= 1.35" in app                                                                                                  # (the same line as overhead.HEAVY)

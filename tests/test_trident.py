@@ -1254,7 +1254,9 @@ def test_the_bar_of_the_trident_says_what_every_state_means_and_shows_the_shares
             "  active: bar({state: 'active', strands, lean: true}), activeNoRows: bar({state: 'active', weights: [80, 10, 10]}), failed: bar({state: 'failed', why: 'the last strand build failed (x)'}), ending: bar({state: 'winding_down', why: 'ending'})};\n"
             "console.log(JSON.stringify(out));")
     out = json.loads(subprocess.run(["node", "-e", code], capture_output=True, text=True, timeout=30, check=True).stdout)
-    assert "Trident · Off" in out["off"] and "tunTridentSet(7, true)" in out["off"] and out["off"] == out["none"] and "Nobody is cut" in out["off"]
+    assert out["off"] == "" and out["none"] == ""                                                                            # off = no bar (the owner, 2026-12-28); it is turned on from the menu of the window
+    lab = (web / "lab.js").read_text(encoding="utf-8")
+    assert '"Turn on Trident…"' in lab and "tunTridentSet(t.id, true)" in lab and "Nobody is cut." in lab
     assert "Trident · Starting…" in out["waiting"] and "waiting for the standby" in out["waiting"] and "tunTridentSet(7, false)" in out["waiting"] and "tunTridentSet(7, true)" not in out["waiting"]
     assert "Trident · Building…" in out["building"] and "bpd:udp" in out["building"]
     assert "Trident · Active" in out["active"] and "tcpmux 80 %" in out["active"] and "bp:wssmux 10 % ↗" in out["active"] and "bpd:udp down" in out["active"] and "tunTridentRebalance(7)" in out["active"] and "tunTridentSet(7, false)" in out["active"]

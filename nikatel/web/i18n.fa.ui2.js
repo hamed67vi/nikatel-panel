@@ -1040,6 +1040,8 @@ I18N.add({
 "Answered": "پاسخ‌داده",
 "Cuts": "قطع‌ها",
 "Last cut": "آخرین قطع",
+"Peak, 24 h": "اوج، ۲۴ ساعت",
+"Turn on Trident…": "روشن کردن Trident…",
 "Up for": "بالا بودن",
 "Health check measures it": "بررسی سلامت آن را اندازه می‌گیرد",
 "Stable": "پایدار",
@@ -5561,7 +5563,7 @@ I18N.explain(t => {
     // two or three optional pieces written side by side ("{}{}{}") cannot be told apart by a template: these sentences are taken apart here
     const piece = s => I18N.tr(s.replace(/^[ ,·]+/, ""));
     if ((m = /^Answers over SSH(?:, last seen (.+?) ago)?(?:, up (.+?))?\. Nothing needs attention\.$/.exec(t))) return "با SSH پاسخ می‌دهد" + (m[1] ? "، آخرین مشاهده " + piece(m[1]) + " پیش" : "") + (m[2] ? "، بالا " + piece(m[2]) : "") + ". به هیچ توجهی نیاز نیست.";
-    if ((m = /^Both ends answer and data passes((?: · [^·]+?)*)\. Nothing needs attention\.$/.exec(t))) return "هر دو سر پاسخ می‌دهند و داده عبور می‌کند" + (m[1] ? m[1].split(" · ").slice(1).map(x => " · " + piece(x)).join("") : "") + ". به هیچ توجهی نیاز نیست.";
+    if ((m = /^Both ends answer and data passes((?: · [^·]+?)*)\. (Nothing needs attention|See the rows under this line)\.$/.exec(t))) return "هر دو سر پاسخ می‌دهند و داده عبور می‌کند" + (m[1] ? m[1].split(" · ").slice(1).map(x => " · " + piece(x)).join("") : "") + (m[2][0] === "N" ? ". به هیچ توجهی نیاز نیست." : ". ردیف‌های زیر را ببینید.");
     // "up 3d", "for 5 min", "every 2 h", "~5 min"
     if ((m = /^(up|for|every|after|last|over|within|about|~) ?(.+)$/.exec(t)) && PRE[m[1]] && (r = dur(m[2]))) return PRE[m[1]] + " " + r;
     return null;
