@@ -40,7 +40,7 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "nodedns": {"healed": {}, "done": []},                        # the Doctor's look at the name lookups of the foreign servers (services/nodedns.py): when a server's resolvers were last put in order (per server id), and the times of the heals of the last day
     "orphans": {"seen": {}, "done": []},                          # the Doctor's sweep of leftovers (services/orphans.py): when a unit was first seen unowned and idle, and when it removed one
                                      # when the Doctor last removed an extra copy of a tunnel (services/janitor.py: one every half hour, three a day)
-    "engines": {"paused": False, "hour": 5, "bad": {}, "last": {}},
+    "engines": {"paused": False, "hour": 5, "bad": {}, "last": {}, "tested": {}},
     # the PasarGuard panel and its nodes updated by themselves at night (services/pg_auto.py): `auto` = the owner's switch (OFF until he flips it), `hour` = the local hour it starts (panel clock, Tehran by
     # default), `budget_minutes` = no new node or the panel is started after this long, `bad` = {node | xray | panel: {version, why, day}} a release that did not hold and was put back (never tried again by
     # itself; the buttons still try it), `last` = what the last night did

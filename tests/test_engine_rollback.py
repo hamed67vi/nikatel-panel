@@ -319,7 +319,7 @@ def test_the_card_has_no_switch_and_no_button_and_says_tonight_or_held_back():
     assert "engineAuto" not in app and "engineUpdate" not in app and "wgCard" not in app and 'api("/api/engines/auto"' not in app and "eng-upd" not in app
     assert "window.engineWgInstall = async () =>" in app and 'class="tcr-b" onclick="engineWgInstall()"' in app and "<b class=\"tcr-n\">WireGuard tools</b>" in app          # (the one button that stays: a package goes onto a server only when the owner says so; the owner, 2026-11-04, asked why it was removed)
     row = app.split("async function enginesLoad() {", 1)[1].split("async function engineFollow", 1)[0]
-    assert '"held back"' in row and "put back there" in row and '"tonight"' in row and "updated by itself at ${hh}:00 (Tehran time)" in row and '["ok", "✓ Up to date", ""]' in row and "<button" not in row.split("const row = (k, e) => {", 1)[1].split("box.innerHTML", 1)[0]          # (no button in the line of a core: the one button of the card is the WireGuard row's)
+    assert '"held back"' in row and "put back there" in row and '"tonight"' in row and "updated by itself at ${hh}:00 (Tehran time)" in row and '["ok", "✓ Up to date", ((au.tested || {})[k] || {}).text || ""]' in row and "<button" not in row.split("const row = (k, e) => {", 1)[1].split("box.innerHTML", 1)[0]          # (no button in the line of a core: the one button of the card is the WireGuard row's)
     assert "<small>Updates itself every night</small>" in app
     for sel in (".tcr-list {", ".tcr-row {", ".tcr-s.ok {"):
         assert "html body #page " + sel in css, sel

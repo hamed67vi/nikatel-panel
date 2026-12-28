@@ -524,7 +524,7 @@ def swap_one(job: dict, engine: str, sid: int, name: str, node: Node, sha: str, 
         lost = tunnels_after(engine, sid, before)
 
         if lost:
-            why = f"{len(lost)} tunnel{'s' if len(lost) != 1 else ''} on {name} that {'were' if len(lost) != 1 else 'was'} up {'are' if len(lost) != 1 else 'is'} not up after the update"
+            why = f"{len(lost)} tunnel{'s' if len(lost) != 1 else ''} on {name} that {'were' if len(lost) != 1 else 'was'} up {'are' if len(lost) != 1 else 'is'} not up after the update{lost_names(lost)}"
 
     if not why:
         return {"name": name, "state": "ok", "detail": out.strip()[-120:]}
@@ -587,6 +587,147 @@ def tunnels_after(engine: str, server_id: int, before: dict[int, str], wait: flo
             return bad
 
         time.sleep(5)
+
+
+def lost_names(ids: list[int]) -> str:
+    """(1.69.415) Which tunnels did not come back after a swap, and the state each has: " (name is degraded: its error)". The night of 2026-12-27 said only "1 tunnel on a server", and nothing kept which or why."""
+    with session() as db:
+        rows = [(t.name, t.state, str(t.last_error or "")[:60]) for t in db.scalars(select(Tunnel).where(Tunnel.id.in_(ids)))]
+
+    return (" (" + ", ".join(f"{n} is {st}" + (f": {err}" if err else "") for n, st, err in rows[:3]) + ")") if rows else ""
+
+
+# ------------------------------------------------------------------ after an update the Doctor tests the transports of the core (the owner, 2026-12-28: "always, after a full update, the protocols are tested by the Doctor")
+AFTER_WORKERS = 4                     # Iran servers tested at once (the tunnels of one server one after the other)
+AFTER_SPEED_MAX = 12                  # speed tests at the most: one tunnel of each transport (a speed test moves up to 120 MB)
+
+
+def after_plan(rows: list[tuple[int, str, bool]]) -> list[int]:
+    """Pure: rows = [(tunnel id, transport, it has a test door)] -> the tunnels whose SPEED is measured: the first tunnel with a door of each transport, AFTER_SPEED_MAX at the most."""
+    seen: dict[str, int] = {}
+
+    for tid, kind, door in rows:
+        if door and kind not in seen:
+            seen[kind] = tid
+
+    return list(seen.values())[:AFTER_SPEED_MAX]
+
+
+def after_verdict(state: str, q: dict | None, err: str) -> str:
+    """Pure: "" when a tunnel passed its test after an update, or what is wrong. A tunnel that cannot be measured (no link of its own, no test door) passes when the panel's own check shows it up."""
+    if state != "up":
+        return f"it is {state or 'unknown'} after the update"
+
+    if q is None:
+        return "" if ("no GRE link" in err or "test door" in err) else (err[:80] or "the test gave no answer")
+
+    loss = q.get("loss_pct")
+
+    if q.get("latency_ms") is None or (loss is not None and loss >= 100):
+        return "no packet passes through it"
+
+    return ""
+
+
+def after_text(title: str, version: str, res: dict) -> str:
+    """Pure: the one line of the log."""
+    kinds = ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(res["kinds"].items()))
+    speed = "; ".join(f"{k} ↓{v['down']:.0f} ↑{v['up']:.0f}" for k, v in sorted(res["speed"].items()) if v.get("down") is not None and v.get("up") is not None)
+    head = f"{title} {version}: the Doctor tested {res['n']} tunnel{'s' if res['n'] != 1 else ''} of {len(res['kinds'])} type{'s' if len(res['kinds']) != 1 else ''} after the update"
+
+    if res["bad"]:
+        return (head + f" - {len(res['bad'])} did not pass: " + "; ".join(f"{b['name']} ({b['kind']}): {b['why']}" for b in res["bad"][:4]) + (f" and {len(res['bad']) - 4} more" if len(res["bad"]) > 4 else "")
+                + f". Passed by type: {kinds}.")
+
+    return head + f": all of them carry data ({kinds})." + (f" Speed in Mb/s: {speed}." if speed else "")
+
+
+def run_tests_after(engine: str, version: str = "") -> dict | None:
+    """(1.69.415) Every tunnel of this core that is switched on (a standby: only its state): the panel's own full check, then its latency, jitter and loss through the tunnel (no data is moved); then the speed of ONE tunnel of each transport
+    (counted in the volume of the Doctor's tests as "after-update", and left out when the day's budget is used). Nothing is changed by it: a tunnel that did not pass is said in the log, and the Doctor's usual
+    repair takes it from there. None when the core runs no tunnel."""
+    from . import testbudget, tunnel_test, tunnels  # (late: they import a great deal)
+
+    with session() as db:
+        rows = [(t.id, t.name, str(t.transport or t.type or ""), bool((t.record or {}).get("test_port") and (t.secrets or {}).get("test_key")), t.iran_server_id)
+                for t in db.scalars(select(Tunnel).where(Tunnel.type == engine, Tunnel.enabled.is_(True)).order_by(Tunnel.name))]
+
+        spare = [(t.id, t.name, str(t.transport or t.type or "")) for t in db.scalars(select(Tunnel).where(Tunnel.type == engine, Tunnel.enabled.is_(False)).order_by(Tunnel.name))
+                 if (t.record or {}).get("standby_of")]          # (the standbys: never measured by anything but the standby job - here only the state that job keeps is read)
+
+    if not (rows or spare) or get_settings().read_only:
+        return None
+
+    def one(tid: int) -> tuple[dict | None, str]:
+        try:
+            tunnels.check_tunnel(tid)
+        except Exception:                                  # a check that fails is a tunnel that is not shown up
+            log.exception("check of tunnel %s after an update", tid)
+
+        try:
+            return tunnel_test.quality(tid, speed=False), ""
+        except (ValueError, RuntimeError, SSHError) as err:
+            return None, str(err)
+
+    def lane(ids: list[int]) -> list[tuple[int, tuple[dict | None, str]]]:
+        return [(tid, one(tid)) for tid in ids]
+
+    got: dict[int, tuple[dict | None, str]] = {}
+
+    with ThreadPoolExecutor(AFTER_WORKERS) as ex:
+        for part in ex.map(lane, tunnel_test.lanes_by_server([(r[0], r[4]) for r in rows])):
+            got.update(part)
+
+    with session() as db:
+        states = {t.id: t.state for t in db.scalars(select(Tunnel).where(Tunnel.id.in_([r[0] for r in rows] + [s[0] for s in spare])))}
+
+    res: dict = {"engine": engine, "version": version, "at": int(time.time()), "n": len(rows), "bad": [], "kinds": {}, "speed": {}}
+
+    for tid, name, kind, _door, _sid in rows:
+        why = after_verdict(states.get(tid, ""), *got.get(tid, (None, "not tested")))
+        k = res["kinds"].setdefault(kind, [0, 0])
+        k[1] += 1
+
+        if why:
+            res["bad"].append({"name": name, "kind": kind, "why": why})
+        else:
+            k[0] += 1
+
+    for tid, name, kind in spare:
+        why = after_verdict(states.get(tid, ""), None, "no GRE link")
+        k = res["kinds"].setdefault(kind, [0, 0])
+        k[1] += 1
+        res["n"] += 1
+
+        if why:
+            res["bad"].append({"name": name, "kind": kind, "why": "the standby: " + why})
+        else:
+            k[0] += 1
+
+    failed = {b["name"] for b in res["bad"]}
+
+    with testbudget.purpose("after-update"):
+        for tid in after_plan([(r[0], r[2], r[3]) for r in rows if r[1] not in failed]):
+            if not testbudget.allow("urgent"):
+                break
+
+            name, kind = next((r[1], r[2]) for r in rows if r[0] == tid)
+
+            try:
+                q = tunnel_test.quality(tid, speed=True)
+                res["speed"][kind] = {"name": name, "down": q.get("down_mbps"), "up": q.get("up_mbps")}
+            except (ValueError, RuntimeError, SSHError) as err:
+                res["speed"][kind] = {"name": name, "error": str(err)[:80]}
+
+    res["text"] = after_text(ENGINES[engine]["title"], version, res)[:900]
+    tested = dict(cfg.get("engines").get("tested") or {})
+    tested[engine] = {k: res[k] for k in ("version", "at", "n", "text")} | {"bad": len(res["bad"])}
+    cfg.put("engines", {"tested": tested})
+
+    with session() as db:
+        emit(db, "warn" if res["bad"] else "ok", "engines", res["text"], engine)
+
+    return res
 
 
 def bad_versions() -> dict:
@@ -719,6 +860,16 @@ def update(engine: str, only_missing: bool = False) -> dict:
 
         with session() as db:
             emit(db, "info", "engines", f"{ENGINES[engine]['title']}: put on {done} of {len(targets)} servers." if only_missing else f"{ENGINES[engine]['title']} {version}: {done} of {len(targets)} servers updated.", engine)
+
+        if not only_missing and done and not job.get("halt"):          # (1.69.415) an update that went through ends with the Doctor's test of every transport of the core
+            job["testing"] = True
+
+            try:
+                job["tests"] = run_tests_after(engine, version)
+            except Exception:                                  # the test is a look: it never turns an update that went through into a failed one
+                log.exception("the test after the update of %s", engine)
+            finally:
+                job["testing"] = False
     except (httpx.HTTPError, RuntimeError, ValueError, OSError) as e:
         job["error"] = str(e)[:200]
     finally:
@@ -732,7 +883,7 @@ def update(engine: str, only_missing: bool = False) -> dict:
 # (the owner, 2026-11-04: "always safe-update by yourself, we must never need to press update - so remove the buttons": the nightly run is ALWAYS on; the only thing left is `paused`, an API-only stop for a bad release - POST /api/engines/auto)
 def auto_state() -> dict:
     s = cfg.get("engines")
-    return {"paused": bool(s.get("paused")), "hour": int(s.get("hour") or 0), "bad": s.get("bad") or {}, "last": s.get("last") or {}}
+    return {"paused": bool(s.get("paused")), "hour": int(s.get("hour") or 0), "bad": s.get("bad") or {}, "last": s.get("last") or {}, "tested": s.get("tested") or {}}
 
 
 def _local(now: float | None = None) -> time.struct_time:

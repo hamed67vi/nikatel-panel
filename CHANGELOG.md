@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.415 - After an update of a tunnel core the Doctor tests every type of tunnel it runs
+
+> به زبان ساده: از این نسخه هر بار که یک core (مثل BackPack یا Backhaul) روی سرورها آپدیت می‌شود، دکتر بلافاصله همهٔ tunnelهای آن core را تست می‌کند: وصل بودن، پینگ و loss همه، و سرعت یک tunnel از هر نوع. نتیجه در Log نوشته می‌شود و با نگه داشتن ماوس روی «Up to date» هم دیده می‌شود. اگر آپدیتی به خاطر یک tunnel متوقف شود، از این به بعد اسم آن tunnel و وضعیتش هم نوشته می‌شود.
+> In short: an update of a core that went through ends with the Doctor's test of every tunnel of that core (check, latency, loss; the speed of one tunnel per transport). The result is one line in the log and the tip of the card. An update that stops because a tunnel did not come back now names the tunnel and its state.
+
+The owner, 2026-12-28, with a picture of the card (BackPack v2.2.0 "held back"): "why is this not updated? Always, after a full update, the protocols must be tested by the Doctor."
+Found: the night of 2026-12-27 the update stopped at the third server because one tunnel there "was not up" within 45 seconds; nothing kept which tunnel or what state it had.
+
+- `engines.run_tests_after` (new), called at the end of `engines.update` when at least one server took the new build and nothing stopped it: the full check of every tunnel of the core, then latency / jitter / loss
+  through it (no data moved), four Iran servers at a time; a standby is counted by the state the standby job keeps; then the speed of the first tunnel with a test door of each transport, counted in the volume of the tests as `after-update` and left out when the
+  day's budget is used. It changes nothing: a tunnel that did not pass is a warning in the log, the usual repair takes it from there. The last result of each core is kept (`engines.tested`).
+- `engines.lost_names`: the sentence of a stopped update ends with the tunnel and its state.
+- The card says "testing…" while the test runs; the tip of "Up to date" is the last result.
+
 ## 1.69.414 - The tunnel list: every row has the same height, and the text is tidy
 
 > به زبان ساده: در لیست tunnelها ارتفاع همهٔ کارت‌ها یکی شد. قبلاً هر tunnel که پورت بیشتری داشت کارتش بلندتر می‌شد. حالا فقط دو پورت دیده می‌شود و بقیه پشت عدد «+N» هستند (با نگه داشتن ماوس همه دیده می‌شوند). متن‌ها هم مرتب‌تر و خواناتر شدند.

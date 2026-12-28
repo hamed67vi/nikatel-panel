@@ -1720,14 +1720,15 @@ window.engineWgInstall = async () => {      // the ONE thing on this card that i
 };
 async function enginesLoad() {
   const box = $("#eng-box"); if (!box) return;
-  const d = await api("/api/engines"), eng = d.engines || {}, au = d.auto || {}, running = d.job && !d.job.done ? d.job.engine : "", hh = String(au.hour == null ? 5 : au.hour).padStart(2, "0");
+  const d = await api("/api/engines"), eng = d.engines || {}, au = d.auto || {}, running = d.job && !d.job.done ? d.job.engine + (d.job.testing ? "!" : "") : "", hh = String(au.hour == null ? 5 : au.hour).padStart(2, "0");
   const w = d.wireguard, wgRun = d.wg_job && !d.wg_job.done, wgRow = w && (w.nodes || []).length ? `<div class="tcr-row" title="${esc(`${w.installed} of ${w.nodes.length} servers have it`)}"><b class="tcr-n">WireGuard tools</b><span class="tcr-v"></span><span class="tcr-s ${wgRun ? "run" : w.missing ? "" : "ok"}">${wgRun ? '<i class="spin"></i>installing…' : w.missing ? `<button type="button" class="tcr-b" onclick="engineWgInstall()" title="Install wireguard-tools with apt on the ${w.missing} server${w.missing > 1 ? "s" : ""} that lack${w.missing > 1 ? "" : "s"} it (a minute or two each); no tunnel is restarted">Put on ${w.missing} server${w.missing > 1 ? "s" : ""}</button>` : "✓ On every server"}</span></div>` : "";
   const row = (k, e) => {
     const nodes = e.nodes || [], have = nodes.filter(n => n.version && n.version !== "none"), outdated = e.outdated || 0, unreach = nodes.filter(n => n.state === "unreachable").length;
     const [tone, word, tip] = e.error ? ["bad", "check failed", e.error] : !nodes.length ? ["", "checking…", ""] : !have.length ? ["", "not installed", ""] : running === k ? ["run", "updating…", ""]
       : outdated && e.held_back ? ["bad", "held back", `${e.latest} did not hold on a server and the old build was put back there: the Doctor leaves this release alone`]
-      : outdated ? ["warn", "tonight", `${outdated} server${outdated > 1 ? "s" : ""} behind: updated by itself at ${hh}:00 (Tehran time)`] : ["ok", "✓ Up to date", ""];
-    return `<div class="tcr-row" title="${esc(nodes.length ? `${have.length} of ${nodes.length} servers have it${unreach ? `, ${unreach} unreachable` : ""}` : "")}"><b class="tcr-n">${esc(e.title)}</b><span class="tcr-v">${e.latest ? esc(e.latest) : "—"}</span><span class="tcr-s ${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${running === k ? '<i class="spin"></i>' : ""}${word}</span></div>`;
+      : running === k + "!" ? ["run", "testing…", "The update is on the servers: the Doctor now tests every tunnel of this core"]
+      : outdated ? ["warn", "tonight", `${outdated} server${outdated > 1 ? "s" : ""} behind: updated by itself at ${hh}:00 (Tehran time)`] : ["ok", "✓ Up to date", ((au.tested || {})[k] || {}).text || ""];
+    return `<div class="tcr-row" title="${esc(nodes.length ? `${have.length} of ${nodes.length} servers have it${unreach ? `, ${unreach} unreachable` : ""}` : "")}"><b class="tcr-n">${esc(e.title)}</b><span class="tcr-v">${e.latest ? esc(e.latest) : "—"}</span><span class="tcr-s ${tone}"${tip ? ` title="${esc(tip)}"` : ""}>${running === k || running === k + "!" ? '<i class="spin"></i>' : ""}${word}</span></div>`;
   };
   box.innerHTML = `<div class="tcr-list">${Object.entries(eng).map(([k, e]) => row(k, e)).join("") || '<div class="tcr-empty">Comparing the cores - it happens by itself, in a moment.</div>'}${wgRow}</div>`;
   if (d.checking) { if (!box._follow) { box._follow = true; engineFollow(); } }      // (the flag lives on the box: a GET cut by a navigation never resolves, so a flag on the function stayed on for ever - review 2026-10-16)

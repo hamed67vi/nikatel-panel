@@ -1154,7 +1154,7 @@ def test_the_cores_box_has_no_button_one_word_of_state_per_core_and_a_server_has
     app, lab, css = _web("app.js"), _web("lab.js"), _web("lab.css")
     row = app.split("const row = (k, e) => {", 1)[1].split("box.innerHTML", 1)[0]
     assert "⬇ Install" not in app and "?missing=true" not in app and "engineUpdate" not in app and "enginesLoad.last" not in app and "<button" not in row
-    assert '["ok", "✓ Up to date", ""]' in row and '"tonight"' in row and '"held back"' in row and '<span class="eng-act">' not in row            # (one word: "Up to date", "tonight", "held back", "updating…")
+    assert '["ok", "✓ Up to date", ((au.tested || {})[k] || {}).text || ""]' in row and '"tonight"' in row and '"held back"' in row and '<span class="eng-act">' not in row            # (one word: "Up to date", "tonight", "held back", "updating…")
     assert "<span>Core</span><span>Newest</span>" not in app and "unreachable" in row                                                                 # (no header row: "1 unreachable" is the tip of the row, not a line of text)
     assert "html body #page .tcr-s { display: inline-flex; align-items: center; justify-content: flex-end;" in css and "html body #page .abt-pg .pgu-row:not(.pgu-hd) { min-height: 36px; }" in css and "html body #page .abt-pg .pgu-prow { min-height: 38px; padding-top: 5px; padding-bottom: 5px; }" in css      # (the PasarGuard card keeps its own buttons)
     assert 'labIt("Tunnel cores…", "box", () => srvCores(s.id, nm))' in lab and "window.srvCores = async (id, name) =>" in lab and 'steps: ["cores"]' in lab
