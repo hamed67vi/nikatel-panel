@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.69.421 - Servers of direct configs carry the tag Direct, and only they can say Filtered or Bad from Iran
+
+> به زبان ساده: هر سروری که config مستقیم دارد حالا کنار اسمش تگ «Direct» دارد. تگ‌های «Filtered»، «Bad from Iran» و «Change IP» هم فقط روی همین سرورها می‌آیند؛ سروری که فقط با tunnel استفاده می‌شود دیگر این تگ‌ها را نمی‌گیرد.
+> In short: a foreign server whose own address is dialled by a switched-on direct config is marked «Direct», and the tags about its address are shown on such servers alone.
+
+The owner, 2026-12-29, with a picture of the list: "let the servers that are used for direct configs be marked, and only those get the filtered or bad tag - their service is direct and this filtering
+touched their configs".
+
+- `directlook.mark` writes `extra.direct` = {names, ports} every ten minutes: a name with an A record at the server's own address that a switched-on host of a PasarGuard panel dials. A name behind a CDN
+  does not count, a host that is switched off does not count (`failover.hosts_on`), and a name that is away at a stand-in counts for its own server, not for the one that carries it. A panel or a DNS
+  account that does not answer changes nothing.
+- The tag «Direct» stands beside the name of the server (its title lists the names and the ports); the search of the list finds "direct".
+- «Filtered», «Bad from Iran n/N» and «Change IP» need that mark. The Server Doctor's sentence about a filtered address as well, and the log lines of the direct look.
+- Nothing else changed: every node is still looked at, a bad address still keeps a server from being picked as a stand-in, and a tunnel that suffers says so with its own tags.
+
 ## 1.69.420 - The gaming DNS page: a new link opens by itself, an ended trial does not hold the line, and tighter guards
 
 > به زبان ساده: اگر مشتری لینک DNS گیمینگ را درست بعد از خرید باز می‌کرد، صفحه می‌گفت «این لینک معتبر نیست»؛ حالا می‌گوید اشتراک در حال آماده شدن است و خودش باز می‌شود. کسی هم که تست رایگانش تمام شده، می‌تواند با خرید تازه روی همان اینترنت IP خود را ثبت کند. چند قفل امنیتی هم به صفحه و DNS اضافه شد.

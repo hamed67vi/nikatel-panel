@@ -275,6 +275,19 @@ def _dialled() -> dict[str, set[int]] | None:
     return got
 
 
+def _dialled_on() -> dict[str, set[int]] | None:
+    """(1.69.421) `_dialled` without the hosts that are switched off: the names customers really have."""
+    from . import failover
+
+    got = _dialled()
+
+    if got is None:
+        return None
+
+    on = failover.hosts_on()
+    return got if on is None else on
+
+
 def _copy(now: float) -> list[dict]:
     """The panel's copy of the DNS records, read again when it is old or was never read."""
     from . import dnscache

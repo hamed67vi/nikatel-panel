@@ -15,7 +15,7 @@ from nikatel import ssh
 from nikatel.config import get_settings
 from nikatel.db import session
 from nikatel.models import Event, Server
-from nikatel.services import autopilot, directlook, standin
+from nikatel.services import autopilot, directlook, failover, standin
 from nikatel.services import settings as st
 
 DE1, DE2, NL2, OLD, BOT, DE2_NEW = "203.0.113.30", "203.0.113.31", "203.0.113.32", "203.0.113.33", "203.0.113.34", "198.51.100.31"
@@ -51,6 +51,8 @@ def world(monkeypatch):
     monkeypatch.setitem(st.DEFAULTS["directlook"], "path", "/file.js")
     monkeypatch.setitem(st.DEFAULTS["directlook"], "size", SIZE)
     monkeypatch.setattr(autopilot, "mass_on", lambda: False)
+    monkeypatch.setitem(directlook._MARKED, "at", 0.0)
+    monkeypatch.setattr(failover, "_HOSTS_ON", {})
 
     def ask(pid):
         w.asks += 1
@@ -188,7 +190,9 @@ def test_a_pair_that_fails_twice_in_a_row_is_a_finding_and_the_card_says_it(worl
     assert len(_events()) == 1                                                                                  # (said once while it lasts)
 
 
-def test_two_networks_make_it_bad_and_the_log_says_change_the_address(world):
+def test_two_networks_make_it_bad_and_the_log_says_change_the_address(world, monkeypatch):
+    monkeypatch.setattr(standin, "_dialled", lambda: {"*.d-nl2.example.test": {8080}})
+    monkeypatch.setattr(standin, "_copy", lambda now: [{"type": "A", "fqdn": "*.d-nl2.example.test", "ips": [NL2], "id": "c"}])
     world.bad[("klm01", NL2)] = ("000", 0, 6.0)
     world.bad[("xyz01", NL2)] = ("000", 0, 6.0)
     world.bad[("abc01", NL2)] = ("000", 0, 6.0)                                                                 # (one of the two servers of abc: half of that network, it counts too)
@@ -309,22 +313,68 @@ CARD = r"""
 globalThis.window = {};
 const noLogin = () => false;
 const NOW = Date.now() / 1000;
-const mk = extra => ({id: 1, name: "DE2", role: "foreign", enabled: true, online: true, facts: {}, extra});
+const mk = (extra, own = ["*.d-de2.example.test"]) => ({id: 1, name: "DE2", role: "foreign", enabled: true, online: true, facts: {}, extra: {...extra, direct: {names: own, ports: [8080]}}});
 %(src)s
 globalThis.state = {serversCache: [], tunnelsCache: []};
 const tags = s => labIssues(s).map(i => [i.sev, i.txt, !!i.path]);
 const weak = mk({direct_look: {level: "weak", total: 4, bad: [{from: "klm", what: "stall", servers: ["klm01"]}]}}), bad = mk({direct_look: {level: "bad", total: 4, bad: [{from: "abc", what: "none", servers: ["abc01", "abc02"]}, {from: "xyz", what: "slow", servers: ["xyz01"]}]}});
-console.log(JSON.stringify({weak: tags(weak), bad: tags(bad), ok: tags(mk({direct_look: {level: "ok", total: 4, bad: []}})), tip: labIssues(bad)[0].tip, tip2: labIssues(bad)[1].tip, tipw: labIssues(weak)[0].tip}));
+console.log(JSON.stringify({weak: tags(weak), bad: tags(bad), ok: tags(mk({direct_look: {level: "ok", total: 4, bad: []}})), tip: labIssues(bad)[0].tip, tip2: labIssues(bad)[1].tip, tipw: labIssues(weak)[0].tip,
+  tunnels: tags(mk({iran_filter: {level: "filtered"}, direct_look: bad.extra.direct_look}, [])), filtered: tags(mk({iran_filter: {level: "filtered"}})), chip: labDirChip(weak), none: labDirChip(mk({}, [])) + labDirChip(null)}));
 """
 
 
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_the_card_names_the_networks_and_a_bad_address_says_change_ip():
     lab, app = (WEB / "lab.js").read_text(encoding="utf-8"), (WEB / "app.js").read_text(encoding="utf-8")
-    src = "\n".join([re.search(r"^const srvBusy = s =>.*$", app, re.MULTILINE).group(0), re.search(r"^const labPeerRebooting = .*$", lab, re.MULTILINE).group(0), _function(lab, "function labIssues(s) {")])
+    src = "\n".join([re.search(r"^const srvBusy = s =>.*$", app, re.MULTILINE).group(0), re.search(r"^const labPeerRebooting = .*$", lab, re.MULTILINE).group(0),
+                     re.search(r"^const labDirChip = .*$", lab, re.MULTILINE).group(0), "const esc = t => String(t);", _function(lab, "function labIssues(s) {")])
     out = subprocess.run([NODE, "-e", CARD.replace("%(src)s", src)], check=False, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     r = json.loads(out.stdout)
     assert r["weak"] == [["warn", "Bad from Iran 1/4", True]] and r["bad"] == [["bad", "Bad from Iran 2/4", True], ["bad", "Change IP", True]] and r["ok"] == []
     assert "abc (no answer: abc01, abc02)" in r["tip"] and "xyz (slow: xyz01)" in r["tip"] and "needs a new IP" in r["tip"] and "bad from several Iranian networks" in r["tip2"]
     assert "klm (it stalls: klm01)" in r["tipw"] and "it is watched" in r["tipw"]
+    assert r["tunnels"] == [] and [t[1] for t in r["filtered"]] == ["Filtered", "Change IP"]          # (1.69.421: a server that only tunnels use says neither)
+    assert ">Direct</span>" in r["chip"] and "*.d-de2.example.test (port 8080)" in r["chip"] and r["none"] == ""
+
+
+def _direct(name):
+    with session() as db:
+        return (db.query(Server).filter_by(name=name).one().extra or {}).get("direct")
+
+
+def test_a_server_of_direct_configs_is_marked_and_the_mark_follows_the_names(world, monkeypatch):
+    """The owner, 2026-12-29: "let the servers that are used for direct configs be marked"."""
+    directlook.run()
+    assert _direct("DE1") == {"names": ["*.d-de1.example.test"], "ports": [8080]} and _direct("DE2") and _direct("NL2") is None and _direct("BOT") is None
+    monkeypatch.setattr(standin, "_dialled", lambda: {"*.d-de1.example.test": {8080}})
+    directlook.run()
+    assert _direct("DE2")                                                                                       # (read again after ten minutes, not at every turn)
+    directlook._MARKED["at"] = 0.0
+    directlook.run()
+    assert _direct("DE1") and _direct("DE2") is None
+    directlook._MARKED["at"] = 0.0
+    monkeypatch.setattr(standin, "_dialled", lambda: None)
+    directlook.run()
+    assert _direct("DE1")                                                                                       # (a panel that does not answer takes no mark away)
+
+
+def test_a_name_that_is_away_marks_its_own_server_and_a_host_that_is_off_marks_nobody(monkeypatch):
+    recs = [{"type": "A", "fqdn": "*.d-it.example.test", "ips": [DE1], "id": "a"}, {"type": "A", "fqdn": "cdn.example.test", "ips": [OLD], "id": "b", "cloud": True}]
+    dialled = {"*.d-it.example.test": {8080, 1846}, "cdn.example.test": {443}}
+    servers = [{"id": 1, "name": "DE1", "host": DE1}, {"id": 2, "name": "IT", "host": DE2}, {"id": 3, "name": "OLD", "host": OLD}]
+    use = {"IT": {"to": "DE1", "records": [{"fqdn": "*.d-it.example.test", "ports": [1846, 8080]}]}}
+    assert directlook.direct_marks(servers, recs, dialled, use) == {2: {"names": ["*.d-it.example.test"], "ports": [1846, 8080]}}
+    assert list(directlook.direct_marks(servers, recs, dialled, {})) == [1]
+    monkeypatch.setattr(failover, "_HOSTS_ON", {1: {"*.d-de1.example.test": {8080}}, 2: {"*.d-de1.example.test": {1846}}})
+    assert standin._dialled_on() == {"*.d-de1.example.test": {8080, 1846}}                                       # (the name of the second server is dialled by a host that is off)
+
+
+def test_a_finding_on_a_server_that_only_tunnels_use_is_kept_but_not_said(world):
+    for v in ("klm01", "xyz01"):
+        world.bad[(v, NL2)] = ("000", 0, 6.0)
+
+    directlook.run()
+    _again("NL2")
+    directlook.run()
+    assert _card("NL2")["level"] == "bad" and _events() == []                                                     # (it still keeps the server from being a stand-in)

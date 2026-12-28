@@ -462,6 +462,23 @@ def _hosts_by_name(rows: list[dict]) -> dict[str, set[int]]:
     return out
 
 
+_HOSTS_ON: dict[int, dict[str, set[int]]] = {}          # (1.69.421) the same per panel, without the hosts that are switched off
+
+
+def hosts_on() -> dict[str, set[int]] | None:
+    """{name: {port}} of the hosts that are switched ON, from the last reading of `_host_ports`; None when nothing was read yet."""
+    if not _HOSTS_ON:
+        return None
+
+    out: dict[str, set[int]] = {}
+
+    for got in _HOSTS_ON.values():
+        for n, ps in got.items():
+            out.setdefault(n, set()).update(ps)
+
+    return out
+
+
 def _host_ports() -> tuple[dict[str, set[int]], str]:
     """{name: {port}} of the hosts of every PasarGuard panel (one read-only question each); the second value says which panel could not be read and had no earlier reading. Tests replace this."""
     from . import cfgmap, panels, pg_cores
@@ -477,6 +494,7 @@ def _host_ports() -> tuple[dict[str, set[int]], str]:
             rows = pg_cores._as_list(panels.call(panels.cred_for(pid), "GET", "/api/hosts"), "hosts")
             got = _hosts_by_name(rows)
             _HOSTS_LAST[pid] = got
+            _HOSTS_ON[pid] = _hosts_by_name([h for h in rows if isinstance(h, dict) and not h.get("is_disabled")])
             _WILD_SNI[pid] = {s.lower() for h in rows if isinstance(h, dict) for s in cfgmap._strs(h.get("sni")) if s.startswith("*.")}
         except (ValueError, RuntimeError) as e:                                  # (PanelError is a RuntimeError)
             got = _HOSTS_LAST.get(pid)

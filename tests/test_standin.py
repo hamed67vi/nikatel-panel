@@ -386,7 +386,7 @@ CARD = r"""
 globalThis.window = {};
 const noLogin = () => false;
 const NOW = Date.now() / 1000;
-const mk = (extra, online) => ({id: 1, name: "IT", role: "foreign", enabled: true, online: online !== false, facts: {}, extra});
+const mk = (extra, online) => ({id: 1, name: "IT", role: "foreign", enabled: true, online: online !== false, facts: {}, extra: {direct: {names: ["*.d-it.example.test"], ports: [8080]}, ...extra}});
 %(src)s
 globalThis.state = {serversCache: [], tunnelsCache: []};
 const tags = s => labIssues(s).map(i => [i.sev, i.txt, !!i.path, !!i.keep]);

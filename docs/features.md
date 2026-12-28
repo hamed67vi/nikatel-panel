@@ -449,6 +449,9 @@ says it once, and `standin.pick` never takes such a server as a stand-in. A serv
 the next minute; the file is 1.27 MB, about half a gigabyte a day for the fleet. `GET /api/directlook`, `PUT /api/directlook {"on", "every_hours"}`; the cover and the file are in the settings
 (`directlook.sni`, `.path`, `.size`).
 
+Since 1.69.421 a server that serves direct configs carries the tag «Direct» (`extra.direct`, written by `directlook.mark` every ten minutes: the names of switched-on hosts whose A record is the server's
+own address), and «Filtered», «Bad from Iran» and «Change IP» are shown on those servers alone: a server that only tunnels use has no direct config that could feel its address.
+
 ### The twin of a foreign server that is off (1.69.392)
 
 Nothing inside Iran cures a foreign server that is off: the warm standby, the far standby and the temporary tunnels of a failover all end at the same dead server (2026-12-20: one server off for four hours, its

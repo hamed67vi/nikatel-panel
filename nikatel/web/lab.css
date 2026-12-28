@@ -342,6 +342,8 @@ html body #page .lab-tbl :is(td.lab-pb, td.lab-ip, td.lab-ld, td.lab-trf, td.lab
 html[data-mode="light"] body #page .lab-tbl :is(td.lab-pb, td.lab-ip, td.lab-ld, td.lab-trf, td.lab-act)::before { background: rgba(30,50,100,.14); }
 html body #page .lab-lamp { display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--lamp, #5e6a86); box-shadow: 0 0 10px color-mix(in srgb, var(--lamp, transparent) 55%, transparent); transition: background .3s, box-shadow .3s; }
 html body #page tr[data-lamp="off"] .lab-lamp { box-shadow: none; opacity: .75; }
+html body #page .lab-tbl td.name .lab-dir { display: inline-flex; align-items: center; height: 20px; margin: 0 0 0 8px; padding: 0 8px; border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: 1px; color: #6fe3cf; background: rgba(63,208,184,.12); border: 1px solid rgba(63,208,184,.34); }      /* 1.69.421: a server whose own address direct configs dial */
+html[data-mode="light"] body #page .lab-tbl td.name .lab-dir { color: #0b7a68; background: rgba(11,122,104,.1); border-color: rgba(11,122,104,.32); }
 html body #page .lab-tbl td.name .lab-tagc { height: 20px; margin-left: 8px; padding: 0 8px; font-size: 11px; vertical-align: 1px; }
 html body #page .lab-tbl td.name .lab-tagc .lab-logo { width: 12px; height: 12px; margin-right: 5px; } html body #page .lab-tbl td.name .lab-tagc .lab-emoji { font-size: 11px; margin-right: 5px; }
 html body #page .lab-tbl td.lab-ip { font-size: 13.5px; white-space: nowrap; }

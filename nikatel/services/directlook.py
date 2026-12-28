@@ -19,7 +19,12 @@ and the kind of fault, a `bad` one says «Change IP» as well, and the log says 
 How often: a server that serves direct configs of its own every `every` seconds (six hours), every other node of the panels once a day, a server that is new (or has a new address) at the next turn of
 the job. The file is 1.27 MB: about half a gigabyte a day for the whole fleet. `GET /api/directlook` shows the last look of every server; `PUT /api/directlook` is the owner's switch and the hours.
 
-Pure and tested: `ports_of`, `grade`, `network`, `own_fault`, `verdict`, `due`."""
+Who is a DIRECT server (1.69.421). The owner, 2026-12-29: "let the servers that are used for direct configs be marked, and only those get the filtered or bad tag - their service is direct and it touched
+their configs". `mark` writes `extra.direct` = {names, ports} on every foreign server whose own address a name points at that a switched-on host of a panel dials (`direct_marks`; names behind a CDN do
+not count, a name that is away at a stand-in counts for its own server). The card shows the tag «Direct»; «Filtered», «Bad from Iran» and «Change IP» are shown on such servers alone, and the log speaks
+of them alone. The other nodes are still looked at once a day: the answer keeps a bad address from becoming a stand-in.
+
+Pure and tested: `ports_of`, `grade`, `network`, `own_fault`, `verdict`, `due`, `direct_marks`."""
 from __future__ import annotations
 
 import socket
@@ -45,7 +50,9 @@ NO_CONTROL = 3600             # a server that did not pass the control from the 
 SECS = 6                      # one pull may take this long
 SLOW = 4.0                    # a whole file that took longer than this many seconds is "slow"
 OWN_SHARE = 0.6               # an Iran server whose pulls fail toward this share of the servers (three at least) has a trouble of its own
+MARK = 600                    # which servers serve direct configs is read again after this long
 FINDING = 2                   # failures in a row that make a pair a finding
+_MARKED = {"at": 0.0}
 WHAT = {"none": "no answer to the TLS hello", "stall": "the download stalls", "slow": "the download is slow"}
 
 
@@ -135,6 +142,27 @@ def due(servers: list[dict], seen: dict[str, dict], now: float, period: int = PE
 
         if row.get("host") != s["host"] or now >= float(row.get("next") or 0) > 0 or now - float(row.get("at") or 0) >= (period if s.get("direct") else other):
             out.append(s["id"])
+
+    return out
+
+
+def direct_marks(servers: list[dict], records: list[dict], dialled: dict[str, set[int]], use: dict[str, dict]) -> dict[int, dict]:
+    """Pure: {server id: {"names": [...], "ports": [...]}} of the servers that serve direct configs of their own. servers: [{"id", "name", "host"}]; records, dialled: as for `standin.direct_names`;
+    use: the stand-ins of now ({server name: {"records": [{"fqdn", "ports"}]}}) - a name that is away belongs to the server it left, not to the one that carries it."""
+    from . import standin
+
+    away = {str(r.get("fqdn")): name for name, u in use.items() for r in u.get("records") or []}
+    out: dict[int, dict] = {}
+
+    for s in servers:
+        mine = {n["fqdn"]: set(n["ports"]) for n in standin.direct_names(records, dialled, s["host"], cdn=False) if away.get(n["fqdn"], s["name"]) == s["name"]}
+
+        for r in (use.get(s["name"]) or {}).get("records") or []:
+            if not r.get("cloud"):
+                mine.setdefault(str(r.get("fqdn")), set(r.get("ports") or ()))
+
+        if mine:
+            out[s["id"]] = {"names": sorted(mine), "ports": sorted(set().union(*mine.values()))}
 
     return out
 
@@ -265,15 +293,16 @@ def _foreign(ports: dict[str, list[int]], now: float) -> list[dict]:
     """The foreign servers that can be looked at: switched on, answering, a node of a panel with a REALITY port for the cover; `direct`: it serves direct configs of its own."""
     from . import standin
 
-    dialled = standin._dialled() or {}
+    dialled = standin._dialled_on() or {}
     copy = standin._copy(now) if dialled else []
+    use = st.get("standin").get("use") or {}
     out = []
 
     with session() as db:
         for s in db.scalars(select(Server).where(Server.role == "foreign", Server.enabled.is_(True), Server.online.is_(True))):
             if ports.get(s.host):
-                names = standin.direct_names(copy, dialled, s.host, cdn=False)
-                out.append({"id": s.id, "name": s.name, "host": s.host, "ports": ports[s.host], "direct": bool(names), "dialled": sorted({p for n in names for p in n["ports"]})})
+                mine = direct_marks([{"id": s.id, "name": s.name, "host": s.host}], copy, dialled, use).get(s.id) or {}
+                out.append({"id": s.id, "name": s.name, "host": s.host, "ports": ports[s.host], "direct": bool(mine), "dialled": mine.get("ports") or []})
 
     return out
 
@@ -363,7 +392,9 @@ def look(ids: list[int], servers: list[dict], conf: dict, now: float) -> dict[st
         fresh = any(int(f.get("n") or 0) < FINDING for f in fails.values())
         seen[str(sid)] = {"host": s["host"], "at": int(now), "port": int(target.rsplit(":", 1)[1]), "fails": fails, "level": level, "asked": nets, "next": now + RECHECK if fresh else 0, "control": True, "direct": s["direct"]}
         _card(sid, {"at": int(now), "level": level, "total": nets, "port": int(target.rsplit(":", 1)[1]), "bad": found})
-        _say(s["name"], str(old.get("level") or "ok") if old.get("host") == s["host"] else "ok", level, found, nets)
+
+        if s["direct"]:                                     # (1.69.421: a server that only tunnels use has no direct config that could feel it - nothing is said)
+            _say(s["name"], str(old.get("level") or "ok") if old.get("host") == s["host"] and old.get("direct", True) else "ok", level, found, nets)
 
     return seen
 
@@ -376,10 +407,47 @@ def _card(server_id: int, row: dict) -> None:
             s.extra = {**(s.extra or {}), "direct_look": row}
 
 
+def mark(now: float) -> None:
+    """Write `extra.direct` of every foreign server, at most every MARK seconds. A panel or a DNS account that does not answer changes nothing: the last marks stand."""
+    from . import standin
+
+    if now - _MARKED["at"] < MARK:
+        return
+
+    dialled = standin._dialled_on()
+    copy = standin._copy(now) if dialled else []
+
+    if not copy:
+        return
+
+    _MARKED["at"] = now
+    use = st.get("standin").get("use") or {}
+
+    with session() as db:
+        rows = list(db.scalars(select(Server).where(Server.role == "foreign")))
+        want = direct_marks([{"id": s.id, "name": s.name, "host": s.host} for s in rows], copy, dialled, use)
+
+        for s in rows:
+            x = dict(s.extra or {})
+
+            if x.get("direct") == want.get(s.id):
+                continue
+
+            if s.id in want:
+                x["direct"] = want[s.id]
+            else:
+                x.pop("direct", None)
+
+            s.extra = x
+
+
 def run() -> None:
     from . import autopilot
 
     conf = _conf()
+
+    if not autopilot.mass_on():
+        mark(time.time())
 
     if not conf.get("on", True) or not conf.get("size") or autopilot.mass_on():
         return
