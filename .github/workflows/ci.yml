@@ -77,6 +77,10 @@ jobs:
         run: |
           set -o pipefail          # (the default shell has no pipefail: a red suite piped into tee would count as green)
           pytest -q -n auto ${{ matrix.cov }} | tee /tmp/pytest.txt
+      - name: name the tests that failed
+        # (the log of a job is only for people who are signed in; an annotation is on the page of the run and in the public API)
+        if: failure()
+        run: grep -E "^(FAILED|ERROR) " /tmp/pytest.txt | head -10 | cut -c1-900 | sed 's/^/::error::/' || true
       - name: coverage in the job summary
         if: matrix.cov != ''
         run: |
