@@ -46,7 +46,7 @@ def run(tmp_path):
             "const SERVE = " + json.dumps(rv) + ";\n"
             "globalThis.setTimeout = () => 0;          // (rvRun looks again after 4, 15 and 45 s: a timer would keep node waiting)\n"
             "const api = async (url, o) => { calls.push([url, (o && o.method) || 'GET', (o && o.body) || '']); return url === '/api/reviewer' && !o ? SERVE : url.startsWith('/api/actions/') ? {id: 4, ref: 'tun-a'} : url.endsWith('/report') ? {ok: true, report: 'Doctor review - tunnel tun-a'} : {ok: true}; };\n"
-            "globalThis.navigator = {clipboard: {writeText: async t => { if (globalThis.denyCopy) throw new Error('denied'); globalThis.copied = t; }}};\n"
+            "Object.defineProperty(globalThis, 'navigator', {configurable: true, value: {clipboard: {writeText: async t => { if (globalThis.denyCopy) throw new Error('denied'); globalThis.copied = t; }}}});          // (Node 21 and later have a navigator of their own that a plain assignment does not replace)\n"
             + REVIEW + "\n(async () => { const res = {};\n" + script + "\nprocess.stdout.write(JSON.stringify(res)); })().catch(e => { console.error(e); process.exit(1); });\n", encoding="utf-8")
         r = subprocess.run([node, str(driver)], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
         assert r.returncode == 0, r.stderr[-800:]

@@ -1,10 +1,14 @@
 """The direct PCK of BackPack 2 (1.69.296): paqet - KCP over raw TCP segments, ports only, no tunnel interface, no inner addresses. The texts were tried between two real servers before this was written (an Iran server
 with no tunnel and a foreign test server, 2026-11-22: the first byte after 2.4 s, 64 MB each way intact at 86 Mbit/s, back by itself after a restart of either end)."""
 import pytest
-import tomllib
 
 from nikatel.services import build_other as bo
 from nikatel.services.builder import parse_ports
+
+try:
+    import tomllib
+except ModuleNotFoundError:          # (Python 3.10: the same reader under its old name, it comes with pytest)
+    import tomli as tomllib
 
 TOKEN = "00ff" * 12
 
