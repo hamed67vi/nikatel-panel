@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.69.420 - The gaming DNS page: a new link opens by itself, an ended trial does not hold the line, and tighter guards
+
+> به زبان ساده: اگر مشتری لینک DNS گیمینگ را درست بعد از خرید باز می‌کرد، صفحه می‌گفت «این لینک معتبر نیست»؛ حالا می‌گوید اشتراک در حال آماده شدن است و خودش باز می‌شود. کسی هم که تست رایگانش تمام شده، می‌تواند با خرید تازه روی همان اینترنت IP خود را ثبت کند. چند قفل امنیتی هم به صفحه و DNS اضافه شد.
+> In short: the customers' page of the gaming DNS asks again for a link sold a moment ago, an ended subscription no longer keeps an address, and the page and the resolver are guarded better.
+
+A review of the page the owner asked for on the day the service was opened to every customer (2026-12-29).
+
+- A link the node does not know yet (the panel takes in what the bot sold every half minute) is asked for again every five seconds, for a minute and a half, before the page calls it wrong. A time that
+  ran out is said as that (`ended`), with the way to renew.
+- `may_move`: an address that stands with an ENDED subscription, or with another one of the same Telegram id, can be registered by the one who comes from it. Until now it was "taken" for good: whoever
+  bought a new subscription after a trial on the same line was locked out. An address of a live subscription of somebody else, and the panel's own, stay refused.
+- The node asks a resolver under a number of its own and takes only an answer that carries that number and the same question; a stray packet no longer ends the wait. Before, the number was the
+  customer's, so a registered one could race the resolver and put a false answer into the small cache for thirty seconds.
+- The page is sent with a Content-Security-Policy: only its own script runs (by its hash), it talks to its own server alone.
+
 ## 1.69.419 - A server whose address is bad from an Iranian network says so on its card
 
 > به زبان ساده: بعضی وقت‌ها یک سرور خارج از نظر ping و بقیهٔ بررسی‌ها سالم است، ولی از یک شبکهٔ ایران دانلود از آدرسش وسط کار می‌ایستد یا اصلاً جواب نمی‌دهد و مشتری config مستقیم آن شبکه قطع می‌ماند. از این نسخه هر سرور ایران چند ساعت یک‌بار یک فایل کوچک را درست از همان مسیری که مشتری می‌رود از هر سرور خارج می‌کشد. اگر دو بار پشت سر هم خراب بود، روی کارت آن سرور tag «Bad from Iran» می‌آید و نوشته می‌شود از کدام شبکه و چه ایرادی؛ اگر از چند شبکه خراب بود «Change IP» هم می‌آید تا بدانید باید IP عوض شود.

@@ -262,7 +262,7 @@ def test_a_game_is_answered_and_carried_and_a_stranger_gets_nothing(monkeypatch,
 
         async def ask(q):
             fut = loop.create_future()
-            t, _ = await loop.create_datagram_endpoint(lambda: g._Ask(fut), remote_addr=("127.0.0.1", dns_port))
+            t, _ = await loop.create_datagram_endpoint(lambda: g._Ask(fut, q), remote_addr=("127.0.0.1", dns_port))
             t.sendto(q)
 
             try:
@@ -515,3 +515,103 @@ def test_the_page_tells_a_customer_the_name_of_his_subscription(book):
     code, d = g.page_call("POST", "/gdns/me", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.40")
     assert code == 200 and d["user"] == f"dns-8-{digits}" and d["max"] == 1 and "name" not in d          # the bot's name for him: the owner's own one (which may be a note) never leaves the panel
     assert "user" not in g.page_call("POST", "/gdns/me", json.dumps({"key": "wrong"}).encode(), "198.51.100.40")[1]
+
+
+# ------------------------------------------------------------------ 1.69.420: the review of the page
+def _book(*customers):
+    import hashlib
+
+    g.BOOK.local = []
+    g.DAY_REG.clear()
+    g.BOOK.load({"names": ["game.com"], "always": ["203.0.113.250"], "customers": [{**c, "key": hashlib.sha256(c["key"].encode()).hexdigest()[:32]} for c in customers]})
+
+
+def _call(path, key, ip):
+    return g.page_call("POST", path, json.dumps({"key": key}).encode(), ip)
+
+
+def test_an_ended_subscription_does_not_hold_the_address(monkeypatch, tmp_path):
+    monkeypatch.setattr(g, "VAR", str(tmp_path))
+    _book({"id": 1, "key": "trial-key", "max": 1, "until": 1000, "u": 555, "ips": ["8.8.4.4"]}, {"id": 2, "key": "other-key", "max": 1, "until": 0, "u": 777, "ips": []},
+          {"id": 3, "key": "live-key", "max": 1, "until": 0, "u": 888, "ips": ["9.9.9.9"]}, {"id": 4, "key": "second-key", "max": 1, "until": 0, "u": 888, "ips": []}, {"id": 5, "key": "hand-key", "max": 1, "ips": []})
+    assert _call("/gdns/me", "trial-key", "8.8.4.4")[1]["error"] == "ended"          # said as what it is
+    assert _call("/gdns/register", "trial-key", "8.8.4.4") == (403, {"ok": False, "ip": "8.8.4.4", "error": "ended"})
+    assert _call("/gdns/me", "nobody-key", "8.8.4.4")[1]["error"] == "key"
+    code, d = _call("/gdns/register", "other-key", "8.8.4.4")
+    assert code == 200 and d["registered"] and g.BOOK.allowed("8.8.4.4") and g.BOOK.ips[1] == []
+    assert _call("/gdns/register", "other-key", "9.9.9.9")[1]["error"] == "taken"          # of a live one of somebody else: never
+    assert _call("/gdns/register", "hand-key", "9.9.9.9")[1]["error"] == "taken"
+    assert _call("/gdns/register", "live-key", "203.0.113.250")[0] in (400, 403)          # the panel's own
+    code, d = _call("/gdns/register", "second-key", "9.9.9.9")          # both are his
+    assert code == 200 and d["registered"] and g.BOOK.ips[3] == []
+
+
+def test_the_panels_own_address_is_never_taken(monkeypatch, tmp_path):
+    monkeypatch.setattr(g, "VAR", str(tmp_path))
+    _book({"id": 1, "key": "a-key", "max": 1, "ips": []})
+    g.BOOK.raw["always"] = ["1.0.0.1"]
+    g.BOOK._index()
+    assert _call("/gdns/register", "a-key", "1.0.0.1")[1]["error"] == "taken"
+
+
+def test_a_deep_body_is_refused_in_words():
+    assert g.page_call("POST", "/gdns/me", b"[" * 4096, "8.8.4.4")[0] == 400
+    assert g.page_call("POST", "/gdns/me", b"[" * 2000 + b"]" * 2000, "8.8.4.4")[0] in (200, 400)
+
+
+def test_only_the_answer_to_our_question_counts():
+    q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x03www\x04bank\x03com\x00\x00\x01\x00\x01"
+    good = q[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + q[12:] + b"rest"
+    assert g.answers(q, good) and g.answers(q, good.replace(b"bank", b"BANK"))
+    assert not g.answers(q, b"\x12\x35" + good[2:])          # another number
+    assert not g.answers(q, good.replace(b"bank", b"evil"))          # another question
+    assert not g.answers(q, q) and not g.answers(q, good[:14]) and not g.answers(q, b"")          # a question, a cut one, nothing
+
+
+def test_the_resolver_is_asked_under_a_number_of_our_own(monkeypatch):
+    import asyncio
+
+    q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x03www\x04bank\x03com\x00\x00\x01\x00\x01"
+    seen = []
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        real = loop.create_datagram_endpoint
+
+        class Up(asyncio.DatagramProtocol):
+            def connection_made(self, tr):
+                self.tr = tr
+
+            def datagram_received(self, data, addr):
+                seen.append(data)
+                self.tr.sendto(q[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + data[12:] + b"FALSE", addr)          # a guess with the customer's number comes first
+                self.tr.sendto(data[:2] + b"\x81\x80\x00\x01\x00\x01\x00\x00\x00\x00" + data[12:] + b"TRUE", addr)
+
+        up, _ = await real(Up, local_addr=("127.0.0.1", 0))
+        port = up.get_extra_info("sockname")[1]
+        monkeypatch.setattr(loop, "create_datagram_endpoint", lambda f, remote_addr=None: real(f, remote_addr=("127.0.0.1", port)))
+        monkeypatch.setattr(g.os, "urandom", lambda n: b"\xab\xcd")
+        g.BOOK.raw = {"upstream": ["127.0.0.1"]}
+        g.CACHE.clear()
+        out = [await g._forward(q), await g._forward(b"\x99\x99" + q[2:])]
+        up.close()
+        return out
+
+    a, b = asyncio.run(go())
+    g.CACHE.clear()
+    assert seen == [b"\xab\xcd" + q[2:]]          # our number, and the second one came from the cache
+    assert a[:2] == q[:2] and a.endswith(b"TRUE") and b[:2] == b"\x99\x99" and b.endswith(b"TRUE")
+
+
+def test_the_page_runs_only_its_own_script():
+    import base64
+    import hashlib
+
+    from nikatel.services import gamedns
+
+    page = gamedns.page_bytes()
+    policy = g.page_policy(page)
+    body = page.split(b"<script>")[1].split(b"</script>")[0]
+    assert page.count(b"<script") == 1 and base64.b64encode(hashlib.sha256(body).digest()).decode() in policy and "'unsafe-inline'" not in policy.split("style-src")[0]
+    assert "connect-src 'self'" in policy and "frame-ancestors 'none'" in policy and policy.endswith("\r\n") and policy.count("\r\n") == 1
+    assert b"onclick=" not in page and b"onload=" not in page          # (the rule would stop them)

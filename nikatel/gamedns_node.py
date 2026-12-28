@@ -29,6 +29,7 @@ Files:   /etc/nikatel-gdns/state.json   written by the panel (read again within 
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import ipaddress
 import json
@@ -490,12 +491,18 @@ async def _keeper() -> None:
                 CACHE.pop(k, None)
 
 
+def answers(ask: bytes, ans: bytes) -> bool:
+    """Pure: is this the answer to OUR question - the same number, the same question? Anything else is passed over (a guess sent in the name of the resolver must not end up in the cache)."""
+    q = parse_question(ask)
+    return q is not None and len(ans) >= q[3] and ans[:2] == ask[:2] and bool(ans[2] & 0x80) and ans[4:6] == b"\x00\x01" and ans[12:q[3]].lower() == ask[12:q[3]].lower()
+
+
 class _Ask(asyncio.DatagramProtocol):
-    def __init__(self, fut):
-        self.fut = fut
+    def __init__(self, fut, ask: bytes):
+        self.fut, self.ask = fut, ask
 
     def datagram_received(self, data, addr):
-        if not self.fut.done():
+        if not self.fut.done() and answers(self.ask, data):
             self.fut.set_result(data)
 
     def error_received(self, exc):
@@ -512,28 +519,29 @@ async def _forward(data: bytes) -> bytes:
         return data[:2] + hit[1][2:]
 
     loop = asyncio.get_running_loop()
+    ask = os.urandom(2) + data[2:]          # a number of our own: the customer's is known to the customer, who could race the resolver with an answer of his making (1.69.420)
 
     for up in BOOK.raw.get("upstream") or []:
         fut = loop.create_future()
 
         try:
-            tr, _ = await loop.create_datagram_endpoint(lambda fut=fut: _Ask(fut), remote_addr=(up, 53))
+            tr, _ = await loop.create_datagram_endpoint(lambda fut=fut: _Ask(fut, ask), remote_addr=(up, 53))
         except OSError:
             continue
 
         try:
-            tr.sendto(data)
+            tr.sendto(ask)
             ans = await asyncio.wait_for(fut, 2.5)
         except asyncio.TimeoutError:
             ans = b""
         finally:
             tr.close()
 
-        if len(ans) >= 12 and ans[:2] == data[:2]:
+        if ans:
             if len(CACHE) < CACHE_MAX and ans[3] & 0x0F in (0, 3):
                 CACHE[key] = (time.time() + CACHE_SECONDS, ans)
 
-            return ans
+            return data[:2] + ans[2:]
 
     return b""
 
@@ -742,6 +750,13 @@ async def _tls(r, w) -> None:
         _shut(w)
 
 
+def page_policy(page: bytes) -> str:
+    """The rule a browser holds the page to: only the script that is IN the page runs (by its hash), it talks to this server alone, and nothing is loaded but pictures (1.69.420)."""
+    own = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(x).digest()).decode() + "'" for x in re.findall(rb"<script>(.*?)</script>", page, re.DOTALL)) or "'none'"
+    return (f"Content-Security-Policy: default-src 'none'; script-src {own}; style-src 'unsafe-inline'; img-src https: data:; font-src data:; connect-src 'self'; base-uri 'none'; "
+            "form-action 'none'; frame-ancestors 'none'\r\n")
+
+
 def _answer(code: int, body: bytes, kind: str = "application/json", extra: str = "") -> bytes:
     """One whole answer of the page. (The key of a customer is in the address of his page: it is never sent on as a referrer, and the page is never shown inside another one.)"""
     text = {200: "OK", 301: "Moved Permanently", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests"}.get(code, "OK")
@@ -769,30 +784,42 @@ def _mine(c: dict, peer: str) -> dict:
     return {"ok": True, "user": user_name(c), "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
 
 
+def may_move(owner: int, c: dict) -> bool:
+    """May this customer take an address that stands with another subscription? Yes when that one's time ran out (it opens nothing any more, so it must not hold the line of who comes after: a trial that
+    ended and a new purchase on the same line), and when both are his own (the same Telegram id). Never the panel's own addresses (0). (1.69.420)"""
+    if not owner:
+        return False
+
+    other = next((x for x in BOOK.keys.values() if int(x["id"]) == int(owner)), None)
+    return other is None or not BOOK.live(owner) or bool(c.get("u") and other.get("u") == c["u"])
+
+
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:
     """The three calls of the customer's page. (Pure but for the book: the tests call it.)
     A customer registers the address he COMES from and no other one: an address typed by hand would let anybody with one key open the DNS for an address of a stranger - and then ask it, with that
     address forged, to send its answers there. An address that must be set by hand is set by the owner in the panel."""
     try:
         d = json.loads(body.decode("utf-8") or "{}") if body else {}
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return 400, {"ok": False, "error": "bad"}
 
-    c = BOOK.customer(str(d.get("key") or "")) if isinstance(d, dict) else None
+    key = str(d.get("key") or "") if isinstance(d, dict) else ""
+    c = BOOK.customer(key)
+    why = "ended" if c is None and key and key_hash(key) in BOOK.keys else "key"          # a time that ran out is said as that; a key nobody knows may be one sold a moment ago (the page asks again)
 
     if path == "/gdns/me" and method == "POST":
-        return (200, _mine(c, peer)) if c else (200, {"ok": False, "ip": peer, "error": "key"})
+        return (200, _mine(c, peer)) if c else (200, {"ok": False, "ip": peer, "error": why})
 
     if path == "/gdns/register" and method == "POST":
         if c is None:
-            return 403, {"ok": False, "ip": peer, "error": "key"}
+            return 403, {"ok": False, "ip": peer, "error": why}
 
         if not public_v4(peer):
             return 400, {"ok": False, "ip": peer, "error": "address"}
 
         owner = BOOK.allow.get(peer)
 
-        if owner is not None and owner != int(c["id"]):
+        if owner is not None and owner != int(c["id"]) and not may_move(owner, c):
             return 403, {"ok": False, "ip": peer, "error": "taken"}
 
         if peer not in BOOK.ips.get(int(c["id"]), []):
@@ -809,7 +836,7 @@ def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict
 
     if path == "/gdns/remove" and method == "POST":          # one of HIS addresses, named by him: taking away opens nothing, so the address may be another than the one he comes from
         if c is None:
-            return 403, {"ok": False, "ip": peer, "error": "key"}
+            return 403, {"ok": False, "ip": peer, "error": why}
 
         ip = str(d.get("ip") or "")
 
@@ -876,7 +903,7 @@ def page_answer(method: str, path: str, body: bytes, peer: str, secure: bool = F
             return _answer(301, b"", "text/plain", f"Location: https://{mine}{path}\r\n")
 
         page = _page()
-        return _answer(200 if page else 404, page or b"not here", "text/html" if page else "text/plain", extra)
+        return _answer(200 if page else 404, page or b"not here", "text/html" if page else "text/plain", extra + (page_policy(page) if page else ""))
 
     return _answer(404, b"not here", "text/plain", extra)
 

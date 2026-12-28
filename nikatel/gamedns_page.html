@@ -196,7 +196,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
 
-  var WHY = {key: "این لینک معتبر نیست یا اشتراک تمام شده است.", address: "این آی‌پی درست نیست.", taken: "این آی‌پی برای اشتراک دیگری ثبت شده است.", slow: "چند لحظه صبر کنید و دوباره بزنید.", often: "امروز آی‌پی این اشتراک بارها عوض شده است. فردا دوباره امتحان کنید یا به پشتیبانی پیام بدهید.", bad: "درخواست درست نبود."};
+  var WHY = {key: "این لینک معتبر نیست.", ended: "زمان این اشتراک تمام شده است. آن را در ربات تمدید کنید و همین لینک را دوباره باز کنید.", address: "این آی‌پی درست نیست.", taken: "این آی‌پی برای اشتراک دیگری ثبت شده است.", slow: "چند لحظه صبر کنید و دوباره بزنید.", often: "امروز آی‌پی این اشتراک بارها عوض شده است. فردا دوباره امتحان کنید یا به پشتیبانی پیام بدهید.", bad: "درخواست درست نبود."};
 
   var shown = false;
 
@@ -239,7 +239,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
     if (!d.ok) {
       state("bad", WHY[d.error] || "خطا");
-      $("reg").disabled = d.error === "key";
+      $("reg").disabled = d.error === "key" || d.error === "ended";
       return;
     }
 
@@ -335,7 +335,18 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
   $("reg").onclick = register;
 
   if (!key) { state("bad", "این صفحه را با لینک شخصی خودتان باز کنید."); $("ip").textContent = "—"; return; }
-  call("/gdns/me", {key: key}).then(draw, fail);
+
+  function open(n) {          // a subscription bought a moment ago reaches this server within a minute: a link it does not know yet is asked for again before it is called wrong
+    call("/gdns/me", {key: key}).then(function (d) {
+      if (d.ok || d.error !== "key" || n >= 18) return draw(d);
+      $("ip").textContent = d.ip || "—";
+      $("reg").disabled = true;
+      state("warn", "اشتراک شما در حال آماده شدن است؛ تا یک دقیقه صبر کنید…");
+      setTimeout(function () { open(n + 1); }, 5000);
+    }).catch(fail);
+  }
+
+  open(0);
 })();
 </script>
 </body>
