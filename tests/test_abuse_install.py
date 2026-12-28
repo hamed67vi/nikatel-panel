@@ -95,3 +95,12 @@ def test_what_the_install_failed_with_is_in_the_log_not_in_a_toast(client, monke
     assert "abuse" not in client.get(f"/api/servers/{ids['fi-ab']}").json()["extra"]                                          # (nothing is written down as installed)
     assert client.post(f"/api/servers/{ids['ir-ab']}/abuse", json={"action": "install", "stream": True}).status_code == 400        # never on an Iran server, said at once
     assert client.post(f"/api/servers/{ids['fi-ab']}/abuse", json={"action": "update", "stream": True}).status_code == 400
+
+
+def test_the_install_closes_outbound_mail_port_25_in_the_custom_chain_and_keeps_it_over_a_reboot():
+    s = render_action("abuse_install", PARAMS)
+    rule = "iptables -A abuse-defender-custom -p tcp --dport 25 -j REJECT --reject-with tcp-reset"
+    assert s.count(rule) == 1
+    assert s.index('iptables -N "$c"') < s.index(rule) < s.index('iptables -I OUTPUT 1 -j "$c"')                 # after the chains are made anew (an earlier install is flushed first), before they are hooked into OUTPUT
+    assert "grep -E '^-A abuse-defender'" in s                                                                       # the save keeps every abuse chain, the custom one with it
+    assert "--dport 465" not in s and "--dport 587" not in s                                                          # the ports of mail apps are not touched

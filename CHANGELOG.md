@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.69.417 - The Abuse rules also close outbound mail on port 25 on every exit, a new server with them
+
+> به زبان ساده: از این نسخه وقتی panel قانون‌های ضد abuse را روی یک سرور خارج نصب می‌کند (چه با دکمه و چه خودکار برای سرور جدید)، راه فرستادن spam یعنی port 25 هم بسته می‌شود تا شرکت سرور به خاطر spam اخطار ندهد. برنامه‌های ایمیل معمولی کار خودشان را می‌کنند.
+> In short: `abuse_install` adds one REJECT of outbound tcp 25 to the chain `abuse-defender-custom`.
+
+The owner, 2026-12-28: "check all our servers for security, and that we get no abuse, and that a server added later gets all of it by itself". Found in the read: the exits' Xray core blocks BitTorrent and private ranges but not port 25 (the Iran-exit core does); the chain `abuse-defender-custom` was made by the install and left empty. The rule was put on the twenty exits by hand the same day (his yes); this makes the install do it, so the Doctor's `hardening` job gives it to a new server and a reinstall does not lose it.
+
+- `ssh.ACTIONS["abuse_install"]`: `iptables -A abuse-defender-custom -p tcp --dport 25 -j REJECT --reject-with tcp-reset`, after the chains are made and before they are hooked into OUTPUT. The whitelist chain is read first, so the panel's own servers are not affected; 465 / 587 / 993 stay open. The nightly save already keeps every `abuse-defender*` chain.
+
+Tested: `tests/test_abuse_install.py`.
+
 ## 1.69.416 - The window of a tunnel shows what matters, and the rest only when it is wrong
 
 > به زبان ساده: پنجرهٔ هر tunnel از نو چیده شد. بالا چهار عدد اصلی هست (پینگ، loss، کیفیت و وضع کاربرها)، زیرش پهنای باند، پایداری، و آدرس دو سرور با پورت‌ها. اطلاعات اضافی دیگر نشان داده نمی‌شود؛ فقط وقتی چیزی خراب باشد ردیف همان مشکل ظاهر می‌شود. روشن کردن Trident به منوی سه‌نقطه رفت.

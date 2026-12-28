@@ -2979,6 +2979,7 @@ for ip in $(awk '/^nameserver/{print $2}' /etc/resolv.conf 2>/dev/null | grep -E
 gw=$(ip route show default 2>/dev/null | awk '/default/{print $3; exit}')
 [ -n "$gw" ] && iptables -A abuse-defender-whitelist -d "$gw" -j ACCEPT
 iptables -A abuse-defender-whitelist -d 169.254.169.254 -j ACCEPT
+iptables -A abuse-defender-custom -p tcp --dport 25 -j REJECT --reject-with tcp-reset          # (1.69.417) mail sent straight to port 25 is how an exit is used for spam, and the abuse letters follow; mail apps use 465 / 587 / 993, which stay open. The panel's own servers are allowed before this chain is read
 { echo '*filter'; echo '-F abuse-defender'; tr -d '\r ' < "$tmp" | grep -E '^[0-9]+(\.[0-9]+){3}(/[0-9]+)?$' | awk '{print "-A abuse-defender -d " $0 " -j DROP"}'; echo 'COMMIT'; } | iptables-restore --noflush
 rm -f "$tmp"
 for c in abuse-defender abuse-defender-custom abuse-defender-whitelist; do
