@@ -142,7 +142,7 @@ def _tell(level: str, text: str, ref: str) -> None:
         emit(db, level, "servers", text, ref)
 
     try:
-        telegram.send_text(text)
+        telegram.notice(text)          # (1.69.429: it was looked after; the Log has it)
     except Exception:
         log.warning("detour notice not sent", exc_info=True)
 

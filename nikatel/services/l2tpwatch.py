@@ -23,7 +23,7 @@ from ..db import session
 from ..log import get_logger
 from ..models import Tunnel, is_protected
 from ..ssh import SSHError, run_action, run_script
-from . import alerts, l2tp, license
+from . import alerts, l2tp, license, needfa, telegram
 from . import settings as st
 from .events import emit
 
@@ -349,7 +349,7 @@ def run() -> None:
             emit(db, "bad" if say == "down" else "info", "l2tp", words.replace("\n", " "), "l2tp.down")
 
         try:
-            alerts._deliver("bad" if say == "down" else "ok", words)
+            alerts._deliver("bad" if say == "down" else "ok", needfa.l2tp(say == "down", now - int((down or {}).get("since") or now)) if telegram.quiet() else words)
         except Exception:          # (a problem with Telegram must never stop the watch)
             log.warning("l2tp watch: the message to the owner was not queued", exc_info=True)
 

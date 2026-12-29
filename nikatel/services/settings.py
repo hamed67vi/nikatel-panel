@@ -14,7 +14,7 @@ from ..db import engine, generation, session
 from ..models import Setting
 
 DEFAULTS: dict[str, dict[str, Any]] = {
-    "telegram": {"enabled": False, "token": "", "chat_id": "", "thread_id": 0},
+    "telegram": {"enabled": False, "token": "", "chat_id": "", "thread_id": 0, "quiet": True},          # quiet (1.69.429): only what needs the owner goes to Telegram, short and in Persian (services/telegram.py quiet)
     # down_seconds / up_seconds: how long a thing must stay bad / good (as its checker confirmed it) before one DOWN / UP message (services/alerts.py); the older rules (failed checks in a row, minutes, stable seconds) became these two - see _alerts_today
     "alerts": {"down_seconds": 10, "up_seconds": 15, "remind_hours": 0, "flap_max": 3, "flap_quiet_hours": 6, "muted": [],
                "down_seconds_by_kind": {"config": 300, "tunnel": 60, "server": 90, "node": 120}},          # (1.69.273: a blip is not told - each kind waits at least this long before its DOWN goes out; the base down_seconds is the floor)

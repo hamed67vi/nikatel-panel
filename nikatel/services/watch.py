@@ -432,7 +432,7 @@ def _told(s: dict, ev: dict, views: dict) -> None:
         try:
             from . import telegram
 
-            telegram.send_text(text)
+            telegram.notice(text)          # (1.69.429: it was looked after; the Log has it)
         except Exception:
             log.warning("watch notice not sent", exc_info=True)
     elif kind == "switched":

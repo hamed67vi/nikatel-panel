@@ -35,7 +35,7 @@ from ..db import session
 from ..log import get_logger
 from ..models import Config, Panel, Server, Tunnel, is_protected
 from ..ssh import Node, SSHError, push_probe
-from . import arvan, autopilot, dnsprov, folders, telegram
+from . import arvan, autopilot, dnsprov, folders, needfa, telegram
 from . import settings as st
 from .events import emit
 
@@ -981,9 +981,28 @@ def state() -> dict:
             "dns_log": list(reversed(s["dns_log"]))[:50]}
 
 
+def _need_of(text: str) -> str:
+    """Pure (1.69.429): the short Persian line (services/needfa.py) of a notice that needs the owner, "" for one that does not - an Iran server that is off with no room for its tunnels, configs that are still down after
+    a move and the Doctor's second look, a move the Doctor could not finish ("⚠ Doctor: <server> …"). The moves it finished ("✅ …", "🔶 …") need nothing from him."""
+    import re
+
+    m = re.match(r"⚠ Iran server (\S+) .*no healthy Iran server can carry its (\d+) tunnel", text)
+
+    if m:
+        return needfa.no_room(m.group(1), int(m.group(2)))
+
+    m = re.match(r"⚠ After the move of (\S+) → .*?still down: (.+?)\. Look at them", text)
+
+    if m:
+        return needfa.after_move(m.group(1), len([x for x in m.group(2).split(",") if x.strip()]))
+
+    m = re.match(r"⚠ Doctor: ([^\s:(]+)", text)
+    return needfa.move_trouble(m.group(1)) if m else ""
+
+
 def _notice(text: str) -> None:
     try:
-        telegram.send_text(text)
+        telegram.notice(text, _need_of(text))
     except Exception:   # a Telegram problem must never stop a failover
         log.warning("failover notice not sent", exc_info=True)
 

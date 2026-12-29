@@ -133,6 +133,42 @@ def ready() -> bool:
     return _conf(True) is not None
 
 
+NEED_REPEAT = 1800          # the same short line is not sent twice inside this many seconds (a job that looks again every few minutes says the same thing again)
+_SAID: dict[str, float] = {}
+
+
+def quiet() -> bool:
+    """(1.69.429) «Only what needs me»: the switch of the Telegram box, on unless it was switched off. On: a message of a job goes to Telegram only when the thing needs the owner, as one short Persian line
+    (services/needfa.py); what the panel looked after by itself - the users of a cut tunnel carried on by its far standby and back, a detour, a move by the Doctor - is in the Log only. Off: every message, whole, as before."""
+    return st.get("telegram").get("quiet") is not False
+
+
+def notice(text: str, need: str = "", again: int = NEED_REPEAT) -> tuple[bool, str]:
+    """A message of a job about something that happened. `text`: the whole story (the job writes it to the Log itself). `need`: the short Persian line for the owner when the thing needs HIM, "" when it does not.
+    Quiet (see `quiet`): only `need` is sent - not twice inside `again` seconds - and nothing at all without one. Not quiet: `text`, as before 1.69.429. The daily report, the backups, the code of a password
+    reset and the test message do not come through here: they are always sent."""
+    if not quiet():
+        return send_text(text) if text else (False, "nothing to send")
+
+    if not need:
+        return False, "not sent: it needs nothing from the owner (it is in the Log)"
+
+    now = time.time()
+
+    if need in _SAID and now - _SAID[need] < again:
+        return False, "not sent: the same line was sent a short while ago"
+
+    ok, why = send_text(need)
+
+    if ok:
+        _SAID[need] = now
+
+        for k in [k for k, at in _SAID.items() if now - at > 86400]:
+            del _SAID[k]
+
+    return ok, why
+
+
 def send_text(text: str, require_enabled: bool = True) -> tuple[bool, str]:
     conf = _conf(require_enabled)
 

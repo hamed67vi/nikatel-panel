@@ -23,6 +23,7 @@ from sqlalchemy import select
 from ..db import session
 from ..log import get_logger
 from ..models import AlertState, Config, Maintenance, Panel, Server, Tunnel
+from . import needfa
 from . import settings as st
 from . import telegram as tgm
 from .events import emit
@@ -485,6 +486,8 @@ def run(now: int | None = None) -> None:
     ups: dict[str, list[tuple[str, str, str]]] = {}            # kind -> [(name, label, how long it was down)]
     remind_msgs: list[str] = []
     flap_msgs: list[str] = []
+    remind_fa: list[tuple[str, str, int]] = []          # (1.69.429) the same, for the short Persian lines: (kind, name, seconds / outages)
+    flap_fa: list[tuple[str, str, int]] = []
     quiet_for = _dur(rules.flap_quiet)
 
     with session() as db:
@@ -564,8 +567,10 @@ def run(now: int | None = None) -> None:
                 downs.setdefault(kind, []).append((name, label, why))
             elif verdict == "remind":
                 remind_msgs.append(f"• {label} — still {WORDS[kind]} for {_dur(now - a.bad_since)}")
+                remind_fa.append((kind, name, now - a.bad_since))
             elif verdict == "flapping":
                 flap_msgs.append(f"• {label} — {a.flips} outages in the last hour; quiet about it for {quiet_for}")
+                flap_fa.append((kind, name, int(a.flips or 0)))
             else:
                 ups.setdefault(kind, []).append((name, label, _dur(a.good_since - a.bad_since)))
 
@@ -607,6 +612,25 @@ def run(now: int | None = None) -> None:
                     say(verdict, a, "node", f"{p.name}/{n.get('name', '')}", f"node {n.get('name', '')} of {p.name}", why)
 
     # the states are saved; the messages go out after the database is let go (a slow Telegram must not hold a connection)
+    if tgm.quiet():          # (1.69.429, the owner: "only what I must act on … short, in Persian, like «the server went off»") servers, panels, nodes and configs; a tunnel is the Doctor's work and stays in the Log
+        keep = needfa.NEED_KINDS
+        d, u = {k: v for k, v in downs.items() if k in keep}, {k: v for k, v in ups.items() if k in keep}
+        f, r = [x for x in flap_fa if x[0] in keep], [x for x in remind_fa if x[0] in keep]
+
+        if d:
+            _deliver("bad", needfa.down(d, group_min))
+
+        if f:
+            _deliver("warn", needfa.flapping(f))
+
+        if r:
+            _deliver("warn", needfa.still(r))
+
+        if u:
+            _deliver("ok", needfa.up(u, group_min))
+
+        return
+
     if downs:
         _deliver("bad", f"🔴 DOWN ({sum(len(v) for v in downs.values())})\n" + "\n".join(down_lines(downs)))
 

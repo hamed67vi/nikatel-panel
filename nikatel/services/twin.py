@@ -255,7 +255,7 @@ def _tell(level: str, text: str, ref: str) -> None:
     try:
         from . import telegram
 
-        telegram.send_text(text)
+        telegram.notice(text)          # (1.69.429: it was looked after; the Log has it)
     except Exception:
         log.warning("twin notice not sent", exc_info=True)
 

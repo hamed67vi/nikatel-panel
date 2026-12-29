@@ -102,5 +102,5 @@ def test_another_topic_starts_clean(client, monkeypatch):
 
 def test_the_settings_form_has_the_field_and_sends_it_as_a_number():
     app = (WEB / "app.js").read_text(encoding="utf-8")
-    assert 'abF("Topic id"' in app and 'name="thread_id"' in app and 'formJson(e, ["thread_id"], ["enabled"])' in app
+    assert 'abF("Topic id"' in app and 'name="thread_id"' in app and 'formJson(e, ["thread_id"], ["enabled", "quiet"])' in app          # (1.69.429: the switch «Only what needs me» is sent with it)
     assert 'abF("Chat id"' in app and 'abF("Bot token"' in app

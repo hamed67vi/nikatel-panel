@@ -448,6 +448,14 @@ def _go(aid: int, s: dict, t: dict, why: str, names: list[dict], left: list[dict
 
     tail = " Its address must be changed: the tag «Change IP» is on its card (Servers → Replace server gives it a new machine; the names follow by themselves)." if why == "filtered" else ""
 
+    if why == "filtered":          # (1.69.429) that needs the owner: Telegram is told (once in twelve hours for a server; a server that is off is told by the alerts themselves)
+        try:
+            from . import needfa, telegram
+
+            telegram.notice(f"Stand-in: the address of {s['name']} is filtered in Iran - it needs a new IP (the tag «Change IP» is on its card).", needfa.change_ip(s["name"]), again=43200)
+        except Exception:
+            log.warning("stand-in: the notice was not sent", exc_info=True)
+
     with session() as db:
         if done:
             emit(db, "warn", "servers", f"Stand-in: {s['name']} {cause}; the names of its direct configs ({', '.join(r['fqdn'] for r in done)}) point at {t['name']} until it is fine again. The users "

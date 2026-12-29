@@ -27,4 +27,4 @@ def test_the_outages_still_go_out():
     f = (SRC / "failover.py").read_text(encoding="utf-8")
     o = (SRC / "outbound.py").read_text(encoding="utf-8")
     assert '_notice(f"⚠ Iran server {name} {lead}' in f and '_notice(f"🔶 Iran server {name} {lead}' in f          # (the Iran server that is off and the move the Doctor made)
-    assert '_tell(("✅ " if active else "🔴 ") + f"Outbound relay on {name} {say}")' in o and 'telegram.send_text({"ok": "✅ ", "degraded": "⚠ ", "down": "🔴 "}[new]' in o
+    assert '_tell(("✅ " if active else "🔴 ") + f"Outbound relay on {name} {say}", needfa.relay(name, bool(active)))' in o and 'telegram.notice({"ok": "✅ ", "degraded": "⚠ ", "down": "🔴 "}[new]' in o          # (1.69.429: with the short Persian line of each)

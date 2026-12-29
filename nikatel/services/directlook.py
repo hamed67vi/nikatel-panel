@@ -312,6 +312,15 @@ def _say(name: str, was: str, level: str, found: list[dict], asked: int) -> None
     if level == was:
         return
 
+    if level == "bad" or (level == "ok" and was == "bad"):          # (1.69.429) the address must be changed / is fine again: that needs the owner, so Telegram is told (once in twelve hours for a server)
+        try:
+            from . import needfa, telegram
+
+            telegram.notice(f"Direct look: {name} needs a new IP - its own address fails from Iran (the tag «Change IP» is on its card)." if level == "bad" else f"Direct look: the address of {name} is fine from Iran again.",
+                            needfa.change_ip(name) if level == "bad" else needfa.ip_fine(name), again=43200)
+        except Exception:          # (a problem with Telegram must never stop the look)
+            log.warning("direct look: the notice was not sent", exc_info=True)
+
     with session() as db:
         if level == "ok":
             emit(db, "ok", "servers", f"Direct look: the address of {name} is fine from every Iranian network that was asked again.", name)

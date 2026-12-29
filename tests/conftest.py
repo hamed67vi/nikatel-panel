@@ -127,6 +127,16 @@ def _no_kind_times_in_the_alert_timing_tests(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _whole_messages_in_the_older_tests(request, monkeypatch):
+    """(1.69.429) «Only what needs me» is on by default: Telegram gets short Persian lines, and nothing about what the panel looked after by itself. The older tests read the whole English messages, so they run
+    with the switch off; tests/test_quiet_notices.py is about the switch."""
+    if request.module.__name__.rsplit(".", 1)[-1] != "test_quiet_notices":
+        from nikatel.services import settings as _st
+
+        monkeypatch.setitem(_st.DEFAULTS["telegram"], "quiet", False)
+
+
+@pytest.fixture(autouse=True)
 def _no_quick_look_of_the_network(monkeypatch):
     """(1.69.292) The first tunnel of an Iran server that is down earns the server a quick look at its own network (services/netwatch.py quick_look): that needs SSH - a test gets an answer that is an error, the
     tests that are about the look put their own in place."""

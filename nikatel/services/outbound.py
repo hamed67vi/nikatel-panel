@@ -46,6 +46,7 @@ from . import (
     folders,
     gateway,
     license,
+    needfa,
     panels,
     telegram,
 )
@@ -979,9 +980,9 @@ def _quiet(text: str) -> None:
     log.info("outbound switch (not sent to Telegram): %s", text[:200])
 
 
-def _tell(text: str) -> None:
+def _tell(text: str, need: str = "") -> None:
     try:
-        telegram.send_text(text)
+        telegram.notice(text, need)
     except Exception:  # a Telegram problem must never stop the switch
         log.warning("outbound notice not sent", exc_info=True)
 
@@ -1143,7 +1144,7 @@ def _check_hubs(s: dict, now: int) -> None:
             with session() as db:
                 emit(db, "ok" if active else "bad", "outbound", f"Relay on {name} {say}", name)
 
-            _tell(("✅ " if active else "🔴 ") + f"Outbound relay on {name} {say}")
+            _tell(("✅ " if active else "🔴 ") + f"Outbound relay on {name} {say}", needfa.relay(name, bool(active)))
 
 
 def _say_change(name: str, old: str, new: str, sm: dict) -> None:
@@ -1154,6 +1155,6 @@ def _say_change(name: str, old: str, new: str, sm: dict) -> None:
         emit(db, {"ok": "ok", "degraded": "warn", "down": "bad"}[new], "outbound", f"Outbound on {name}: {say}", name)
 
     try:
-        telegram.send_text({"ok": "✅ ", "degraded": "⚠ ", "down": "🔴 "}[new] + f"Outbound on {name}: {say}")
+        telegram.notice({"ok": "✅ ", "degraded": "⚠ ", "down": "🔴 "}[new] + f"Outbound on {name}: {say}", needfa.outbound(name, old, new))
     except Exception:  # a Telegram problem must never stop the check
         log.warning("outbound notice not sent", exc_info=True)

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.69.429 - Telegram gets only what needs you, as short Persian lines
+
+> به زبان ساده: از این نسخه panel فقط چیزهایی را به Telegram می‌فرستد که خود شما باید برایش کاری بکنید: سروری که خاموش شده، آی‌پی که باید عوض شود، پنل، نود یا کانفیگی که قطع است، سروری که پر شده. هر پیام یک خط کوتاه فارسی است، مثل «🔴 سرور X خاموش شد». کارهایی که panel خودش انجام داده، مثل بردن کاربرهای یک تونل قطع‌شده روی تونل کمکی و برگرداندن آن‌ها، دیگر به Telegram نمی‌آید و در Log می‌ماند. کلیدش در Settings، جعبه‌ی Telegram است: «Only what needs me». اگر خاموشش کنید همه‌ی پیام‌ها مثل قبل، کامل و انگلیسی، می‌آیند.
+> In short: a job's message reaches Telegram only when the thing needs the owner, as one short Persian line; what the panel looked after by itself stays in the Log. A switch in the Telegram box, on by default.
+
+The owner, 2026-12-29, a picture of the alerts chat (eight long "Far standby: … is cut … its users are carried on …" / "… are on their own tunnel again" messages in fifteen minutes): "look at this list - it is not clear at all, I
+do not understand what it is, far too many messages come. I want only the parts that are needed to be sent to me: not that the way of something was changed, but the things I must act on, like changing an IP, or a server that
+goes off - not all this text. And in short messages, in Persian, like «the server went off»". Counted on his panel: about 760 messages in three days, 713 of them about something the panel had already looked after by itself
+(636 far standby, 62 detour, 15 twin).
+
+- `services/telegram.py`: `quiet()` (the field `quiet` of the Telegram settings, on by default) and `notice(text, need, again)`, the one door of the jobs. Quiet: only `need` - the short Persian line - is sent, not twice inside
+  `again` seconds (half an hour; twelve hours for «Change IP»), and nothing without one. Not quiet: `text`, as before. The daily report, the backups, the code of a password reset and the test message are always sent.
+- `services/needfa.py` (new, pure): the lines. «🔴 سرور X خاموش شد» / «🟢 سرور X روشن شد», a panel, a node, a config; several of a kind at the same moment are one line; a reminder and a thing that keeps flapping; «Change IP»; a
+  server that is full; L2TP; the outbound and its relay; an Iran server that is off with no room for its tunnels; a move the Doctor could not finish; a PasarGuard night that needs him.
+- `services/alerts.py`: while quiet the DOWN / UP of servers, panels, nodes and configs go out as those lines. A tunnel is not told: the Doctor repairs or moves it, and a config that stays cut behind it is told.
+- Not told any more while quiet (the Log has every one, as before): far standby (carried on / back), detour, twin, the watchdog's takeover, the steps of the speed cap, an outbound with fewer exits than all, the moves the Doctor
+  finished, a PasarGuard night that needs nothing.
+- New in Telegram: «Change IP». `directlook._say` (the address fails from Iran: begins / is fine again) and `standin` (the address is filtered) only wrote the Log and put the tag on the card; they tell Telegram now.
+- `api/alerts.py`: `quiet` in `PUT /api/settings/telegram` (left out = keep). Web: the switch «Only what needs me (short, Persian)» in the Telegram box (Settings → Api & Key).
+- `POST /api/settings/backup/part/{part}` takes `topic` (+ `topic_name`): the id of a topic that is there already, so every part of the backup can go to ONE «backups» topic. Found the same day: the hourly files of the panel
+  and of the bot database landed in the topics of the users and of the nodes (old topic ids in the settings); there was no way to point a part at a topic, only to make a new one.
+- Tests: `tests/test_quiet_notices.py`; the older tests read the whole English messages and run with the switch off (`tests/conftest.py`).
+
 ## 1.69.428 - The AI sites are asked through the AI configs every three hours, and a route that is refused is told
 
 > به زبان ساده: از این نسخه panel هر سه ساعت خودش از راه config های AI سراغ ChatGPT، Claude، Grok، Gemini، Antigravity، Copilot، Perplexity، Cursor و بقیه می‌رود. اگر یکی از آن‌ها آن مسیر را قبول نکند و بار دوم هم همین را بگوید، برای شما پیام می‌آید که کدام سایت، روی کدام config، و اینکه با فرستادن آن سایت از خروجی تمیز درست می‌شود یا آدرس تازه لازم دارد. وقتی دوباره درست شد هم خبر می‌دهد.

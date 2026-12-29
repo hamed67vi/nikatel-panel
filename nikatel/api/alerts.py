@@ -24,6 +24,7 @@ class TelegramIn(BaseModel):
     enabled: bool = False
     token: str = ""          # empty keeps the stored one
     chat_id: str = ""
+    quiet: bool | None = None          # (1.69.429) only what needs the owner, short and in Persian; left out = keep the stored one
     thread_id: int | None = Field(None, ge=0, le=2**31 - 1)          # the topic of the group the alerts and reports go to: 0 = the main page; left out = keep the stored one (a screen that does not know the field must not wipe it)
 
 
@@ -44,7 +45,7 @@ def telegram_put(body: TelegramIn):
 
     old = st.get("telegram")
     thread = int(old.get("thread_id") or 0) if body.thread_id is None else body.thread_id
-    st.put("telegram", {"enabled": body.enabled, "token": body.token, "chat_id": body.chat_id, "thread_id": thread})
+    st.put("telegram", {"enabled": body.enabled, "token": body.token, "chat_id": body.chat_id, "thread_id": thread, **({} if body.quiet is None else {"quiet": bool(body.quiet)})})
 
     if (body.token and body.token != old.get("token")) or body.chat_id != old.get("chat_id") or thread != int(old.get("thread_id") or 0):          # (another bot, chat or topic: what the old ones were answered says nothing about these)
         tg_state.forget()
@@ -247,6 +248,8 @@ class PartIn(BaseModel):
     enabled: bool | None = None
     every_minutes: int | None = Field(None, ge=0, le=1440)          # a part with a schedule of its own (L2TP): 0 = with the daily backup, else every N minutes (15 or more)
     send: bool | None = None                                         # that part: does each file go to Telegram
+    topic: int | None = Field(None, ge=0, le=2**31 - 1)          # (1.69.429) the id of a topic that EXISTS in the group: the files of this part go there (0 = the main page); several parts may share one topic
+    topic_name: str | None = Field(None, max_length=60)
 
 
 def _part(part: str) -> str:
@@ -276,6 +279,9 @@ def backup_part(part: str, body: PartIn):
 
     if body.send is not None:
         cur["send"] = body.send
+
+    if body.topic is not None:          # (1.69.429) the owner, 2026-12-29: the files of the panel landed in the topics of other things - every part can be pointed at ONE «backups» topic that is there already
+        cur["topic"], cur["topic_name"] = body.topic, (body.topic_name or "").strip()
 
     parts = st.get("backup").get("parts") or {}
     parts[part] = cur

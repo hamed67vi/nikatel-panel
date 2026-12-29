@@ -173,7 +173,7 @@ def _after_restart(s: dict, now: float | None = None) -> int | None:
         with session() as db:
             emit(db, "warn", "panels", "Nightly PasarGuard update: " + text[:600], "auto")
 
-        telegram.send_text(f"PasarGuard nightly update - {last.get('day') or '?'}\n{text}\nThe whole story: Tunnel Doctor → history, action #{aid0}")
+        telegram.notice(f"PasarGuard nightly update - {last.get('day') or '?'}\n{text}\nThe whole story: Tunnel Doctor → history, action #{aid0}")
         return None
 
     if open_:
@@ -891,7 +891,9 @@ def _end(aid: int, got: dict, text: str | None, ok: bool) -> None:
     with session() as db:
         emit(db, "bad" if got["needs"] else "warn" if got["back"] or not ok else "info", "panels", "Nightly PasarGuard update: " + text[:600], "auto")
 
-    sent, why = telegram.send_text(message(got))
+    from . import needfa
+
+    sent, why = telegram.notice(message(got), needfa.pg_night(len(got["needs"])) if got["needs"] else "")
 
     if not sent:
         log.info("nightly summary not sent to Telegram: %s", why)

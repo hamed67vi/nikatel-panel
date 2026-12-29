@@ -29,8 +29,8 @@ from ..db import session
 from ..log import get_logger
 from ..models import Server, ServerSample, Tunnel
 from ..ssh import Node, SSHError, run_action, run_script
+from . import needfa, telegram
 from . import settings as st
-from . import telegram
 from .events import emit
 
 log = get_logger("speedcap")
@@ -171,12 +171,12 @@ def _look(row: dict) -> dict | None:
     return {"rules": int(m.group(1)), "rate": int(m.group(2)), "jumps": int(m.group(3)), "dropped": int(m.group(4))} if m else None
 
 
-def _tell(level: str, text: str, ref: str) -> None:
+def _tell(level: str, text: str, ref: str, need: str = "") -> None:
     with session() as db:
         emit(db, level, "servers", text, ref)
 
     try:
-        telegram.send_text(text)
+        telegram.notice(text, need)
     except Exception:
         log.warning("speedcap notice not sent", exc_info=True)
 
@@ -233,7 +233,7 @@ def _one(row: dict, s: dict, c: dict, cpus: list[tuple], now: int) -> dict:
 
             if was == 0:
                 _tell("warn", f"Speed cap: {name} is full ({s.get('cpu', '?')} % CPU in its last looks) - every connection of a user on it is held to {mbps} Mb/s now (step {want} of {n}). Nobody is cut: chat, the web and "
-                              f"a video in normal quality stay under it, a download slows down. It is taken off by itself once the server has been calm for ten minutes.", name)
+                              f"a video in normal quality stay under it, a download slows down. It is taken off by itself once the server has been calm for ten minutes.", name, needfa.server_full(name, s.get("cpu")))
             elif want > was:
                 _tell("warn", f"Speed cap: {name} is still full ({s.get('cpu', '?')} % CPU) - a connection is held to {mbps} Mb/s now (step {want} of {n}).", name)
             else:
@@ -267,7 +267,7 @@ def _watch(row: dict, key: str, c: dict, cpus: list[tuple]) -> None:
 
     if was == 0 and int(s.get("level") or 0) == 1:
         _tell("warn", f"Speed cap (switched OFF, nothing is limited): {row['name']} is full - {s.get('cpu', '?')} % CPU in its last looks, with its users on it. The cap acts only on your word: switched on, it would "
-                      f"hold every connection on a full server to {c['levels'][0]} Mb/s until the server is calm.", row["name"])
+                      f"hold every connection on a full server to {c['levels'][0]} Mb/s until the server is calm.", row["name"], needfa.server_full(row["name"], s.get("cpu")))
 
 
 # ------------------------------------------------------------------ the job
