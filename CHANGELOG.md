@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.69.432 - The bars of the Bandwidth column are taller and have a shine
+
+> به زبان ساده: نوارهای ستون Bandwidth در فهرست tunnel ها دو برابر بلندتر شدند، یک خط براق روی آن‌ها هست و مصرف کم دیگر یک نقطهٔ ریز نیست. رنگ‌ها همان است.
+> In short: only the look of the bar changed (`web/lab.css`); the numbers, the colours and the height of the rows are the same.
+
+The owner, 2026-12-29, with a picture of the column: "make the bars more professional and more beautiful; the bar became small - a proper bar with a shine in it, not crowded, and do not change the colour".
+
+- `web/lab.css`: `.bwm-bar` is 10 px high (it was 5) with a shallow groove; its fill keeps `--acc-2` (red and amber for a problem, as before) and gets a thin highlight along the top, a little depth below and a faint glow of its own colour. No animation. A use under about 9 % is drawn as a short pill of 14 px, so the bar alone does not tell 1 % from 8 %: the numbers under it do. An empty bar stays empty.
+- Tests: `tests/test_bw_bar_for_every_tunnel.py` holds the height, the short pill and the unchanged colours.
+
 ## 1.69.431 - A new server that Docker refuses still becomes a node: Docker from the system's packages, the image from another node
 
 > به زبان ساده: بعضی سرورهای تازه را خود Docker راه نمی‌دهد (جواب 403) و Replace server با خطای «Failed to install Docker» می‌ایستاد. حالا پنل قبل از نصب نگاه می‌کند؛ اگر Docker آن سرور را رد کند، Docker را از بسته‌های خود Ubuntu نصب می‌کند و image نود را از یکی از سرورهای دیگر خودتان می‌آورد، بعد نصب را ادامه می‌دهد.

@@ -33,3 +33,11 @@ def test_the_list_is_live_while_it_is_open():
 def test_the_css_hides_an_empty_word_and_styles_the_users_number():
     css = (WEB / "lab.css").read_text(encoding="utf-8")
     assert "html body #page .tun-tbl .bwm-t small:empty { display: none; }" in css and "html body #page .tun-tbl .bwm-t .bwm-u {" in css
+
+
+def test_the_bar_is_a_tall_pill_with_a_shine_in_the_same_colours():
+    """1.69.432 - the owner, 2026-12-29: "the bar became small - a proper bar with a shine in it, and do not change the colour"."""
+    css = (Path(__file__).resolve().parent.parent / "nikatel" / "web" / "lab.css").read_text(encoding="utf-8")
+    assert "html body #page .tun-tbl .bwm-bar { display: block; height: 10px;" in css and ".tun-tbl .bwm-bar { height: 5px; }" not in css
+    assert ".bwm-bar u { --bar: var(--acc-2, #6ea8ff);" in css and ".bwm.slow .bwm-bar u { --bar: var(--bad, #ff6b8b); }" in css and ".bwm.full .bwm-bar u { --bar: var(--warn, #ffc44d); }" in css
+    assert '.bwm-bar u:not([style="width:0%"]) { min-width: 14px; }' in css and '.bwm-bar u:not([style="width:0%"])::before' in css          # (an empty bar gets neither)
