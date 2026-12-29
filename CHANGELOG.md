@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.428 - The AI sites are asked through the AI configs every three hours, and a route that is refused is told
+
+> به زبان ساده: از این نسخه panel هر سه ساعت خودش از راه config های AI سراغ ChatGPT، Claude، Grok، Gemini، Antigravity، Copilot، Perplexity، Cursor و بقیه می‌رود. اگر یکی از آن‌ها آن مسیر را قبول نکند و بار دوم هم همین را بگوید، برای شما پیام می‌آید که کدام سایت، روی کدام config، و اینکه با فرستادن آن سایت از خروجی تمیز درست می‌شود یا آدرس تازه لازم دارد. وقتی دوباره درست شد هم خبر می‌دهد.
+> In short: the new job `aiwatch` asks twenty-two AI sites through each AI config from the probe, believes a refusal after the second one, and tells the owner once a day with what to do; it changes nothing by itself.
+
+The owner, 2026-12-29, after a customer could open Gemini but not Antigravity through an AI config: "build a lasting check of these routes - Grok, ChatGPT, Claude, Gemini, all of them - so that no AI gives us trouble; it must run by itself, and when a route has a problem either the route is changed or we are told, so that we put a new address". Until now the panel asked one question (the notebook site of Google) about one address (the Google AI exit).
+
+- `services/aiwatch.py` (new): `look` asks through every AI config that is up (`warpwatch.is_ai`) with the script `ai_ask` on the server of the probe; `verdict` reads an answer (a refusal only when the site says so: a page for an unsupported place, such a sentence in the answer, 451, or a 403 without a browser check from a site that answers 200 to everybody; no answer is "?"), `count` keeps the refusals in a row, `advice` writes what to do. A refusal that holds (`CONFIRM` = 2, asked again after ten minutes) is told once a day per config, again at once when the list of sites changes, and once when all is well. For sites that are not Google's the same question is asked straight from the server of the Google AI exit (`_clean`), so the message says whether the clean exit would do.
+- `ssh.SCRIPTS["ai_ask"]`: read-only, `PORT` = the probe's local port of a config, 0 = straight from the server; the requests run at the same moment and nothing stays on the server.
+- `GET /api/ai-watch`, `PUT /api/ai-watch` (`on`), `POST /api/ai-watch/look`; settings `aiwatch`; the job runs every five minutes and asks when a look is due.
+- Not done: the job does not change a route by itself. Sending more names through the clean exit means a change of the core and a reconnect of the nodes of the AI configs, which stays the owner's word.
+
+Tested: `tests/test_aiwatch.py`. The script was tried on the real probe through AI-1 and AI-2 on 2026-12-29: every site answered.
+
 ## 1.69.427 - Several servers are replaced at the same time
 
 > به زبان ساده: تا حالا تا یک Replace server تمام نمی‌شد، پنل اجازه‌ی شروع بعدی را نمی‌داد. از این نسخه می‌توانید تا چهار سرور را پشت سر هم بزنید و همه هم‌زمان کار می‌کنند. هر کدام پنجره، مرحله‌ها و دکمه‌ی Stop خودش را دارد، و دکمه‌ی بالای صفحه لیست همه را نشان می‌دهد.

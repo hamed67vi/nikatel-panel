@@ -330,6 +330,13 @@ Google decides by the address of a request whether Flow, Gemini, NotebookLM and 
 The job `googleexit` asks Google every three hours with the notebook site: 200 = accepted, sent to `location=unsupported` or 403 = refused. After the second refusal in a row the exit leaves with the other address of its server (IPv4 / IPv6; a second or two, no node is restarted) and the owner gets a message; when every address is refused he is told once a day that another server is needed. The same question goes through each AI config from the server of the probe: a config that is refused behind an accepted exit runs on a node that does not carry the rule yet.
 `GET /api/google-exit` shows what Google said, `PUT /api/google-exit` takes `on` and `server_id` (0 = there is no exit, the job does nothing), `POST /api/google-exit/look` asks now. Only the foreign servers of the panel may reach the exit. Not done by the panel: installing the exit and the rule in the core.
 
+### The watch of the AI sites (1.69.428)
+
+The Google exit above answers one question about one address. The job `aiwatch` asks every AI site the way a customer reaches it: every three hours, from the server of the probe, through the local port the probe keeps for each AI config (`ai_ask`: ChatGPT and the OpenAI API, Claude and its API, Grok, Gemini, Antigravity, AI Studio, Copilot, Perplexity, Cursor and the others - one small request each, all at the same moment).
+A site refuses a route when it says so itself (it sends the visitor to a page for an unsupported place, its answer carries such a sentence, or it says 451), and a site that answers a plain 200 to everybody also when it says 403 without a browser check. No answer is not a refusal. A refusal is believed after the second one in a row (asked again after ten minutes).
+The owner then gets one message per config, at most once a day: which sites refuse it, the address the config leaves with, and what the same sites say to the server of the Google AI exit, which carries no customers - accepted there means the names can be sent through that clean exit, refused there too means it needs another address. One more message when everything answers again. The job changes nothing: no core, no node, no exit.
+`GET /api/ai-watch` shows what every site said through each AI config and what is refused now, `PUT /api/ai-watch` takes `on`, `POST /api/ai-watch/look` asks now.
+
 ## Replace server: a new machine in the place of a server (1.69.355)
 
 Asked by the owner on 2026-12-16: "an option here: I press it, give only the IP, choose the server that is to be replaced, and everything moves without trouble - from the tunnels to the rest".

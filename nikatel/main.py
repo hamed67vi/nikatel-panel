@@ -24,6 +24,7 @@ from .api import sub as sub_api
 from .config import get_settings
 from .db import init_db, session
 from .services import (
+    aiwatch,
     alerts,
     autopilot,
     backup,
@@ -325,6 +326,7 @@ def _register_jobs() -> None:
     jobs.register("speedcap", speedcap.EVERY, speedcap.run)               # (1.69.352) an Iran server whose CPU stays full holds every connection of a user to a number of megabits, step by step, and lets go when it is calm: a few heavy downloads must not take the server from everybody
     jobs.register("bigpacket", bigpacket.JOB_EVERY, bigpacket.run)          # (1.69.360) do large packets from abroad reach each Iran server? the config tests run inside Iran and cannot see it; nothing is changed, the owner is told
     jobs.register("googleexit", googleexit.JOB_EVERY, googleexit.run)        # (1.69.358) does Google still accept the address the AI configs use for Flow, Gemini and NotebookLM? asked every three hours; a refused address is changed for the other one of its server
+    jobs.register("aiwatch", aiwatch.JOB_EVERY, aiwatch.run)        # (1.69.428) do ChatGPT, Claude, Grok, Gemini and the other AI sites still answer through each AI config? asked every three hours from the probe; a refusal that holds is told, nothing is changed
     jobs.register("farstandby", farstandby.EVERY, farstandby.run)             # (1.69.375) the far standby of every tunnel: a second tunnel from ANOTHER Iran server, kept idle; a tunnel that is cut hands its users to it inside Iran (the detour's rules), and they go back when it has held
     jobs.register("twin", twin.EVERY, twin.run)                           # (1.69.392) a foreign server that is OFF: the users of its tunnels are carried on inside Iran to a tunnel of the other server of the same location (the detour's rules), and go back when their own tunnel has held
     jobs.register("standin", standin.EVERY, standin.run)                    # (1.69.418) a foreign server that is OFF or FILTERED in Iran: the names its direct configs dial are pointed at another server of the same core until it is fine again, and its card says so

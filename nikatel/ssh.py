@@ -78,6 +78,45 @@ done
     "gexit_ask": (r"""r=$(curl -sI -m 20 --socks5-hostname 127.0.0.1:@PORT@ -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36' -o /dev/null -w '%{http_code} %{redirect_url}' https://notebook.google.com/ 2>/dev/null || true); echo "ASK cfg ${r:-000}"
 """, {"PORT": r"^\d{4,5}$"}),
 
+    # the watch of the AI sites (services/aiwatch.py, 1.69.428), a read: one small request to every AI site, all at the same moment, through the local socks port the probe keeps for a config (PORT) or straight from this
+    # server (PORT 0). "EXIT <address> <country>" (the address the route leaves with, as Cloudflare sees it) and per site "AI <key> <http code> <cf-mitigated or -> <a sentence of refusal found in the answer or -> <where it
+    # was sent or ->". Nothing is kept on the server.
+    "ai_ask": (r"""d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT
+[ "@PORT@" = 0 ] && PX="" || PX="--socks5-hostname 127.0.0.1:@PORT@"
+UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0 Safari/537.36'
+q() { r=$(curl -s -m 15 $PX -A "$UA" --max-filesize 1500000 -o "$d/$1.b" -D "$d/$1.h" -w '%{http_code} %{redirect_url}' "$2" 2>/dev/null || true)
+  c=$(grep -i -m1 '^cf-mitigated:' "$d/$1.h" 2>/dev/null | tr -d '\r' | awk '{print $2}')
+  m=$(head -c 200000 "$d/$1.b" 2>/dev/null | grep -a -o -i -m1 'unsupported_country\|not available in your country\|not available in your region\|unavailable in your country\|unavailable in your region\|unsupported region' | head -n 1 | tr ' ' '_')
+  code=${r%% *}; to=${r#* }; [ "$to" = "$r" ] && to=""
+  echo "AI $1 ${code:-000} ${c:--} ${m:--} ${to:--}" > "$d/$1.r"; }
+q google https://notebook.google.com/ &
+q gemini https://gemini.google.com/app &
+q antigravity https://antigravity.google/ &
+q aistudio https://aistudio.google.com/ &
+q chatgpt https://chatgpt.com/ &
+q openai https://api.openai.com/compliance/cookie_requirements &
+q openai-api https://api.openai.com/v1/models &
+q sora https://sora.chatgpt.com/ &
+q claude https://claude.ai/ &
+q claude-api https://api.anthropic.com/v1/models &
+q grok https://grok.com/ &
+q xai-api https://api.x.ai/v1/models &
+q copilot https://copilot.microsoft.com/ &
+q perplexity https://www.perplexity.ai/ &
+q meta https://www.meta.ai/ &
+q mistral https://chat.mistral.ai/ &
+q deepseek https://chat.deepseek.com/ &
+q cursor https://api2.cursor.sh/ &
+q github-copilot https://api.githubcopilot.com/ &
+q midjourney https://www.midjourney.com/ &
+q elevenlabs https://elevenlabs.io/ &
+q huggingface https://huggingface.co/ &
+t=$(curl -s -m 12 $PX https://chatgpt.com/cdn-cgi/trace 2>/dev/null || true)
+wait
+echo "EXIT $(echo "$t" | sed -n 's/^ip=//p' | head -n 1 | grep . || echo -) $(echo "$t" | sed -n 's/^loc=//p' | head -n 1 | grep . || echo -)"
+cat "$d"/*.r 2>/dev/null
+""", {"PORT": r"^\d{1,5}$"}),
+
     # the detour of a cut Iran server (services/detour.py, 1.69.353), a read: "DETOUR <port rules in the chain> <jumps to it from PREROUTING> <the users' ports of the rules, comma separated, or ->".
     "detour_look": (r"""r=$(iptables -t nat -S NKDET_PRE 2>/dev/null | grep -- '-j DNAT')
 echo "DETOUR $(echo "$r" | grep -c -- '-j DNAT') $(iptables -t nat -S PREROUTING 2>/dev/null | grep -c -- '-j NKDET_PRE') $(echo "$r" | sed -n 's/.*--dport \([0-9][0-9]*\) .*/\1/p' | sort -n | paste -sd, - | grep . || echo -)"
