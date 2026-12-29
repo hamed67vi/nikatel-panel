@@ -127,6 +127,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     <div class="state warn" id="state">در حال بررسی…</div>
     <button class="big" id="reg" disabled>ثبت آی‌پی فعلی</button>
     <p class="hint" id="reghint">اگر فیلترشکن روشن است، اول آن را خاموش کنید؛ آی‌پی باید آی‌پی اینترنت خودتان باشد.</p>
+    <p class="hint" id="quick" hidden><b>ثبت خودکار:</b> این لینک را نگه دارید؛ هر بار روی همین اینترنت باز شود، آی‌پی خودش ثبت می‌شود. <button class="line" id="qcopy">کپی لینک</button></p>
   </div>
 
   <div class="card">
@@ -169,7 +170,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     <h2><span>اگر کار نکرد</span></h2>
     <details><summary>بازی باز نمی‌شود</summary><p>اول بالای همین صفحه را نگاه کنید: باید نوشته باشد آی‌پی شما ثبت است. اگر ثبت نیست، آی‌پی اینترنت شما عوض شده است؛ دکمهٔ ثبت را بزنید و دستگاه را دوباره به شبکه وصل کنید.</p></details>
     <details><summary>آی‌پی من مدام عوض می‌شود</summary><p>با خاموش و روشن شدن مودم، آی‌پی بیشتر اینترنت‌ها عوض می‌شود. هر بار همین صفحه را باز کنید و ثبت را بزنید؛ لازم نیست تنظیمات دستگاه را عوض کنید.</p></details>
-    <details><summary>می‌نویسد این آی‌پی برای اشتراک دیگری ثبت شده است</summary><p>همین اینترنت قبلاً با یک اشتراک دیگر ثبت شده است. با همان اشتراک آن را حذف کنید، یا به پشتیبانی پیام بدهید.</p></details>
+    
     <details><summary>آی‌پی نشان‌داده‌شده مال من نیست</summary><p>فیلترشکن یا پروکسی روشن است. آن را خاموش کنید و صفحه را دوباره باز کنید.</p></details>
   </div>
   </section>
@@ -196,7 +197,7 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
 
-  var WHY = {key: "این لینک معتبر نیست.", ended: "زمان این اشتراک تمام شده است. آن را در ربات تمدید کنید و همین لینک را دوباره باز کنید.", address: "این آی‌پی درست نیست.", taken: "این آی‌پی برای اشتراک دیگری ثبت شده است.", slow: "چند لحظه صبر کنید و دوباره بزنید.", often: "امروز آی‌پی این اشتراک بارها عوض شده است. فردا دوباره امتحان کنید یا به پشتیبانی پیام بدهید.", bad: "درخواست درست نبود."};
+  var WHY = {key: "این لینک معتبر نیست.", ended: "زمان این اشتراک تمام شده است. آن را در ربات تمدید کنید.", address: "این آی‌پی درست نیست.", taken: "این آی‌پی قابل ثبت نیست.", slow: "چند لحظه صبر کنید و دوباره بزنید.", often: "امروز آی‌پی این اشتراک بارها عوض شده است. فردا دوباره امتحان کنید یا به پشتیبانی پیام بدهید.", bad: "درخواست درست نبود."};
 
   var shown = false;
 
@@ -233,6 +234,8 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
   }
 
   Array.prototype.forEach.call($("devs").children, function (b) { b.onclick = function () { dev(b.getAttribute("data-d")); $("dev").scrollIntoView({behavior: "smooth", block: "start"}); }; });
+
+  var auto = location.hash === "#auto", tried = false;
 
   function draw(d) {
     $("ip").textContent = d.ip || "—";
@@ -318,6 +321,12 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
     });
 
     $("facts").innerHTML = "";
+    $("quick").hidden = false;
+
+    if (!d.registered && !tried && (auto || !ips.length)) {
+      tried = true;
+      setTimeout(register, 0);
+    }
 
     $("facts").appendChild(el("span", "", "هر دو آدرس را در دستگاه بگذارید"));
   }
@@ -333,10 +342,11 @@ details p,details ol{color:#ccd4ee;font-size:14px;margin:8px 0 2px}
 
   $("hb").onclick = function () { var h = $("hist"); h.hidden = !h.hidden; $("hb").textContent = h.hidden ? "نمایش ۱۰ آی‌پی آخر" : "بستن لیست"; };
   $("reg").onclick = register;
+  $("qcopy").onclick = function () { if (navigator.clipboard) navigator.clipboard.writeText(location.origin + location.pathname + "#auto"); this.textContent = "کپی شد"; };
 
   if (!key) { state("bad", "این صفحه را با لینک شخصی خودتان باز کنید."); $("ip").textContent = "—"; return; }
 
-  function open(n) {          // a subscription bought a moment ago reaches this server within a minute: a link it does not know yet is asked for again before it is called wrong
+  function open(n) {
     call("/gdns/me", {key: key}).then(function (d) {
       if (d.ok || d.error !== "key" || n >= 18) return draw(d);
       $("ip").textContent = d.ip || "—";

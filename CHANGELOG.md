@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.69.426 - Gaming DNS: registering an address looks after itself - a spare for the page, a link that registers by itself, shared addresses
+
+> به زبان ساده: ثبت IP در DNS گیمینگ محکم‌تر شد. اگر دو مشتری پشت یک IP مشترک باشند یا IP قبلی یک مشتری به نفر دیگری برسد، هر دو می‌توانند ثبت کنند و دیگر پیام «برای اشتراک دیگری ثبت شده» نمی‌بینند. اشتراک‌هایی که بیش از ۳۰ روز از پایانشان گذشته خودشان از لیست پنل می‌روند تا ظرفیت ۱۰۰۰ تایی پر نشود. اگر هم بخشی از پنل پشت سر هم خطا بدهد، در Log به شما گفته می‌شود. یک حالت تازه هم هست که در آن هیچ ترافیک بازی از سرور ایران رد نمی‌شود و ایران فقط به سؤال‌های DNS جواب می‌دهد؛ اگر سرور خارج جواب ندهد، بازی از مسیر عادی خود مشتری می‌رود. صفحه‌ی ثبت IP هم زاپاس دارد: اگر سروری که صفحه روی آن است سه دقیقه جواب ندهد، پنل خودش آدرس صفحه را روی سرور DNS دیگر می‌برد. مشتری هم می‌تواند «لینک ثبت خودکار» را نگه دارد تا با هر بار باز کردنش، IP تازه بدون زدن دکمه ثبت شود.
+> In short: several customers may hold one address; a bot subscription leaves the panel's list 30 days after its end and a full list is said; a job that fails at every run for five minutes is said in the Log.
+
+The owner, 2026-12-29: "check the gaming DNS well, solve its problems, see that registering an IP has no problem and that we do not run into one later; and when a customer registered an IP there must be
+a backup to bring it back".
+
+- **Nothing of a game through Iran ("only").** The owner the same day: "in no way do I want the traffic to come onto Iran so that it gets heavy - only the small requests". `PUT /api/gamedns/front`
+  takes `only`: the front is then for everybody, the document of a node says `carry: false`, and the node never answers a game with its own address and closes a game's connection that still comes.
+  While the front does not answer - and in the first minute after a registration - a game gets its real address and goes the customer's own way; it may not open, but not one byte of it passes Iran.
+  Without `only` nothing changes: the front falls back to the way through Iran as before.
+- **A spare for the page.** `_page_guard` / `page_target`: every node serves the customers' page, but its name pointed at one of them, so with that server off nobody could register. When the node the
+  name points at has failed at every look for `PAGE_AFTER` (3 minutes) and another node is well, the A record of the page's name is pointed there (`failover._apply_record`) and the Log says so. It does
+  not move back by itself; a record the panel cannot reach is said once. The certificate was on every node already.
+- **A link that registers by itself.** The page opened with `#auto` registers the address it is opened from without a button (a bookmark on a device of the same line; a preview of the link runs no
+  script and registers nothing); a subscription that has no address yet registers at the first open. The page shows the link with a copy button.
+- **A shared address.** `gamedns_node.py`: `Book.allow` maps an address to its holders; `Book.who` is the first holder with time left (one who has not used up his share of today first); `_apply`
+  changes the list of its own customer only; the page refuses only the panel's own address. `services/gamedns.py`: `apply_regs` and the hand edit of addresses follow. Before, the second customer on an
+  address was told "taken" - for good, also when the first one had long moved to another address. `may_move` of 1.69.420 is gone: it was the half of this.
+- **The list empties.** `prune`: a customer the shop bot sold leaves the document `GONE_AFTER` (30 days) after his end; `merge_bot` does not take such a row in again. Only after a good read of the bot's
+  table. A renewal later comes in as a new customer with the same link. Hand-made customers and ones without an end never leave. When the list is full (`MAX_CUSTOMERS`), one line in the Log every six
+  hours says that new subscriptions are not taken in - until now they were dropped silently.
+- **A failing job is heard.** `jobs.failing`: three runs in a row and five minutes of nothing but failures = one "bad" line in the Log (again every six hours), and one line when it works again.
+- A test walks every module of the panel and checks that every name imported from a sister module exists - also inside functions, which is how 1.69.422 broke the gaming DNS unseen.
+- Backups, checked and unchanged: the hourly part "gdns" (to Telegram too) held exactly the live customers, keys, ends and addresses; a node keeps a registration on its disk until the panel has read it.
+
 ## 1.69.425 - The gaming DNS works again: its job failed at every run since 1.69.422
 
 > به زبان ساده: از نسخه‌ی 1.69.422 بخش DNS گیمینگ پنل در هر اجرا خطا می‌داد. صفحه‌ی آن در پنل باز نمی‌شد و اشتراک‌هایی که ربات می‌فروخت به سرورهای DNS نمی‌رسید، پس مشتری تازه نمی‌توانست IP خود را ثبت کند. مشتری‌های قبلی قطع نشده بودند. این نسخه آن را درست می‌کند.

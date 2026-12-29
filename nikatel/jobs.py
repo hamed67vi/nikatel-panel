@@ -27,6 +27,9 @@ class _Spec:
 
 _SPECS: dict[str, _Spec] = {}
 _STOP = threading.Event()
+FAIL_AFTER = 300             # (1.69.426) a job that has failed at EVERY run for this long is said in the Log, once, and again every FAIL_AGAIN
+FAIL_AGAIN = 6 * 3600
+_FAILING: dict[str, dict] = {}          # job -> {"since", "n", "told"}: the failures in a row
 
 
 def register(name: str, interval: int, fn: Callable[[], None]) -> None:
@@ -58,6 +61,8 @@ def run_once(name: str) -> None:
     finally:
         request_id.reset(token)
 
+    _tell(name, err)
+
     for attempt in range(3):                 # the result row: three tries over a locked database, then give up on the row (never on the job)
         try:
             with session() as db:
@@ -81,6 +86,41 @@ def run_once(name: str) -> None:
                 log.exception("job %s: could not write its result", name)
             else:
                 time.sleep(2)
+
+
+def failing(name: str, err: str, now: float | None = None) -> tuple[str, str] | None:
+    """Pure but for `_FAILING`: count a run of a job (err "" = it worked) and say when the owner must hear of it: ("bad", text) once a job has failed at every run for FAIL_AFTER seconds (three runs at
+    the least) and again every FAIL_AGAIN, ("info", text) when one that was said works again. The gaming DNS failed at every run for hours in 1.69.422 and only the log file knew."""
+    now = time.time() if now is None else now
+    f = _FAILING.get(name)
+
+    if not err:
+        _FAILING.pop(name, None)
+        return ("info", f"The job {name} works again (it had failed {f['n']} times in a row).") if f and f.get("told") else None
+
+    f = _FAILING.setdefault(name, {"since": now, "n": 0, "told": 0.0})
+    f["n"] += 1
+
+    if f["n"] >= 3 and now - f["since"] >= FAIL_AFTER and (not f["told"] or now - f["told"] >= FAIL_AGAIN):
+        f["told"] = now
+        return "bad", f"The job {name} fails at every run ({f['n']} times in a row, for {int((now - f['since']) // 60)} minutes): {err[:160]}"
+
+    return None
+
+
+def _tell(name: str, err: str) -> None:
+    try:
+        said = failing(name, err)
+
+        if said:
+            from .services.events import (
+                emit,  # (here: the events import half the panel)
+            )
+
+            with session() as db:
+                emit(db, said[0], "system", said[1], f"job:{name}")
+    except Exception:
+        log.exception("job %s: its failures could not be said", name)
 
 
 def _loop(spec: _Spec) -> None:

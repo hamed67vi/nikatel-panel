@@ -50,7 +50,8 @@ def test_registrations_go_into_the_customers_as_the_node_itself_let_them_in():
     cs = [{"id": 1, "max": 2, "ips": ["8.8.4.4"]}, {"id": 2, "max": 1, "ips": ["1.1.1.1"]}]
     assert gd.apply_regs(cs, [{"t": 2, "id": 1, "ip": "9.9.9.9"}, {"t": 1, "id": 1, "ip": "8.8.8.8"}, {"t": 3, "id": 9, "ip": "4.4.4.4"}]) is True
     assert cs[0]["ips"] == ["8.8.8.8", "9.9.9.9"]                                                   # oldest first, the newest two kept; an unknown customer is nobody
-    assert gd.apply_regs(cs, [{"t": 4, "id": 2, "ip": "9.9.9.9"}]) is True and cs[0]["ips"] == ["8.8.8.8"] and cs[1]["ips"] == ["9.9.9.9"]          # an address belongs to one customer
+    assert gd.apply_regs(cs, [{"t": 4, "id": 2, "ip": "9.9.9.9"}]) is True and cs[0]["ips"] == ["8.8.8.8", "9.9.9.9"] and cs[1]["ips"] == ["9.9.9.9"]          # (1.69.426) an address may stand with two customers: nobody loses his
+    cs[0]["ips"] = ["8.8.8.8"]
     assert gd.apply_regs(cs, [{"t": 5, "id": 2, "ip": "9.9.9.9"}]) is False                       # the same again changes nothing
     assert gd.apply_regs(cs, [{"t": 6, "id": 1, "ip": "9.9.9.9", "del": 1}]) is False and cs[1]["ips"] == ["9.9.9.9"]          # nobody takes away the address of another
     assert gd.apply_regs(cs, [{"t": 8, "id": 2, "ip": "8.8.4.4"}, {"t": 7, "id": 2, "ip": "9.9.9.9", "del": 1}]) is True and cs[1]["ips"] == ["8.8.4.4"]          # taken away, then another one registered
@@ -238,8 +239,8 @@ def test_a_customer_is_renewed_switched_off_given_a_new_link_and_removed(monkeyp
     assert gd.edit_customer(a["id"], add_days=30)["until"] == NOW + 30 * 86400          # ... or from now when it ran out
     assert gd.edit_customer(b["id"], ips=["198.51.100.1", "198.51.100.2"])["ips"] == ["198.51.100.1", "198.51.100.2"]
 
-    with pytest.raises(ValueError, match="another customer"):
-        gd.edit_customer(a["id"], ips=["198.51.100.1"])
+    assert gd.edit_customer(a["id"], ips=["198.51.100.1"])["ips"] == ["198.51.100.1"]          # (1.69.426) an address another customer holds may be given by hand too
+    gd.edit_customer(a["id"], ips=[])
 
     with pytest.raises(ValueError, match="not a public"):
         gd.edit_customer(a["id"], ips=["10.0.0.1"])
@@ -745,3 +746,120 @@ def test_the_panels_own_address_is_read_here_and_nothing_is_borrowed_by_name(mon
             missing += [f"{node.module}.{a.name}" for a in node.names if not hasattr(mod, a.name)]
 
     assert missing == []
+
+
+# ------------------------------------------------------------------ 1.69.426: the list does not only fill up
+def test_a_subscription_of_the_bot_that_ended_long_ago_leaves_the_list_and_comes_back_new():
+    day = 86400
+    c = {"customers": [{"id": 1, "name": "hand", "key": "k" * 24, "until": NOW - 90 * day, "ips": ["8.8.4.4"]},          # made by the owner: never
+                       {"id": 2, "name": "bot 5445 #1", "bot_uid": "5445", "bot_sid": "1", "key": "a" * 24, "until": NOW - 31 * day, "max": 1, "off": False, "ips": ["9.9.9.9"]},
+                       {"id": 3, "name": "bot 5445 #2", "bot_uid": "5445", "bot_sid": "2", "key": "b" * 24, "until": NOW - 29 * day, "max": 1, "off": False, "ips": []},
+                       {"id": 4, "name": "bot 5446 #3", "bot_uid": "5446", "bot_sid": "3", "key": "c" * 24, "until": 0, "max": 1, "off": False, "ips": []}],          # no end: never
+         "next_id": 5, "front": {"ip": "x", "for": [2, 4]}}
+    rows = [{"id": "1", "userid": "5445", "skey": "a" * 24, "until_ts": str(NOW - 31 * day), "max_ips": "1", "off": "0"}, {"id": "2", "userid": "5445", "skey": "b" * 24, "until_ts": str(NOW - 29 * day), "max_ips": "1", "off": "0"},
+            {"id": "3", "userid": "5446", "skey": "c" * 24, "until_ts": "0", "max_ips": "1", "off": "0"}, {"id": "9", "userid": "5447", "skey": "d" * 24, "until_ts": str(NOW - 400 * day), "max_ips": "1", "off": "0"}]
+    gd.merge_bot(c, rows, NOW)
+    assert [x["id"] for x in c["customers"]] == [1, 2, 3, 4]          # what ended long ago in the bot's table is not taken in at all
+    assert gd.prune(c, NOW) == [gd.user_name({"id": 2, "bot_uid": "5445", "key": "a" * 24})] and [x["id"] for x in c["customers"]] == [1, 3, 4] and c["front"]["for"] == [4]
+    assert gd.prune(c, NOW) == [] and gd.merge_bot(c, rows, NOW) is False          # ... and it does not come back at the next look
+    rows[0]["until_ts"] = str(NOW + 30 * day)          # he renews after all: the same link, a new customer, his address is registered anew
+    assert gd.merge_bot(c, rows, NOW) is True and [(x["id"], x["key"], x["ips"]) for x in c["customers"] if x.get("bot_sid") == "1"] == [(5, "a" * 24, [])]
+
+
+def test_a_full_list_is_said_and_the_job_says_who_left(monkeypatch):
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    c = gd.conf(st.get("gamedns"))
+    c["bot"] = True
+    gd._save(c)
+    now, said, sold = [NOW], [], [{"id": "7", "userid": "5445", "skey": "a" * 24, "until_ts": str(NOW - 2 * 86400), "max_ips": "1", "off": "0"}]
+    monkeypatch.setattr(gd, "_now", lambda: now[0])
+    monkeypatch.setattr(gd, "_say", lambda lv, t, ref: said.append((lv, t)))
+    monkeypatch.setattr(gd, "_sold", lambda c: sold)
+    gd.run()
+    assert [x["bot_sid"] for x in st.get("gamedns")["customers"]] == ["7"] and not said          # ended two days ago: it keeps its place, he may renew
+    now[0] = NOW + 40 * 86400
+    gd.run()
+    assert st.get("gamedns")["customers"] == [] and [lv for lv, t in said if "left the list" in t] == ["info"]
+    gd.run()
+    assert st.get("gamedns")["customers"] == [] and len(said) == 1          # it does not come back and is not said again
+    monkeypatch.setattr(gd, "_sold", lambda c: (_ for _ in ()).throw(RuntimeError("the bot does not answer")))
+    c = gd.conf(st.get("gamedns"))
+    c["customers"] = [{"id": 1, "name": "bot 1 #1", "bot_uid": "1111", "bot_sid": "1", "key": "z" * 24, "until": NOW - 90 * 86400, "max": 1, "ips": []}]
+    gd._save(c)
+    gd.run()
+    assert len(st.get("gamedns")["customers"]) == 1          # without a good read of the bot's table nobody is taken out
+    gd._MEM.pop("full_told", None)
+    monkeypatch.setattr(gd, "_sold", lambda c: [])
+    c = gd.conf(st.get("gamedns"))
+    c["customers"] = [{"id": i, "name": f"c{i}", "key": f"{i:024d}", "until": 0, "max": 1, "ips": []} for i in range(1, gd.MAX_CUSTOMERS + 1)]
+    c["next_id"] = gd.MAX_CUSTOMERS + 1
+    gd._save(c)
+    gd.run()
+    gd.run()
+    assert [lv for lv, t in said if "the list is full" in t] == ["bad"]          # once, not at every look
+    gd._MEM.pop("full_told", None)
+
+
+# ------------------------------------------------------------------ 1.69.426: the customers' page follows a node that answers
+def test_when_the_page_moves_to_another_node():
+    nodes = [{"server_id": 1, "self": "203.0.113.5"}, {"server_id": 2, "self": "203.0.113.6"}]
+    t = gd.page_target
+    assert t(nodes, {1: True, 2: True}, "203.0.113.5", 0, NOW) == ("", 0.0)          # its node is well
+    assert t(nodes, {1: False, 2: True}, "203.0.113.5", 0, NOW) == ("", NOW)          # the first bad look: only the clock starts
+    assert t(nodes, {1: False, 2: True}, "203.0.113.5", NOW, NOW + gd.PAGE_AFTER - 1) == ("", NOW)
+    assert t(nodes, {1: False, 2: True}, "203.0.113.5", NOW, NOW + gd.PAGE_AFTER) == ("203.0.113.6", NOW)
+    assert t(nodes, {1: True, 2: True}, "203.0.113.5", NOW, NOW + gd.PAGE_AFTER) == ("", 0.0)          # it answered in between: the clock is gone
+    assert t(nodes, {1: False, 2: False}, "203.0.113.5", NOW, NOW + 999) == ("", NOW) and t(nodes, {1: False}, "203.0.113.5", NOW, NOW + 999) == ("", NOW)          # nowhere to go: a node that is off or was not looked at
+    assert t(nodes, {1: False, 2: True}, "198.51.100.9", NOW, NOW + 999) == ("", 0.0)          # the name points elsewhere (by hand, a CDN): not ours to move
+    assert t(nodes[:1], {1: False}, "203.0.113.5", NOW, NOW + 999) == ("", NOW)
+
+
+def test_the_page_follows_a_node_that_answers_and_says_so(monkeypatch):
+    from nikatel.services import failover
+
+    w = _world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+
+    with session() as db:
+        two = Server(name="ir2", host="203.0.113.6", role="iran", online=True, enabled=True)
+        db.add(two)
+        db.flush()
+        w["ir2"] = two.id
+
+    c = gd.conf(st.get("gamedns"))
+    c["nodes"].append({"server_id": w["ir2"], "self": "203.0.113.6"})
+    c["page_host"] = "dns.example.test"
+    said, moved, now = [], [], [NOW]
+    rec = {"account": "a", "domain": "example.test", "id": "r1", "name": "dns", "fqdn": "dns.example.test", "ip": "203.0.113.5", "ips": ["203.0.113.5"], "ttl": 300}
+    monkeypatch.setattr(gd, "_say", lambda lv, t, ref: said.append((lv, t)))
+    monkeypatch.setattr(gd, "_page_ip", lambda host: "203.0.113.5")
+    monkeypatch.setattr(failover, "_fetch_records", lambda ip: ([dict(rec), {**rec, "id": "r2", "fqdn": "other.example.test"}] if ip == "203.0.113.5" else [], ""))
+    monkeypatch.setattr(failover, "_apply_record", lambda r, old, new: moved.append((r["fqdn"], old, new)))
+    gd._MEM.pop("page", None)
+    gd._page_guard(c, {w["ir"]: True, w["ir2"]: True}, now[0])
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0])
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0] + gd.PAGE_AFTER - 1)
+    assert moved == [] and said == []
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0] + gd.PAGE_AFTER)
+    assert moved == [("dns.example.test", "203.0.113.5", "203.0.113.6")] and [lv for lv, _t in said] == ["warn"] and "now lives on ir2 (203.0.113.6)" in said[0][1]          # only the page's own name follows
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0] + gd.PAGE_AFTER + 60)          # this panel still resolves the old address for a while: the record is left alone
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: False}, now[0] + gd.PAGE_AFTER + 120)
+    assert len(moved) == 1 and len(said) == 1
+    gd._MEM.pop("page", None)
+    monkeypatch.setattr(failover, "_fetch_records", lambda ip: ([], ""))
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0])
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0] + gd.PAGE_AFTER)
+    gd._page_guard(c, {w["ir"]: False, w["ir2"]: True}, now[0] + gd.PAGE_AFTER + 30)
+    assert len(moved) == 1 and [lv for lv, _t in said] == ["warn", "bad"] and "by hand" in said[1][1]          # a record the panel cannot reach is said, once
+    c["nodes"] = c["nodes"][:1]
+    gd._MEM.pop("page", None)
+    gd._page_guard(c, {w["ir"]: False}, now[0] + 9999)
+    assert len(said) == 2          # one node: there is no spare
+    gd._MEM.pop("page", None)
+
+
+def test_the_page_registers_by_itself():
+    page = gd.page_bytes().decode("utf-8")
+    assert 'var auto = location.hash === "#auto", tried = false;' in page and "if (!d.registered && !tried && (auto || !ips.length)) {" in page and "setTimeout(register, 0);" in page          # the link with #auto, and a subscription that has no address yet: no button to press. Only a browser that runs the script registers - a preview of the link does not
+    assert 'id="quick" hidden>' in page and 'location.origin + location.pathname + "#auto"' in page and "برای اشتراک دیگری ثبت شده است" not in page

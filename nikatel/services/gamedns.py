@@ -44,6 +44,9 @@ from .events import emit
 log = get_logger("gamedns")
 EVERY = 30
 EXIT_PORT = 7443
+PAGE_AFTER = 180             # (1.69.426) the node the customers' page lives on must fail this long before the page moves to another node ...
+PAGE_HOLD = 900              # ... and after a move the record is left alone this long (its change needs minutes to be seen, also by this panel)
+GONE_AFTER = 30 * 86400      # (1.69.426) a customer of the shop bot leaves the list this long after his time ended
 MAX_CUSTOMERS = 1000          # what one document of a node holds comfortably ...
 DOC_MAX = 140_000             # ... bytes: the reviewed action that writes it takes 200,000 letters of base64; a longer document is refused here, in words, instead of failing on the server
 CODE = Path(__file__).resolve().parent.parent / "gamedns_node.py"
@@ -81,8 +84,8 @@ def front_of(v) -> dict:
     if not isinstance(v, dict) or not v.get("server_id") or not v.get("ip"):
         return {}
 
-    who = v.get("for")
-    return {"server_id": int(v["server_id"]), "ip": str(v["ip"]), "for": "all" if who == "all" else sorted({int(x) for x in who if isinstance(x, int) and not isinstance(x, bool)}) if isinstance(who, list) else [], "code_rev": str(v.get("code_rev") or "")}
+    who = "all" if v.get("only") else v.get("for")          # (1.69.426) "only": nothing of a game ever passes Iran - then everybody goes straight abroad
+    return {"only": bool(v.get("only")), "server_id": int(v["server_id"]), "ip": str(v["ip"]), "for": "all" if who == "all" else sorted({int(x) for x in who if isinstance(x, int) and not isinstance(x, bool)}) if isinstance(who, list) else [], "code_rev": str(v.get("code_rev") or "")}
 
 
 def limits_of(v) -> dict:
@@ -244,8 +247,9 @@ def parse_look(text: str) -> dict:
 
 
 def apply_regs(customers: list[dict], regs: list[dict]) -> bool:
-    """Pure: the registrations of the nodes, oldest first, into the customers (changed in place). An address belongs to ONE customer, and a customer keeps the newest `max` of his - exactly what the node
-    itself did when it let him in. One marked "del" takes that address away from him. True when something changed."""
+    """Pure: the registrations of the nodes, oldest first, into the customers (changed in place). A customer keeps the newest `max` of his - exactly what the node itself did when it let him in. One marked
+    "del" takes that address away from him. Since 1.69.426 an address may stand with several customers (people behind one address of a provider; a line that got the old address of another customer):
+    a registration changes the list of its own customer only. True when something changed."""
     changed = False
     by_id = {int(c["id"]): c for c in customers}
 
@@ -264,12 +268,11 @@ def apply_regs(customers: list[dict], regs: list[dict]) -> bool:
 
             continue
 
-        if mine and mine[-1] == r["ip"] and not any(r["ip"] in (o.get("ips") or []) for o in customers if o is not c):
+        if mine and mine[-1] == r["ip"]:
             continue          # already his newest one
 
-        for o in customers:
-            if r["ip"] in (o.get("ips") or []):
-                o["ips"].remove(r["ip"])
+        if r["ip"] in mine:
+            mine.remove(r["ip"])
 
         mine.append(r["ip"])
         del mine[:max(0, len(mine) - max(1, int(c.get("max") or 1)))]
@@ -294,6 +297,9 @@ def merge_bot(c: dict, rows: list[dict], now: int) -> bool:
             continue
 
         if not re.fullmatch(r"\d{3,20}", uid) or not re.fullmatch(r"[A-Za-z0-9_-]{16,48}", key) or not re.fullmatch(r"\d{0,10}", sid):
+            continue
+
+        if want["until"] and want["until"] < now - GONE_AFTER:          # (1.69.426) ended long ago: not taken in, and what was taken in is switched off below and leaves with `prune`
             continue
 
         ref = _bot_ref(uid, sid)          # (1.69.379) one person may hold several subscriptions: the id of the row tells them apart
@@ -330,6 +336,23 @@ def merge_bot(c: dict, rows: list[dict], now: int) -> bool:
     return changed
 
 
+def prune(c: dict, now: int) -> list[str]:
+    """Pure (1.69.426): the customers the shop bot sold whose time ended more than GONE_AFTER ago leave the document (changed in place); returns their names. The panel holds MAX_CUSTOMERS, and until
+    now an ended trial or subscription kept its place for ever, so the list could only fill up. One the owner made by hand, and one without an end, never leaves. A renewal after that time comes in
+    as a new customer with the same link, who registers his address again."""
+    gone = [x for x in c["customers"] if x.get("bot_uid") and int(x.get("until") or 0) and int(x["until"]) < now - GONE_AFTER]
+
+    if gone:
+        ids = {x["id"] for x in gone}
+        c["customers"] = [x for x in c["customers"] if x["id"] not in ids]
+        f = c.get("front") or {}
+
+        if isinstance(f.get("for"), list):
+            f["for"] = [i for i in f["for"] if i not in ids]
+
+    return [user_name(x) for x in gone]
+
+
 def user_name(x: dict) -> str:
     """Pure: the name of a subscription - one name everywhere (the owner, 2026-12-24: "the user name must be the same everywhere, and in the monitor panel too"). It is the shop bot's own (gdnName in its
     game_dns.php): dns-<his Telegram id>-<five digits of the hash of the key>; a customer added by hand has his number in the panel in place of the Telegram id. The node makes the same from its document."""
@@ -361,6 +384,9 @@ def node_state(c: dict, node: dict, panel_ip: str = "", acme: dict | None = None
 
     if f.get("ip") and f.get("for"):          # who is sent straight abroad; the node itself looks whether that way is open and falls back to its own address when it is not
         doc["front"] = {"ip": f["ip"], "for": f["for"]}
+
+        if f.get("only"):          # (1.69.426) the node carries nothing itself: a game is answered with the front's address or, while the front does not answer, with its real one
+            doc["carry"] = False
 
     if over:          # customers past their share of today: the node answers them a game's real address
         doc["over"] = sorted(int(x) for x in over)
@@ -687,9 +713,11 @@ def _install_front(c: dict, row: dict) -> None:
     c["front"]["code_rev"] = code_rev()
 
 
-def set_front(server_id: int, who: str | list[int]) -> dict:
+def set_front(server_id: int, who: str | list[int], only: bool = False) -> dict:
     """Which server abroad the games are reached on directly, and for whom: "all", or the numbers of the customers ([] = nobody yet). 0 = no front: everything goes through Iran again. The nodes
-    take it within half a minute, and use the front only while they can reach it. ValueError when the server cannot be one; SSHError when it did not take it."""
+    take it within half a minute, and use the front only while they can reach it. ValueError when the server cannot be one; SSHError when it did not take it.
+    `only` (1.69.426; the owner, 2026-12-29: "in no way do I want the traffic to come onto Iran - only the small requests") = for everybody, and the Iran servers never carry a game: while the front
+    does not answer, a game gets its real address and goes the customer's own way (it may not open), and not one byte of it passes Iran. Only the DNS questions stay there."""
     if get_settings().read_only:
         raise ValueError("the panel is read-only")
 
@@ -716,7 +744,7 @@ def set_front(server_id: int, who: str | list[int]) -> dict:
 
         if row is not None:
             same = old.get("server_id") == row["id"] and old.get("ip") == row["host"]
-            c["front"] = front_of({"server_id": row["id"], "ip": row["host"], "for": who, "code_rev": old.get("code_rev") if same else ""})
+            c["front"] = front_of({"server_id": row["id"], "ip": row["host"], "for": who, "only": bool(only), "code_rev": old.get("code_rev") if same else ""})
             look = _look(row)
 
             if look["front"] != "active" or not same:
@@ -749,7 +777,7 @@ def set_front(server_id: int, who: str | list[int]) -> dict:
 
     _MEM["front"] = {}
     f = c["front"]
-    _say("info", f"Gaming DNS: the games go straight to {row['name']} for " + ("everybody." if f["for"] == "all" else f"{len(f['for'])} chosen customers.") if row else "Gaming DNS: no way straight abroad any more, the games go through Iran.", row["name"] if row else "gamedns")
+    _say("info", f"Gaming DNS: the games go straight to {row['name']} for " + ("everybody, and nothing of a game passes Iran any more." if f.get("only") else "everybody." if f["for"] == "all" else f"{len(f['for'])} chosen customers.") if row else "Gaming DNS: no way straight abroad any more, the games go through Iran.", row["name"] if row else "gamedns")
     return state()
 
 
@@ -809,6 +837,71 @@ def _front_seen(looks: dict) -> None:
         ups[sid] = up
 
 
+# ------------------------------------------------------------------ (1.69.426) the customers' page has a spare: it follows a node that answers
+def page_target(nodes: list[dict], ok: dict, cur: str, since: float, now: float) -> tuple[str, float]:
+    """Pure: (the address the page's name should point at now, or "" to leave it; since when its node is failing). `ok`: server id -> did this look find the node well (a node that was not looked at
+    is no place to go). The page moves only when the node it lives on has failed at every look for PAGE_AFTER and another node is well; it does not move back by itself - any node serves it."""
+    mine = next((n for n in nodes if n.get("self") and n.get("self") == cur), None)
+
+    if mine is None or ok.get(int(mine.get("server_id") or 0)) is not False:
+        return "", 0.0
+
+    since = since or now
+
+    if now - since < PAGE_AFTER:
+        return "", since
+
+    return next((n["self"] for n in nodes if n.get("self") and n["self"] != cur and ok.get(int(n.get("server_id") or 0)) is True), ""), since
+
+
+def _page_ip(host: str) -> str:
+    try:
+        return socket.gethostbyname(host)
+    except OSError:
+        return ""
+
+
+def _page_guard(c: dict, ok: dict, now: float) -> None:
+    """The owner, 2026-12-29: "make it so that there are no more problems with registering an IP, all of it by itself - a spare server". The page where a customer registers his address is served by
+    every node, but its name pointed at one of them: with that server off nobody could register. Now the name follows: its A record is pointed at a node that is well, and the Log says so."""
+    host = str(c.get("page_host") or "").lower()
+
+    if not host or len(c["nodes"]) < 2:
+        return
+
+    p = _MEM.setdefault("page", {"since": 0.0, "moved": 0.0, "at": "", "told": 0.0})
+    cur = p["at"] if p["at"] and now - p["moved"] < PAGE_HOLD else _page_ip(host)
+    new, p["since"] = page_target(c["nodes"], ok, cur, p["since"], now)
+
+    if not new:
+        return
+
+    from . import failover  # (here: the failover reads half the panel)
+
+    names = {n.get("self"): (_server(int(n.get("server_id") or 0)) or {}).get("name") or n.get("self") for n in c["nodes"]}
+
+    try:
+        recs, _err = failover._fetch_records(cur)
+        recs = [r for r in recs if str(r.get("fqdn") or "").rstrip(".").lower() == host]
+
+        if not recs:
+            if now - p["told"] > 6 * 3600:
+                p["told"] = now
+                _say("bad", f"Gaming DNS: {names.get(cur)} does not answer and the customers' page {host} lives on it, but its DNS record is in none of the panel's DNS accounts: point {host} at {new} by hand.", "gamedns")
+
+            return
+
+        for r in recs:
+            failover._apply_record(r, cur, new)
+    except (RuntimeError, ValueError) as e:
+        log.warning("the page of the gaming DNS was not moved: %s", str(e)[:160])
+        return
+
+    mins = int((now - p["since"]) // 60)
+    p.update(at=new, moved=now, since=0.0)
+    _say("warn", f"Gaming DNS: the customers' page {host} now lives on {names.get(new)} ({new}): {names.get(cur)} had not answered for {mins} minutes. Customers register their address as before; nothing changes for them.", "gamedns")
+
+
 # ------------------------------------------------------------------ the job
 def run() -> None:
     """Every 30 seconds: read every node, take in what was registered there, write the document to the nodes that do not have the current one. Nothing without a node."""
@@ -866,9 +959,20 @@ def run() -> None:
     with _LOCK:
         c = conf(st.get("gamedns"))
         regs, changed, used_changed, use, now, warn = [], False, False, _use(), _now(), []
+        gone_said = full_said = ""
 
         if sold is not None and c["bot"] and merge_bot(c, sold, _now()):
             changed = True
+
+        left = prune(c, now) if sold is not None and c["bot"] else []          # (only after a good read of the bot's table: its rows decide who has ended)
+
+        if left:
+            changed = True
+            gone_said = f"Gaming DNS: {len(left)} subscription(s) that ended more than {GONE_AFTER // 86400} days ago left the list ({', '.join(left[:5])}{' …' if len(left) > 5 else ''})."
+
+        if sold is not None and c["bot"] and len(c["customers"]) >= MAX_CUSTOMERS and now - _MEM.get("full_told", 0) > 6 * 3600:
+            _MEM["full_told"] = now
+            full_said = f"Gaming DNS: the list is full ({MAX_CUSTOMERS} customers). A new subscription of the shop bot is NOT taken in and its link opens nothing: remove ended customers."
 
         for sid, (_row, look) in [*looks.items(), *([("front", flook)] if flook else [])]:          # (what goes straight abroad is counted by the front, into the same use of the customer)
             seen = c["seen"].get(str(sid), 0.0)
@@ -922,6 +1026,12 @@ def run() -> None:
     for text, ref in warn:
         _say("warn", text, ref)
 
+    if gone_said:
+        _say("info", gone_said, "gamedns")
+
+    if full_said:
+        _say("bad", full_said, "gamedns")
+
     panel_ip, rev, pem, over = _panel_ip(), code_rev(), tls_pem(c), _over(c)
 
     if flook and c["front"] and c["front"]["server_id"] == flook[0]["id"]:          # the front before the nodes: nobody is sent to a front that does not know him yet
@@ -970,6 +1080,11 @@ def run() -> None:
         except (SSHError, ValueError, OSError, TypeError, KeyError) as e:
             _MEM["nodes"][sid]["error"] = str(e)[:200]
             _tell(sid, row["name"], str(e))
+
+    try:
+        _page_guard(c, {int(n.get("server_id") or 0): int(n.get("server_id") or 0) in looks and looks[int(n.get("server_id") or 0)][1]["node"] == "active" for n in c0["nodes"]}, _now())
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as e:          # the page's spare must never end the job
+        log.warning("the look at the page of the gaming DNS failed: %s", str(e)[:160])
 
     t = _tls()
 
@@ -1146,9 +1261,6 @@ def _clean_ips(c: dict, cust: dict, ips: list[str]) -> list[str]:
         if not public_v4(ip):
             raise ValueError(f"{ip[:40]!r} is not a public IPv4 address")
 
-        if any(ip in (o.get("ips") or []) for o in c["customers"] if o is not cust):
-            raise ValueError(f"{ip} is registered for another customer")
-
         if ip not in out:
             out.append(ip)
 
@@ -1267,7 +1379,7 @@ def state() -> dict:
 
     f, fm = c["front"], _MEM.get("front") or {}
     frow, fs = _server(f["server_id"]) if f else None, fm.get("stats") or {}
-    front = {"server_id": f["server_id"], "server": frow["name"] if frow else "", "address": f["ip"], "for": f["for"], "active": bool(fm.get("active")), "error": fm.get("error") or "", "carried": int(fs.get("carried") or 0), "open": int(fs.get("open") or 0),
+    front = {"server_id": f["server_id"], "server": frow["name"] if frow else "", "address": f["ip"], "for": f["for"], "only": bool(f.get("only")), "active": bool(fm.get("active")), "error": fm.get("error") or "", "carried": int(fs.get("carried") or 0), "open": int(fs.get("open") or 0),
              "refused": int(fs.get("refused") or 0), "bytes": int(fs.get("bytes") or 0)} if f else None
     customers = [_shown(c, x, now) for x in c["customers"]]
     return {"front": front, "limits": c["limits"], "on": c["on"], "nodes": nodes, "names": c["names"], "direct": c["direct"], "upstream": c["upstream"], "always": c["always"], "customers": customers, "dns": [n.get("self") for n in c["nodes"] if n.get("self")],

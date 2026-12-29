@@ -190,7 +190,7 @@ class Book:
         self.raw: dict = {}
         self.names: frozenset = frozenset()
         self.direct: frozenset = frozenset()          # names UNDER a listed name that are left alone (the big downloads: they go the customer's own way)
-        self.allow: dict = {}          # address -> customer id
+        self.allow: dict = {}          # address -> the customers who registered it (1.69.426: several may share one address; 0 = the panel's own)
         self.ips: dict = {}            # customer id -> his addresses, oldest first
         self.keys: dict = {}           # hash of a key -> the customer
         self.until: dict = {}          # customer id -> the end of his time (0: none)
@@ -222,10 +222,16 @@ class Book:
 
     def _index(self, state: dict | None = None) -> None:
         state = self.raw if state is None else state
-        self.allow = {ip: cid for cid, ips in self.ips.items() for ip in ips}
+        allow: dict = {}
+
+        for cid, ips in self.ips.items():
+            for ip in ips:
+                allow.setdefault(ip, []).append(cid)
 
         for ip in state.get("always") or []:          # the panel's own addresses: its health check
-            self.allow.setdefault(str(ip), 0)
+            allow.setdefault(str(ip), []).insert(0, 0)
+
+        self.allow = allow
 
     def _apply(self, r: dict) -> None:
         c = next((c for c in self.keys.values() if int(c["id"]) == int(r["id"])), None)
@@ -241,11 +247,11 @@ class Book:
 
             return
 
-        for ips in self.ips.values():          # an address belongs to one customer
-            if r["ip"] in ips:
-                ips.remove(r["ip"])
+        mine = self.ips.setdefault(int(r["id"]), [])          # (1.69.426) only HIS list changes: another customer on the same address - one line shared by a provider, a neighbour's old address - keeps his own
 
-        mine = self.ips.setdefault(int(r["id"]), [])
+        if r["ip"] in mine:
+            mine.remove(r["ip"])
+
         mine.append(r["ip"])
         del mine[:max(0, len(mine) - max(1, int(c.get("max") or 1)))]          # more than he may have: the oldest goes
 
@@ -281,9 +287,21 @@ class Book:
         """Is this a name we answer with our own address and carry?"""
         return on_list(name, self.names) and not on_list(name, self.direct)
 
+    def who(self, ip: str, now: float | None = None):
+        """The customer an address counts for: 0 for the panel's own, the first holder who has time left (one who has not used up his share of today before one who has), None when nobody holds it."""
+        holders = self.allow.get(ip)
+
+        if not holders:
+            return None
+
+        if 0 in holders:
+            return 0
+
+        live = [c for c in holders if self.live(c, now)]
+        return next((c for c in live if c not in self.over), live[0]) if live else None
+
     def allowed(self, ip: str, now: float | None = None) -> bool:
-        cid = self.allow.get(ip)
-        return cid is not None and (cid == 0 or self.live(cid, now))
+        return self.who(ip, now) is not None
 
     def limit(self, key: str, default: int, least: int = 0) -> int:
         """A number of the panel's ("limits" of the document), or the one built in when the panel sent none or sent nonsense."""
@@ -556,11 +574,11 @@ class _Dns(asyncio.DatagramProtocol):
         self.tr = transport
 
     def datagram_received(self, data, addr):
-        if not BOOK.allowed(addr[0]):
+        cid = BOOK.who(addr[0])
+
+        if cid is None:
             STATS["refused"] += 1
             return          # silence: an answer to an address we do not know is what a reflection attack lives on
-
-        cid = BOOK.allow.get(addr[0], 0)
 
         if not may_ask(addr[0]):
             return _count("limited", cid)
@@ -575,9 +593,12 @@ class _Dns(asyncio.DatagramProtocol):
         _count("q_customer", cid)
 
         if qclass == 1 and qtype in (1, 28, 64, 65) and BOOK.wanted(name) and cid not in BOOK.over:          # (over his share of today: he gets the game's real address and goes his own way)
-            STATS["game_queries"] += 1
-            self.tr.sendto(own_answer(data, end, answer_ip(cid, addr[0], name) if qtype == 1 else None), addr)
-            return
+            ip = answer_ip(cid, addr[0], name)
+
+            if ip:          # (none: nothing of ours can take the game now - it is asked of the resolvers like every other name)
+                STATS["game_queries"] += 1
+                self.tr.sendto(own_answer(data, end, ip if qtype == 1 else None), addr)
+                return
 
         if STATS["forwarding"] < FORWARD_MAX:
             STATS["forwarding"] += 1
@@ -663,7 +684,7 @@ async def _carry(host: str, port: int, first: bytes, r, w, peer: str) -> None:
         STATS["carried"] += 1
         ew.write(first)
         await ew.drain()
-        cid = BOOK.allow.get(peer, 0)
+        cid = BOOK.who(peer) or 0
         _count("c_customer", cid)
         await asyncio.gather(_pump(r, ew, cid), _pump(er, w, cid))
     except (OSError, ConnectionError):
@@ -737,12 +758,15 @@ async def _tls(r, w) -> None:
             STATS["refused"] += 1
             return _shut(w)
 
-        if not name or not NAME_RE.fullmatch(name) or not BOOK.wanted(name) or BOOK.allow.get(peer, 0) in BOOK.over:
+        if not name or not NAME_RE.fullmatch(name) or not BOOK.wanted(name) or (BOOK.who(peer) or 0) in BOOK.over:
             return _shut(w)
 
         if peer in (BOOK.raw.get("probe") or []):          # a node looks whether the way is open: answered, never carried
             w.write(PROBE_OK)
             await w.drain()
+            return _shut(w)
+
+        if BOOK.raw.get("carry") is False:          # (1.69.426) the owner wants no game through this server: a connection that still comes (an answer of before) is closed
             return _shut(w)
 
         await _carry(name, 443, rec, r, w, peer)
@@ -784,16 +808,6 @@ def _mine(c: dict, peer: str) -> dict:
     return {"ok": True, "user": user_name(c), "ip": peer, "registered": peer in ips, "ips": ips, "max": int(c.get("max") or 1), "until": int(c.get("until") or 0), "dns": BOOK.raw.get("dns") or [], "art": BOOK.raw.get("art") or [], "hist": list(reversed(HIST.get(str(int(c["id"])), [])))}
 
 
-def may_move(owner: int, c: dict) -> bool:
-    """May this customer take an address that stands with another subscription? Yes when that one's time ran out (it opens nothing any more, so it must not hold the line of who comes after: a trial that
-    ended and a new purchase on the same line), and when both are his own (the same Telegram id). Never the panel's own addresses (0). (1.69.420)"""
-    if not owner:
-        return False
-
-    other = next((x for x in BOOK.keys.values() if int(x["id"]) == int(owner)), None)
-    return other is None or not BOOK.live(owner) or bool(c.get("u") and other.get("u") == c["u"])
-
-
 def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict]:
     """The three calls of the customer's page. (Pure but for the book: the tests call it.)
     A customer registers the address he COMES from and no other one: an address typed by hand would let anybody with one key open the DNS for an address of a stranger - and then ask it, with that
@@ -817,9 +831,7 @@ def page_call(method: str, path: str, body: bytes, peer: str) -> tuple[int, dict
         if not public_v4(peer):
             return 400, {"ok": False, "ip": peer, "error": "address"}
 
-        owner = BOOK.allow.get(peer)
-
-        if owner is not None and owner != int(c["id"]) and not may_move(owner, c):
+        if 0 in (BOOK.allow.get(peer) or []):          # the panel's own address is nobody's. (1.69.426: an address another customer holds is NOT refused any more - see `Book._apply`)
             return 403, {"ok": False, "ip": peer, "error": "taken"}
 
         if peer not in BOOK.ips.get(int(c["id"]), []):
@@ -984,7 +996,7 @@ async def _http(r, w) -> None:
                 STATS["refused"] += 1
                 return _shut(w)
 
-            if BOOK.allow.get(peer, 0) in BOOK.over:
+            if (BOOK.who(peer) or 0) in BOOK.over or BOOK.raw.get("carry") is False:
                 return _shut(w)
 
             return await _carry(host, 80, raw, r, w, peer)
@@ -1006,7 +1018,7 @@ FRONT: dict = {"ip": "", "up": False, "bad": set(), "oks": 0, "fails": 0, "i": 0
 
 def answer_ip(cid: int, peer: str, name: str) -> str | None:
     """The address a game's name is answered with: the front's for a customer the panel sends straight abroad, while the way there is open; this server's own in every other case."""
-    own, f = BOOK.raw.get("self"), BOOK.raw.get("front")
+    own, f = BOOK.raw.get("self") if BOOK.raw.get("carry") is not False else None, BOOK.raw.get("front")          # (1.69.426, carry false: this server never carries a game - None = the game gets its real address)
 
     if not cid or not isinstance(f, dict) or not FRONT["up"] or FRONT["ip"] != f.get("ip"):
         return own

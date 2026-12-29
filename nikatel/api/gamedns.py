@@ -39,6 +39,7 @@ class ConfIn(BaseModel):
 class FrontIn(BaseModel):
     server_id: int = Field(ge=0)                                       # the server abroad the games are reached on directly (0: none, everything through Iran)
     who: Literal["all"] | list[int] = Field(default_factory=list, max_length=1000)          # for everybody, or for these customers
+    only: bool = False                                                 # (1.69.426) true: for everybody, and the Iran servers never carry a game - while the front does not answer, games go the customer's own way
 
 
 class NodeIn(BaseModel):
@@ -98,7 +99,7 @@ def gamedns_cert():
 @router.put("/gamedns/front")
 def gamedns_front(body: FrontIn):
     """The way straight abroad (1.69.412): the names of the games are answered with the address of this foreign server for the chosen customers, so only their DNS questions touch Iran."""
-    return {"ok": True, **_do(gamedns.set_front, body.server_id, body.who)}
+    return {"ok": True, **_do(gamedns.set_front, body.server_id, body.who, body.only)}
 
 
 @router.post("/gamedns/nodes")

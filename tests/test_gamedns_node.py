@@ -139,10 +139,22 @@ def test_a_wrong_key_registers_nothing_and_learns_nothing(book):
     assert g.page_call("POST", "/gdns/me", b"{not json", "198.51.100.41")[0] == 400
 
 
-def test_an_address_of_another_customer_or_a_private_one_is_refused(book):
-    assert g.page_call("POST", "/gdns/register", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.7")[1]["error"] == "taken"
+def test_an_address_another_customer_holds_is_shared_and_a_private_one_is_refused(book):
+    """1.69.426: two customers behind one address of a provider, or a line that got the old address of another customer, both register; until then the second one was told "taken" for good."""
+    code, d = g.page_call("POST", "/gdns/register", json.dumps({"key": "key-of-eight"}).encode(), "198.51.100.7")
+    assert code == 200 and d["registered"] and book.ips[7] == ["198.51.100.7"] and book.ips[8] == ["198.51.100.7"] and book.allow["198.51.100.7"] == [7, 8]
     assert g.page_call("POST", "/gdns/register", json.dumps({"key": "key-of-eight"}).encode(), "10.0.0.5")[1]["error"] == "address"
-    assert book.ips[7] == ["198.51.100.7"]
+    assert book.who("198.51.100.7") == 7          # the use counts for the one who was there first ...
+    book.until[7] = 1
+    assert book.who("198.51.100.7") == 8 and book.allowed("198.51.100.7")          # ... and when his time is over the address still opens for the other
+    book.until[8] = 1
+    assert book.who("198.51.100.7") is None and not book.allowed("198.51.100.7")
+    book.until.update({7: 0, 8: 0})
+    book.over = frozenset({7})
+    assert book.who("198.51.100.7") == 8          # one who used up his share of today does not close the address for the other
+    book.over = frozenset()
+    g.page_call("POST", "/gdns/remove", json.dumps({"key": "key-of-eight", "ip": "198.51.100.7"}).encode(), "198.51.100.7")
+    assert book.ips[8] == [] and book.ips[7] == ["198.51.100.7"] and book.allowed("198.51.100.7")          # he takes away HIS registration only
 
 
 def test_a_customer_takes_an_address_of_his_away_and_only_his_own(book):
@@ -186,7 +198,7 @@ def test_a_full_customer_replaces_his_oldest_address_and_the_page_says_so(book):
     assert 'rel="icon"' in page and "backdrop-filter" in page and "prefers-reduced-motion" in page and "function art(" in page          # its own icon, glass, still for who asks for it, a picture behind it
     assert g._mine({"id": 8}, "198.51.100.1")["art"] == [] and isinstance(g._mine({"id": 8}, "198.51.100.1")["hist"], list)
     assert '"PRIMARY" : "SECONDARY"' in page and "DNS اصلی" not in page and "PRIMARY در خانهٔ اول و SECONDARY در خانهٔ دوم" in page          # the two addresses by the names a device shows
-    assert page.count("<details>") >= 4 and page.count('<button data-d="') == 7 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
+    assert page.count("<details>") >= 3 and page.count('<button data-d="') == 7 and "Primary DNS" in page and "دو آدرس DNS" not in page          # how to set it on each device, what to do when it does not work
 
 
 def test_the_page_shows_a_customer_the_last_ten_addresses_he_registered(book, monkeypatch):
@@ -530,20 +542,18 @@ def _call(path, key, ip):
     return g.page_call("POST", path, json.dumps({"key": key}).encode(), ip)
 
 
-def test_an_ended_subscription_does_not_hold_the_address(monkeypatch, tmp_path):
+def test_an_ended_subscription_is_said_as_that_and_holds_nobody_up(monkeypatch, tmp_path):
     monkeypatch.setattr(g, "VAR", str(tmp_path))
     _book({"id": 1, "key": "trial-key", "max": 1, "until": 1000, "u": 555, "ips": ["8.8.4.4"]}, {"id": 2, "key": "other-key", "max": 1, "until": 0, "u": 777, "ips": []},
-          {"id": 3, "key": "live-key", "max": 1, "until": 0, "u": 888, "ips": ["9.9.9.9"]}, {"id": 4, "key": "second-key", "max": 1, "until": 0, "u": 888, "ips": []}, {"id": 5, "key": "hand-key", "max": 1, "ips": []})
+          {"id": 3, "key": "live-key", "max": 1, "until": 0, "u": 888, "ips": ["9.9.9.9"]}, {"id": 5, "key": "hand-key", "max": 1, "ips": []})
     assert _call("/gdns/me", "trial-key", "8.8.4.4")[1]["error"] == "ended"          # said as what it is
     assert _call("/gdns/register", "trial-key", "8.8.4.4") == (403, {"ok": False, "ip": "8.8.4.4", "error": "ended"})
-    assert _call("/gdns/me", "nobody-key", "8.8.4.4")[1]["error"] == "key"
+    assert _call("/gdns/me", "nobody-key", "8.8.4.4")[1]["error"] == "key" and not g.BOOK.allowed("8.8.4.4")
     code, d = _call("/gdns/register", "other-key", "8.8.4.4")
-    assert code == 200 and d["registered"] and g.BOOK.allowed("8.8.4.4") and g.BOOK.ips[1] == []
-    assert _call("/gdns/register", "other-key", "9.9.9.9")[1]["error"] == "taken"          # of a live one of somebody else: never
-    assert _call("/gdns/register", "hand-key", "9.9.9.9")[1]["error"] == "taken"
+    assert code == 200 and d["registered"] and g.BOOK.allowed("8.8.4.4") and g.BOOK.who("8.8.4.4") == 2
+    code, d = _call("/gdns/register", "hand-key", "9.9.9.9")          # an address a LIVE customer holds: shared since 1.69.426
+    assert code == 200 and d["registered"] and g.BOOK.ips[3] == ["9.9.9.9"] and g.BOOK.ips[5] == ["9.9.9.9"]
     assert _call("/gdns/register", "live-key", "203.0.113.250")[0] in (400, 403)          # the panel's own
-    code, d = _call("/gdns/register", "second-key", "9.9.9.9")          # both are his
-    assert code == 200 and d["registered"] and g.BOOK.ips[3] == []
 
 
 def test_the_panels_own_address_is_never_taken(monkeypatch, tmp_path):

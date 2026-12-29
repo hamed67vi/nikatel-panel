@@ -6,6 +6,7 @@ import re
 import socket
 
 import pytest
+from sqlalchemy import select
 from test_gamedns import NOW, _world
 from test_gamedns_node import _hello, _query, _state
 
@@ -318,3 +319,90 @@ def test_the_api_and_the_actions_know_the_front(client, monkeypatch):
     assert re.fullmatch(ssh.ACTIONS["gdns_put"][1]["FILE"], "front.json") and all(re.fullmatch(ssh.ACTIONS[a][1]["ROLE"], "front") for a in ("gdns_unit", "gdns_remove"))
     look = gd.parse_look('GDNS_FRONT active\nGDNS_FSTATS {"rev": "a"}\nGDNS_PORTS caddy nginx\nGDNS_END')
     assert look["front"] == "active" and look["fstats"] == {"rev": "a"} and look["ports"] == ["caddy", "nginx"]
+
+
+# ------------------------------------------------------------------ 1.69.426: "only" - nothing of a game ever passes Iran
+def test_with_only_the_node_never_answers_with_its_own_address_and_never_carries(book, monkeypatch):
+    """The owner, 2026-12-29: "in no way do I want the traffic to come onto Iran so that it gets heavy - only the small requests come to Iran"."""
+    book.load(_state(front={"ip": "203.0.113.9", "for": "all"}, carry=False))
+    assert g.answer_ip(7, "198.51.100.7", "store.game.example") == "203.0.113.9" and g.answer_ip(8, "198.51.100.8", "game.example") == "203.0.113.9"
+    g.FRONT["up"] = False
+    assert g.answer_ip(7, "198.51.100.7", "game.example") is None          # the front does not answer: NOT this server's address
+    sent, passed = [], []
+    d = g._Dns()
+    d.tr = type("T", (), {"sendto": lambda self, data, addr: sent.append(data)})()
+    monkeypatch.setattr(g, "RATE", {})
+    monkeypatch.setitem(g.STATS, "forwarding", 0)          # (the question that is passed on is never run here: the count of this test is put back)
+    monkeypatch.setattr(g.asyncio, "ensure_future", lambda coro: passed.append(coro.close()))
+    d.datagram_received(_query("store.game.example"), ("198.51.100.7", 5000))
+    assert sent == [] and len(passed) == 1          # the game's name is asked of the resolvers like every other name: its real address
+    g.FRONT.update(up=True, bad={"game.example"})
+    assert g.answer_ip(7, "198.51.100.7", "a.game.example") is None          # a name that does not come through the front: its real address too, never through Iran
+    g.FRONT["bad"] = set()
+    r = book.register(8, "198.51.100.31")
+    assert g.answer_ip(8, r["ip"], "game.example") is None          # registered a moment ago, the front does not know him yet: no detour through Iran meanwhile
+    carried = []
+
+    async def carry(*a):
+        carried.append(a)
+
+    monkeypatch.setattr(g, "_carry", carry)
+
+    class W:
+        closed = False
+
+        def get_extra_info(self, k):
+            return ("198.51.100.7", 5)
+
+        def write(self, d):
+            pass
+
+        async def drain(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    class R:
+        def __init__(self, data):
+            self.data = data
+
+        async def readexactly(self, n):
+            out, self.data = self.data[:n], self.data[n:]
+            return out
+
+        async def read(self, n):
+            out, self.data = self.data[:n], self.data[n:]
+            return out
+
+    w = W()
+    asyncio.run(g._tls(R(g.client_hello("store.game.example")), w))
+    assert carried == [] and w.closed          # a connection that still comes (an answer of a minute ago) is closed, not carried
+    w = W()
+    asyncio.run(g._http(R(b"GET / HTTP/1.1\r\nHost: store.game.example\r\n\r\n"), w))
+    assert carried == [] and w.closed
+    book.load(_state(front={"ip": "203.0.113.9", "for": "all"}))          # without "only" the same connection is carried, as always
+    w = W()
+    asyncio.run(g._tls(R(g.client_hello("store.game.example")), w))
+    assert len(carried) == 1
+
+
+def test_only_is_for_everybody_and_reaches_the_nodes_and_never_the_front(monkeypatch):
+    w = _front_world(monkeypatch)
+    gd.add_node(w["ir"], w["ex"])
+    a, b = gd.add_customer("A", days=0, max_ips=1), gd.add_customer("B", days=0, max_ips=1)
+    out = gd.set_front(w["ex"], [a["id"]], only=True)
+    assert out["front"]["only"] is True and out["front"]["for"] == "all"          # nobody is left on the way through Iran
+    c = gd.conf(st.get("gamedns"))
+    doc = gd.node_state(c, c["nodes"][0])
+    assert doc["carry"] is False and doc["front"] == {"ip": c["front"]["ip"], "for": "all"}
+    fdoc = gd.front_state(c)
+    assert "carry" not in fdoc and [x["id"] for x in fdoc["customers"]] == [a["id"], b["id"]]          # the front itself carries, that is its work
+    with session() as db:
+        assert any("nothing of a game passes Iran" in e.text for e in db.scalars(select(Event)))
+    out = gd.set_front(w["ex"], [a["id"]])
+    assert out["front"]["only"] is False and out["front"]["for"] == [a["id"]] and "carry" not in gd.node_state(gd.conf(st.get("gamedns")), c["nodes"][0])
+    gd.set_front(w["ex"], "all", only=True)
+    gd.set_front(0, [])
+    c = gd.conf(st.get("gamedns"))
+    assert c["front"] == {} and "carry" not in gd.node_state(c, c["nodes"][0])          # no front any more: the games go through Iran again, as the Log says

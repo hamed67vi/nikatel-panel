@@ -512,6 +512,16 @@ Three things, found with a profiler on the live panel (see the changelog of 1.69
 
 ## The gaming DNS (1.69.373)
 
+**Registering an address, hardened (1.69.426).** The owner, 2026-12-29: "check the gaming DNS well, see that registering an IP has no problem and that we do not run into one later". (1) An address may
+stand with SEVERAL customers: people behind one address of a provider and a line that got the old address of another customer were told "taken" for good; now a registration changes the list of its own
+customer only (`Book._apply`, `Book.who`, `apply_regs`), the address opens while any holder has time left, and its use counts for the first of them. Only the panel's own address is refused. (2) The list
+does not only fill up: a subscription of the shop bot leaves the document 30 days after its end (`prune`, `GONE_AFTER`; one made by hand and one without an end never), and a full list (`MAX_CUSTOMERS`)
+is said in the Log instead of dropping new subscriptions silently. (3) A job that fails at every run for five minutes is said in the Log (`jobs.failing`): the job of the gaming DNS did so for hours in
+1.69.422. (6) `only` on the front (`PUT /api/gamedns/front {"server_id", "who", "only": true}`): everybody goes straight abroad and a node never carries a game - no fallback through Iran; a game gets its real
+address while the front does not answer. (4) The page has a spare: its name follows a node that answers (`_page_guard`: three minutes of a failing node, then the A record is pointed at another node). (5) The page opened with `#auto`
+registers by itself, and so does the first open of a subscription without an address. What is saved: the hourly backup part "gdns" holds every customer with his key, his end and his registered addresses, and the nodes keep a registration on their own disk until the panel has
+taken it in.
+
 Since 1.69.393 the page is a strip and four tabs (Customers, Nodes, Games, Protection). A customer's use is kept by the day of Iran (`gdns_use.json` in the data folder, 35 days): bytes carried, DNS questions,
 connections, what a limit held back and how often he changed his address; `GET /api/gamedns/customers/{id}` gives his days. `limits` of the setting (`PUT /api/gamedns {"limits": {...}}`) holds misuse back: `qps` / `qpm`
 (DNS questions of one address), `reg_day` (new addresses of one customer a day), `warn_gb` / `warn_moves` (a mark and one line in the Log, nothing more) and `day_cap_gb` (0 = off: past it a customer's games go his own way
