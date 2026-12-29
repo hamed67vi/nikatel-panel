@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.422 - The CPU of a server is its average, not the three seconds of the look
+
+> به زبان ساده: پنل CPU هر سرور را فقط در سه ثانیه اندازه می‌گرفت. اگر همان لحظه تست configها اجرا می‌شد، سرور «CPU 100%» نشان می‌داد، در حالی که بیشتر وقت‌ها خلوت بود. حالا عدد CPU میانگین واقعی از نمونهٔ قبل تا الان است.
+> In short: the CPU of every row is the average since its last sample (about two minutes), read from the counters the look already brings.
+
+The owner, 2026-12-29, about an Iran server that said «CPU 100%»: "see why this server is full", then "yes, fix it". After a restart of the panel the sample of the servers and the test of all the configs, both
+every two minutes, had started in the same second: every look met the four busiest seconds of the server that runs the tests, and the row read 98 - 100 % for an hour at an average of about 40 %.
+
+- `facts.mean_cpu`: the difference of the CPU counters between two samples. Nothing new runs on a server: the `facts` script printed the counters already. The three one-second windows stay the answer when
+  there is nothing to compare with (the first sample after a start of the panel, a restart of the server, a gap of more than fifteen minutes).
+- The same rule replaces the one that only the panel's own server had since 1.69.367.
+- What reads this number follows: the tags «CPU n%», the charts, the word of the speed cap that a server is full, the choice of a server by its load.
+
 ## 1.69.421 - Servers of direct configs carry the tag Direct, and only they can say Filtered or Bad from Iran
 
 > به زبان ساده: هر سروری که config مستقیم دارد حالا کنار اسمش تگ «Direct» دارد. تگ‌های «Filtered»، «Bad from Iran» و «Change IP» هم فقط روی همین سرورها می‌آیند؛ سروری که فقط با tunnel استفاده می‌شود دیگر این تگ‌ها را نمی‌گیرد.

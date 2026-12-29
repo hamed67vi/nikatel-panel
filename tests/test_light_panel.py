@@ -8,7 +8,7 @@ from sqlalchemy import text
 from nikatel import ssh
 from nikatel.db import session
 from nikatel.models import Setting
-from nikatel.services import facts, knowledge, reviewer
+from nikatel.services import knowledge, reviewer
 from nikatel.services import settings as st
 from nikatel.ssh import Node, SSHError
 
@@ -294,29 +294,3 @@ def test_switched_off_nothing_is_opened(channel):
 
 def test_outside_the_running_panel_the_channel_is_off():
     assert ssh._CHANNELS_ON is False
-
-
-# ------------------------------------------------------------------ the CPU of the panel's own server
-def test_the_panel_server_shows_its_average_since_the_last_sample(monkeypatch):
-    monkeypatch.setitem(facts._OWN, "ip", "198.51.100.5")
-    monkeypatch.setitem(facts._OWN, "stat", None)
-    reads = iter([(1000.0, 800.0), (3000.0, 2300.0)])
-    monkeypatch.setattr(facts, "_own_counters", lambda: next(reads))
-    clock = iter([1000.0, 1120.0])
-    monkeypatch.setattr(facts.time, "time", lambda: next(clock))
-
-    first = {"cpu": 100.0}
-    facts._own_cpu("198.51.100.5", first)
-    assert first["cpu"] == 100.0          # nothing to compare with yet: the script's number stays
-
-    second = {"cpu": 100.0}
-    facts._own_cpu("198.51.100.5", second)
-    assert second["cpu"] == 25.0          # 2000 ticks passed, 1500 of them idle
-
-
-def test_another_server_keeps_the_number_of_its_script(monkeypatch):
-    monkeypatch.setitem(facts._OWN, "ip", "198.51.100.5")
-    monkeypatch.setattr(facts, "_own_counters", lambda: pytest.fail("the panel's counters were read for another server"))
-    f = {"cpu": 61.0}
-    facts._own_cpu("203.0.113.31", f)
-    assert f["cpu"] == 61.0

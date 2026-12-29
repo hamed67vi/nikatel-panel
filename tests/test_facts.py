@@ -117,3 +117,32 @@ def test_the_highest_speed_seen_is_kept_for_a_week_and_written_only_when_it_chan
     srv.extra = {}
     facts._peak(srv, {"rx_mbps": 0.0, "tx_mbps": 0.0})                                                  # nothing moved: nothing is made up
     assert srv.extra == {}
+
+
+def test_the_cpu_of_a_row_is_the_average_since_the_last_sample():
+    """The owner, 2026-12-29: "yes, fix it" - the Iran server that tests the configs read 100 % at every look, because the look and the test began in the same second; its average was about 40 %."""
+    from nikatel.services import facts as fs
+
+    burst = SAMPLE.replace("CPU=1000 800 1100 870", "CPU=100000 60000 100200 60000\nCPU2=100200 60000 100400 60000\nCPU3=100400 60000 100600 60000")
+    later = SAMPLE.replace("CPU=1000 800 1100 870", "CPU=124000 74360 124200 74360\nCPU2=124200 74360 124400 74360\nCPU3=124400 74360 124600 74360")
+    assert fs.cpu_counters(burst) == (100600.0, 60000.0) and fs.cpu_counters(SAMPLE) == (1100.0, 870.0) and fs.cpu_counters("CPU=x") is None
+    assert parse_facts(burst)["cpu"] == 100.0          # (the three windows alone: the busiest seconds of the two minutes)
+    last = (1000.0, *fs.cpu_counters(burst))
+    assert fs.mean_cpu(last, fs.cpu_counters(later), 1120.0) == 40.2
+    assert fs.mean_cpu(None, (5.0, 1.0), 1120.0) is None and fs.mean_cpu(last, None, 1120.0) is None
+    assert fs.mean_cpu(last, fs.cpu_counters(later), 1010.0) is None and fs.mean_cpu(last, fs.cpu_counters(later), 3000.0) is None          # (too near, too old)
+    assert fs.mean_cpu(last, (900.0, 700.0), 1120.0) is None          # (restarted between the two: the counters began again)
+
+
+def test_every_server_has_a_last_sample_of_its_own(monkeypatch):
+    from nikatel.services import facts as fs
+
+    monkeypatch.setattr(fs, "_CPU_LAST", {})
+    now = [1000.0]
+    monkeypatch.setattr(fs.time, "time", lambda: now[0])
+    first, other, second = {"cpu": 99.0}, {"cpu": 12.0}, {"cpu": 99.0}
+    fs._average(1, "CPU=0 0 1000 500", first)
+    fs._average(2, "CPU=0 0 9000 9000", other)
+    now[0] += 120
+    fs._average(1, "CPU=0 0 3000 2000", second)
+    assert (first["cpu"], other["cpu"], second["cpu"]) == (99.0, 12.0, 25.0)

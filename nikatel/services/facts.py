@@ -3,7 +3,7 @@ can be tested without a server."""
 from __future__ import annotations
 
 import math
-import socket
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -31,53 +31,47 @@ def _sample_failed(server_id: int, name: str, host: str, err) -> None:
 
 
 KEEP_SAMPLES_SECONDS = 7 * 86400
-OWN_CPU_MIN = 20          # seconds between two looks at the panel server's own counters before their difference is used
-_OWN: dict = {"ip": None, "stat": None}
+CPU_MIN = 20          # seconds between two samples of a server before the average between them is used
+CPU_MAX = 900         # an older sample says nothing about now
+_CPU_LAST: dict[int, tuple[float, float, float]] = {}          # {server id: (when, all the CPU ticks, the idle ones)} of the last sample
 
 
-def _own_address() -> str:
-    """The address this machine goes out with (no packet is sent: a UDP socket is only pointed at a test address)."""
-    if _OWN["ip"] is None:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
-                sk.connect(("192.0.2.1", 9))
-                _OWN["ip"] = sk.getsockname()[0]
-        except OSError:
-            _OWN["ip"] = ""
+def cpu_counters(out: str) -> tuple[float, float] | None:
+    """Pure: (all the CPU time, the idle part) of the server since it started, in ticks - the last pair the `facts` script printed. None when it is not there."""
+    for key in ("CPU3", "CPU2", "CPU"):
+        m = re.search(rf"^{key}=\d+ \d+ (\d+) (\d+)\s*$", str(out), re.MULTILINE)
 
-    return _OWN["ip"]
+        if m:
+            return float(m.group(1)), float(m.group(2))
+
+    return None
 
 
-def _own_counters() -> tuple[float, float] | None:
-    """(all the CPU time, the idle part) of this machine since it started, in ticks."""
-    try:
-        with open("/proc/stat") as f:
-            parts = f.readline().split()
-
-        nums = [float(x) for x in parts[1:9]]
-        return sum(nums), nums[3] + nums[4]
-    except (OSError, ValueError, IndexError):
+def mean_cpu(prev: tuple[float, float, float] | None, cur: tuple[float, float] | None, now: float) -> float | None:
+    """Pure: the average CPU, in percent, between the last sample and this one; None when the two cannot be compared (no last one, too near, too old, the server was restarted between them)."""
+    if prev is None or cur is None or not CPU_MIN <= now - prev[0] <= CPU_MAX:
         return None
 
+    total, idle = cur[0] - prev[1], cur[1] - prev[2]
 
-def _own_cpu(host: str, facts: dict) -> None:
-    """The row of the server the panel itself runs on: its CPU is the AVERAGE since the last sample, read from this machine's own counters. The script measures three one-second windows, and it runs at the very
-    moment the panel asks every server at once - for its own server that second is the panel's busiest of the two minutes, and the row read 100 % on a machine that is three quarters idle (2026-12-22)."""
-    if not host or host != _own_address():
-        return
+    if total <= 0 or idle < 0:
+        return None
 
-    cur, now = _own_counters(), time.time()
-    prev = _OWN["stat"]
+    return round(max(0.0, min(100.0, (total - idle) * 100.0 / total)), 1)
 
-    if cur is None:
-        return
 
-    _OWN["stat"] = (now, cur[0], cur[1])
+def _average(server_id: int, out: str, facts: dict) -> None:
+    """The CPU of a row is the AVERAGE since its last sample. The script measures three one-second windows, and a job of the panel that runs in the very same seconds made them its own: the row of the panel's
+    server read 100 % on a machine that was three quarters idle (2026-12-22), and the Iran server that tests the configs read 98 - 100 % for an hour at 40 % (2026-12-29: the sample and the test of all the
+    configs, both every two minutes, had started in the same second). The three windows stay the answer when there is nothing to compare with: the first sample after a start."""
+    cur, now = cpu_counters(out), time.time()
+    got = mean_cpu(_CPU_LAST.get(server_id), cur, now)
 
-    if prev is None or now - prev[0] < OWN_CPU_MIN or cur[0] - prev[1] <= 0:
-        return
+    if cur is not None:
+        _CPU_LAST[server_id] = (now, cur[0], cur[1])
 
-    facts["cpu"] = round(max(0.0, min(100.0, ((cur[0] - prev[1]) - (cur[1] - prev[2])) * 100.0 / (cur[0] - prev[1]))), 1)
+    if got is not None:
+        facts["cpu"] = got
 
 
 def parse_facts(out: str) -> dict:
@@ -260,10 +254,11 @@ def sample_server(server_id: int) -> None:
 
         node, name, host = Node(srv.host, srv.ssh_user, srv.ssh_port), srv.name, srv.host
 
-    facts, failure = None, None
+    facts, failure, out = None, None, ""
 
     try:
-        facts = parse_facts(run_script(node, "facts", timeout=35))
+        out = run_script(node, "facts", timeout=35)
+        facts = parse_facts(out)
     except (SSHError, ValueError) as e:
         failure = e
 
@@ -271,7 +266,7 @@ def sample_server(server_id: int) -> None:
         _SAMPLE_FAILING.discard(server_id)
 
         if facts is not None:
-            _own_cpu(host, facts)
+            _average(server_id, out, facts)
 
     with session() as db:
         srv = db.get(Server, server_id)
