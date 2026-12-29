@@ -3,7 +3,7 @@
    The work runs on the panel: the window can be closed at any moment, the button of the bar shows how far it is and opens it again. */
 (() => {
   "use strict";
-  const RP = {run: null, history: [], late: [], at: 0, form: {old: 0, host: "", user: "root", port: 22}, plan: null, view: "", timer: 0, busy: false, told: ""};
+  const RP = {run: null, history: [], late: [], leaving: [], at: 0, form: {old: 0, host: "", user: "root", port: 22}, plan: null, view: "", timer: 0, busy: false, told: ""};
   const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13l-3.5-3.5M20 16H7l3.5 3.5"/></svg>';
   const isOpen = () => !!document.querySelector("#modal .rp-win");
   const quick = () => { try { return localStorage.getItem("nk.rpquick") === "1"; } catch (e) { return false; } };      // (the tick "a quarter of an hour" is remembered in this browser)
@@ -23,7 +23,7 @@
     return `<button id="rp-btn" class="${btnCls()}" onclick="srvReplace()" title="Put a new server in the place of one of these: its tunnels, its node, its DNS records and its name move to the new IP" aria-label="Replace server">${btnInner()}</button>`;
   };
   const drawBtn = () => { const b = document.getElementById("rp-btn"); if (b) { b.className = btnCls(); b.innerHTML = btnInner(); } };
-  const take = d => { const was = RP.run; Object.assign(RP, {run: d.run, history: d.history || [], late: d.late || [], at: Date.now()}); drawBtn();
+  const take = d => { const was = RP.run; Object.assign(RP, {run: d.run, history: d.history || [], late: d.late || [], leaving: d.leaving || [], at: Date.now()}); drawBtn();
     if (was && was.status === "running" && d.run && d.run.id === was.id && d.run.status !== "running" && !isOpen() && RP.told !== was.id + d.run.status) { RP.told = was.id + d.run.status; toast(d.run.status === "done" ? `${d.run.old.name} is replaced: it runs on ${d.run.new.host} now` : `The replacement of ${d.run.old.name} stopped: ${d.run.why || "stopped by you"}`, d.run.status === "done" ? "ok" : "bad"); refresh(); } };
   async function look() {
     if (RP.busy) return; RP.busy = true;
@@ -121,11 +121,15 @@
     const html = liveHtml(r); if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
     if (r.aid !== RP.aid) follow(r);
   }
+  const gone = r => {      // (1.69.423) the old server leaves the list by itself when the DNS change has reached everybody: the window does not wait for it
+    const x = (RP.leaving || []).find(v => v.host === r.old.host);
+    return x ? `<div>The old server stays in the list as ${esc(x.name)} for ${x.mins > 0 ? `about ${+x.mins} more minute(s)` : "a moment"}, for the devices that still hold the old address; then it leaves by itself.</div><div>After that the old machine can be cancelled at its provider.</div>` : "<div>The old machine can be cancelled at its provider.</div>";
+  };
   function liveHtml(r) {
     const run = r.status === "running", done = r.status === "done";
     const steps = r.steps.map(s => `<li class="${s.state}"><i></i><span>${esc(s.label)}</span></li>`).join("");
     const tun = r.tunnels.map(t => `<div class="rp-tr ${t.phase === "done" ? "done" : t.phase === "wait" ? "wait" : "now"}"><b>${esc(t.name)}</b><small class="mut">${esc(t.iran)}</small><span>${esc(t.label)}</span>${t.left != null && (t.helper || ["drain", "clean", "undo"].includes(t.phase)) ? `<em>${+t.left}</em>` : "<em></em>"}</div>`).join("");
-    const say = done ? `<div class="rp-box ok"><b>Replaced</b><div>${esc(r.old.name)} runs on ${esc(r.new.host)} now.</div><div>The old machine can be cancelled at its provider.</div>${r.tunnels.some(t => t.helper) ? "<div>The helper tunnels leave by themselves when the connections that are open on them have ended, half an hour at the most.</div>" : ""}</div>`
+    const say = done ? `<div class="rp-box ok"><b>Replaced</b><div>${esc(r.old.name)} runs on ${esc(r.new.host)} now.</div>${gone(r)}${r.tunnels.some(t => t.helper) ? "<div>The helper tunnels leave by themselves when the connections that are open on them have ended, half an hour at the most.</div>" : ""}</div>`
       : !run ? `<div class="rp-box bad"><b>${r.status === "stopped" ? "Stopped by you" : "It stopped"}</b>${r.status === "stopped" ? "" : `<div>${esc(r.why)}</div>`}<div>${r.past ? "Some users ride a temporary tunnel to the new server: press Continue soon." : "The replacement cut nobody. Continue goes on from here."}</div></div>`
       : r.stopping ? `<div class="rp-box warn"><b>Stopping at the next safe place…</b><div>The tunnel in hand is put back or finished first, so no user is cut.</div></div>` : "";
     const btn = (fn, t, c = "") => `<button type="button" class="sm ${c}" onclick="${fn}">${t}</button>`;

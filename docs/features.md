@@ -337,6 +337,13 @@ Asked by the owner on 2026-12-16: "an option here: I press it, give only the IP,
 *Servers → Replace server* (or *Replace this server…* in a server's menu) → the server, the new IP → *Check* → *Replace*. The work is one story of the panel (`services/replace.py`); it stands in the settings key
 `replace`, so a restart of the panel does not lose it (job `replace`, every 30 s, takes it up).
 
+**Nothing waits for the DNS change (1.69.423).** The owner, 2026-12-29: "a server with no tunnel on it, only a direct config, must be replaced fast - not an hour of waiting". A replacement used to stand still
+for the time a DNS change needs to reach every device (the longest TTL of the records plus five minutes, half an hour at the most): seven of the ten minutes of a server without tunnels, measured on a real
+one. Now the story ends as soon as the records, the final check and the names are done: the new server carries the name at once, the old one stays in the list as `<name>-old` (settings `replace.leaving`) and
+the job takes it and its node out when that time is over (`_leaving_look`). A server that is off goes at once, as before; one the owner keeps is never taken out; one that got a tunnel meanwhile stays, in
+words; one that cannot be taken out is tried again for ten minutes. The node's night name waits until the old node is gone. Two smaller things: a server without tunnels is not asked for its GRE links, and
+the password login is switched off at the final check - after the users were handed over - not before.
+
 The steps of a foreign server: prepare → node → secure → ports → tunnels → dns → check → finish; of an Iran server: prepare → move (`failover.move_server`) → dns → check → finish. The phases of one tunnel:
 
 1. `build` - a temporary tunnel `<name>-rp` between the same Iran server and the NEW server, on free ports; every users' port must really carry (`ports_carry`), except one that is dead on the old server too.

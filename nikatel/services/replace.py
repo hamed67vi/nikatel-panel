@@ -526,6 +526,11 @@ def plan(old_id: int, host: str, ssh_user: str = "root", ssh_port: int = 22) -> 
         there = db.scalar(select(Server).where(Server.host == host))
         there = {"id": there.id, "name": there.name, "role": there.role} if there is not None else None
 
+    leaving = {x["server_id"] for x in st.get("replace").get("leaving") or []}
+
+    if old["id"] in leaving or (there and there["id"] in leaving):
+        problems.append(f"{old['name'] if old['id'] in leaving else there['name']} is the old machine of a replacement that is finished: it leaves the list by itself in a few minutes.")
+
     if host == old["host"]:
         problems.append("That is the address the server has now: type the address of the new one.")
     elif there and there["role"] != old["role"]:
@@ -799,7 +804,8 @@ def state() -> dict:
     run = dict(doc.get("run") or {})
     helpers = [dict(h) for h in doc.get("helpers") or []]
     out: dict = {"run": None, "history": list(doc.get("history") or [])[::-1], "late": [{"name": x["name"], "now": x.get("now") or ""} for x in doc.get("late") or []],
-                 "helpers": [{"name": h["name"], "temp": h["temp"], "left": h.get("left")} for h in helpers]}
+                 "helpers": [{"name": h["name"], "temp": h["temp"], "left": h.get("left")} for h in helpers],
+                 "leaving": [{"name": x["name"], "was": x["was"], "host": x["host"], "mins": max(0, -(-(int(x["after"]) - int(time.time())) // 60))} for x in doc.get("leaving") or []]}          # (1.69.423)
 
     if run:
         past = run["status"] not in ("running", "done") and bool(_standing(run))          # (it cannot be given up now: `close` says why)
@@ -932,7 +938,7 @@ def _prepare(aid: int) -> None:
     if not new:
         raise Halt("the new server is not in the list any more")
 
-    res = onboard.run(new["id"], ("read", "gre"))
+    res = onboard.run(new["id"], ("read", "gre") if _tunnels_on(run["old"]["id"]) else ("read",))          # (1.69.423: a server no tunnel ends on has no link to look at)
 
     if res.get("read") != "ok":
         raise Halt(f"the new server could not be read ({str(res.get('read') or 'no answer')[:160]})")
@@ -1036,7 +1042,6 @@ def _secure(aid: int) -> None:
     from . import hardening
 
     run = _load()
-    old = _server(run["old"]["id"])
     skip = {str(x) for x in st.get("hardening").get("skip") or []}
 
     if str(run["new"]["id"]) in skip:
@@ -1053,10 +1058,25 @@ def _secure(aid: int) -> None:
         hardening._note(row["id"], "abuse", st_, why)
         _say(aid, "The Abuse rules are on." if st_ == "on" else f"The Abuse rules could not be put on now ({why[:140]}): the Doctor tries again by itself.")
 
-    if (old.get("facts") or {}).get("pwauth") == "no" and run.get("keys") and row["facts"].get("pwauth") != "no":
-        st_, why = hardening._do_keyonly(row, run["keys"])
-        hardening._note(row["id"], "keyonly", st_, why)
-        _say(aid, "The password login is off, as on the old server: your SSH keys open it." if st_ == "on" else f"The password login stays on for now ({why[:140]}).")
+
+def _keyonly(aid: int) -> None:
+    """(1.69.423) The password login goes off as on the old server - at the final check, when the users have been handed over: it is half a minute nobody has to wait for any more."""
+    from . import hardening
+
+    run = _load()
+    old = _server(run["old"]["id"])
+
+    if str(run["new"]["id"]) in {str(x) for x in st.get("hardening").get("skip") or []} or not run.get("keys") or ((old or {}).get("facts") or {}).get("pwauth") != "no":
+        return
+
+    row = next((s for s in hardening._servers() if s["id"] == run["new"]["id"]), None)
+
+    if row is None or row["facts"].get("pwauth") == "no":
+        return
+
+    st_, why = hardening._do_keyonly(row, run["keys"])
+    hardening._note(row["id"], "keyonly", st_, why)
+    _say(aid, "The password login is off, as on the old server: your SSH keys open it." if st_ == "on" else f"The password login stays on for now ({why[:140]}).")
 
 
 # ---- ports
@@ -1784,15 +1804,15 @@ def _dns(aid: int) -> None:
 
     until = int(_load().get("dns_until") or 0)
 
-    if until > time.time() and _server(run["old"]["id"]).get("online") is not False:
-        _say(aid, f"Waiting {max(1, (until - int(time.time())) // 60)} minute(s) for the DNS change to reach everybody; the old server answers meanwhile.")
-        _rest(until - time.time())
+    if until > time.time() and _server(run["old"]["id"]).get("online") is not False:          # (1.69.423: said, not waited for - `_finish` leaves the old server in the list until then)
+        _say(aid, f"The DNS change needs about {max(1, (until - int(time.time())) // 60)} minute(s) to reach every device; the old server answers meanwhile, and nothing waits for it here.")
 
 
 # ---- check
 def _check(aid: int) -> None:
     from . import panels
 
+    _keyonly(aid)
     run = _load()
     end = time.time() + UP_WAIT
 
@@ -1846,7 +1866,10 @@ def _finish(aid: int) -> None:
             except (RuntimeError, ValueError, SSHError) as e:
                 _say(aid, f"The config meter could not be put on the new server ({str(e)[:100]}): switch it on in Config stats.")
 
-    if run["remove_old"]:
+    until = int(run.get("dns_until") or 0)
+    later = bool(run["remove_old"] and old and old["online"] is not False and until > time.time())          # (1.69.423) devices that still hold the old address are on the old server: it leaves when the change has reached them
+
+    if run["remove_old"] and not later:
         if n and not n.get("gone"):
             c = panels.cred_for(n["panel_id"])
 
@@ -1860,12 +1883,21 @@ def _finish(aid: int) -> None:
         if old:
             api.delete_server(old["id"], tunnels=True)
             _say(aid, f"The old server {old['host']} is out of the list. Nothing was cancelled at its provider; its rent on the Finance page ends today, so type the rent of the new one there.")
-    elif old and old["name"] == name:
-        with session() as db:
-            spare = spare_name(name, "old", {x.name for x in db.scalars(select(Server))})
+    elif old and (old["name"] == name or later):
+        spare = old["name"]
 
-        _rename(old, spare)
-        _say(aid, f"The old server stays in the list as {spare}.")
+        if spare == name:          # (not yet renamed: a Continue after a stop right here finds it under its spare name)
+            with session() as db:
+                spare = spare_name(name, "old", {x.name for x in db.scalars(select(Server))})
+
+            _rename(old, spare)
+
+        if later:
+            _leaving_add({"server_id": old["id"], "name": spare, "was": name, "host": old["host"], "after": until, "node": {"panel_id": n["panel_id"], "id": n["id"], "name": n["name"]} if n and not n.get("gone") else None})
+            _say(aid, f"The old server stays in the list as {spare} for {max(1, (until - int(time.time())) // 60)} more minute(s), for the devices that still hold the old address; then it"
+                      + (" and its node leave" if n and not n.get("gone") else " leaves") + " by itself. Nothing is cancelled at its provider.")
+        else:
+            _say(aid, f"The old server stays in the list as {spare}.")
 
     for key in ("hardening", "noipv6", "dnsenc"):
         skip = list(st.get(key).get("skip") or [])
@@ -2015,6 +2047,104 @@ def _helpers_kick() -> None:
 
 
 # ------------------------------------------------------------------ the job
+# ---- (1.69.423) the old server of a finished replacement: it leaves when the DNS change has reached everybody
+LEAVE_TRIES = 20             # looks of the job (ten minutes) in which the old server could not be taken out, before it is left in the list and said
+_LEAVING = threading.Lock()
+
+
+def _leaving_add(x: dict) -> None:
+    with _LOCK:
+        rows = [dict(v) for v in st.get("replace").get("leaving") or [] if v.get("server_id") != x["server_id"]]
+        st.put("replace", {"leaving": [*rows, x]})
+
+
+def _leaving_set(server_id: int, keep: dict | None) -> None:
+    with _LOCK:
+        rows = [dict(v) for v in st.get("replace").get("leaving") or []]
+        st.put("replace", {"leaving": [keep if v.get("server_id") == server_id else v for v in rows if keep is not None or v.get("server_id") != server_id]})
+
+
+def _leaving_look(now: float | None = None) -> None:
+    """The owner, 2026-12-29: "a server with no tunnel on it, only a direct config, must be replaced fast - not an hour of waiting". A replacement used to stand still for the minutes a DNS change needs to
+    reach every device (seven of the ten minutes of a server without tunnels). Now it ends at once and leaves the old server in the list under a spare name; this look of the job takes it and its node out when
+    that time is over. A server that got a tunnel meanwhile, or another address, stays; one that cannot be taken out is tried again for ten minutes and then left, in words."""
+    from ..api import servers as api
+    from . import panels
+
+    now = time.time() if now is None else now
+    run = _load()
+    busy = {run["old"]["id"], run["new"]["id"]} if run.get("status") in ("running", "stopped", "failed") else set()
+
+    for x in [dict(v) for v in st.get("replace").get("leaving") or []]:
+        if x["after"] > now or x["server_id"] in busy:
+            continue
+
+        old = _server(x["server_id"])
+
+        if not old or old["host"] != x["host"]:          # taken out by hand, or it is another machine now
+            _leaving_set(x["server_id"], None)
+            continue
+
+        left = [t["name"] for t in _tunnels_on(old["id"]) if t["enabled"]]
+
+        if left:
+            _leaving_set(x["server_id"], None)
+
+            with session() as db:
+                emit(db, "warn", "servers", f"The old server {old['name']} ({x['host']}) stays in the list: the tunnel {', '.join(left)} was built on it meanwhile.", old["name"])
+
+            continue
+
+        try:
+            n = x.get("node")
+
+            if n:
+                c = panels.cred_for(n["panel_id"])
+
+                if any(r.get("id") == n["id"] for r in pg_nodes._nodes_raw(c)):
+                    pg_nodes.node_delete(c, n["id"], confirm=True)
+
+            api.delete_server(old["id"], tunnels=True)
+        except Exception as e:  # noqa: BLE001  a panel that does not answer, a server row somebody holds: it is tried again at the next look
+            fails = int(x.get("fails") or 0) + 1
+            log.info("replace: the old server %s was not taken out (%s of %s): %s", old["name"], fails, LEAVE_TRIES, str(getattr(e, "detail", "") or e)[:160])
+
+            if fails < LEAVE_TRIES:
+                _leaving_set(x["server_id"], {**x, "fails": fails})
+                continue
+
+            _leaving_set(x["server_id"], None)
+
+            with session() as db:
+                emit(db, "warn", "servers", f"The old server {old['name']} ({x['host']}) of {x['was']} could not be taken out of the list ({str(getattr(e, 'detail', '') or e)[:120]}): remove it and its node by hand.", x["was"])
+
+            continue
+
+        _leaving_set(x["server_id"], None)
+
+        with session() as db:
+            emit(db, "info", "servers", f"The old server {x['host']} of {x['was']} is out of the list" + (", and its node out of the panel" if x.get("node") else "") + ": the DNS change has reached everybody. Nothing was cancelled at its provider.", x["was"])
+
+
+def _leaving_kick() -> None:
+    """The job's part: in a thread of its own (taking a node and a server out can need a minute); never two at a time."""
+    if not any(x["after"] <= time.time() for x in st.get("replace").get("leaving") or []) or not _LEAVING.acquire(blocking=False):
+        return
+
+    def work() -> None:
+        try:
+            _leaving_look()
+        except Exception:
+            log.exception("replace: the look at the old servers failed")
+        finally:
+            _LEAVING.release()
+
+    try:
+        threading.Thread(target=work, name="replace-leaving", daemon=True).start()
+    except RuntimeError:
+        _LEAVING.release()
+
+
 def _late_names(now: float) -> None:
     """The nodes that wait for the night to get their name back."""
     from . import panels
@@ -2026,7 +2156,13 @@ def _late_names(now: float) -> None:
 
     left = []
 
+    held = {(v["node"]["panel_id"], v["node"]["name"]) for v in st.get("replace").get("leaving") or [] if v.get("node")}
+
     for x in late:
+        if (x["panel_id"], x["name"]) in held:          # (1.69.423: the old node still carries that name for a few minutes)
+            left.append(x)
+            continue
+
         try:
             pg_nodes.node_edit(panels.cred_for(x["panel_id"]), x["node_id"], {"name": x["name"]})
 
@@ -2058,6 +2194,7 @@ def run() -> None:
         return
 
     _helpers_kick()
+    _leaving_kick()
     r = _load()
 
     if r.get("status") == "running":

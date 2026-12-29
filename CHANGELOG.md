@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.69.423 - Replace server ends in minutes: nothing waits for the DNS change, the old server leaves by itself
+
+> به زبان ساده: Replace server برای سروری که tunnel ندارد و فقط config مستقیم دارد، حدود ده دقیقه طول می‌کشید و هفت دقیقه‌ی آن فقط انتظار برای پخش شدن تغییر DNS بود. از این نسخه پنجره همان موقع که کار واقعی تمام شد، تمام می‌شود و می‌توانید سرور بعدی را شروع کنید. سرور قدیمی چند دقیقه با اسم «old» در لیست می‌ماند تا مشتری‌هایی که هنوز آدرس قبلی را دارند قطع نشوند و بعد خودش از لیست می‌رود.
+> In short: a replacement no longer stands still while a DNS change spreads; the old server stays in the list under a spare name for those minutes and the job takes it and its node out afterwards.
+
+The owner, 2026-12-29: "make Replace server faster. When a server has no tunnel on it, only a direct config, it must be replaced fast - not an hour of waiting". Measured on a real replacement of such a
+server that day: the work took three minutes, then the story stood still for seven - "Waiting 7 minute(s) for the DNS change to reach everybody" - and no other replacement could start meanwhile.
+
+- `_dns` says how long the change needs and goes on. `_finish` gives the new server the name at once; when the old one still answers and is to be removed, it is renamed `<name>-old` and written to
+  `replace.leaving` with the moment the change has reached everybody (the longest TTL plus five minutes, as before).
+- `_leaving_look` (the job, in a thread of its own): when that moment has passed, the old node goes out of its panel and the old server out of the list, with a line in the Log. A server that got a tunnel
+  meanwhile stays and says so; a failure is tried again for ten minutes (`LEAVE_TRIES`), then said once. `plan` refuses a leaving server as the old or the new one of another replacement.
+- The node's name of the night (`late`) waits while the old node still carries that name.
+- The window says "The old server stays in the list as … for about N more minute(s) … then it leaves by itself".
+- A server no tunnel ends on is not asked for its GRE links at "Prepare"; the password login goes off at the final check, after the users were handed over (it took half a minute before them).
+- A server that is off is removed at once, and one the owner keeps (`remove_old` off) is never taken out, both as before. With tunnels the same minutes are saved after the last tunnel.
+
 ## 1.69.422 - The CPU of a server is its average, not the three seconds of the look
 
 > به زبان ساده: پنل CPU هر سرور را فقط در سه ثانیه اندازه می‌گرفت. اگر همان لحظه تست configها اجرا می‌شد، سرور «CPU 100%» نشان می‌داد، در حالی که بیشتر وقت‌ها خلوت بود. حالا عدد CPU میانگین واقعی از نمونهٔ قبل تا الان است.

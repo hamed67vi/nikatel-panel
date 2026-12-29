@@ -16,7 +16,7 @@ from sqlalchemy import select
 from nikatel import ssh
 from nikatel.config import get_settings
 from nikatel.db import session
-from nikatel.models import Server, Tunnel
+from nikatel.models import Event, Server, Tunnel
 from nikatel.services import (
     autopilot,
     builder,
@@ -107,6 +107,7 @@ class World:
         m.setattr(replace, "_pause", self.pause)
         m.setattr(replace, "_launch", lambda source: self.log.append(("launch", source)) or 7)
         m.setattr(replace, "_helpers_kick", lambda: None)          # (the job starts no thread here: `go` looks at the temporary tunnels itself)
+        m.setattr(replace, "_leaving_kick", lambda: None)
         m.setattr(replace, "run_action", self.action)
         m.setattr(standby, "run_action", self.action)
         m.setattr(replace, "run_script", self.script)
@@ -287,12 +288,15 @@ class World:
     def at(self, *start):
         return next(i for i, e in enumerate(self.log) if e[:len(start)] == start)
 
-    def go(self, helpers=True):
+    def go(self, helpers=True, leave=True):
         """The story, and then - as the job does every half minute - the looks at the temporary tunnels that were left to empty by themselves."""
         replace._work(7, replace._load()["id"])
 
         for _ in range(4 if helpers else 0):
             replace._helpers_look()
+
+        if leave:          # (1.69.423) ... and, minutes later, the look that takes the old server out when the DNS change has reached everybody
+            replace._leaving_look(self.time() + 3600)
 
         return replace._load()
 
@@ -1200,3 +1204,139 @@ def test_the_window_has_the_tick_for_a_quarter_of_an_hour_and_shows_the_helper_t
     assert "t.left != null && (t.helper ||" in js and "r.tunnels.some(t => t.helper)" in js and "one to two hours" in js and "three quarters of an hour" in js
     assert 'r.can_skip ? btn("srvReplaceSkip()", "Skip the wait")' in js and 'await act("skip")' in js and js.index("srvReplaceSkip()") < js.index('btn("srvReplaceStop()", "Stop", "danger")')          # the owner's Skip, beside Stop, only while something waits
 
+
+
+# ------------------------------------------------------------------ 1.69.423: nothing waits for the DNS change; the old server leaves by itself
+def _bare(name="DE9"):
+    """A foreign server no tunnel ends on: it only answers direct configs, by its DNS names."""
+    with session() as db:
+        f = Server(name=name, host=OLD, role="foreign", online=True)
+        db.add(f)
+        db.flush()
+        return f.id
+
+
+def _said(word):
+    with session() as db:
+        return [(e.level, e.text) for e in db.scalars(select(Event).order_by(Event.id)) if word in e.text]
+
+
+def test_a_server_without_tunnels_is_replaced_without_any_wait_and_the_old_one_leaves_later(world, monkeypatch):
+    steps = []
+    monkeypatch.setattr(onboard, "run", lambda sid, s: steps.append(s) or {"read": "ok"})
+    old = _bare()
+    replace.start(old, NEW)
+    t0 = world.time()
+    run = world.go(leave=False)
+    assert run["status"] == "done", run["why"]
+    assert world.time() - t0 < 60          # (it stood still for the seven minutes of the DNS change)
+    assert steps == [("read",)]          # no tunnel, no link to look at
+    assert _servers() == {"DE9": NEW, "DE9-old": OLD} and world.dns[0]["ip"] == NEW          # the name is the new machine's at once; the old one answers the devices that still hold its address
+    assert replace.state()["leaving"] == [{"name": "DE9-old", "was": "DE9", "host": OLD, "mins": 7}] and replace.state()["run"]["status"] == "done"
+    replace._leaving_look()
+    assert "DE9-old" in _servers()          # not before the change has reached everybody
+    assert replace.close()["run"] is None and len(replace.state()["leaving"]) == 1          # the window is put away, the next replacement may start: the old server is not forgotten
+    world.pause(425)
+    replace._leaving_look()
+    assert _servers() == {"DE9": NEW} and replace.state()["leaving"] == []
+    assert [lv for lv, _ in _said("is out of the list")] == ["info"]
+
+
+def test_with_tunnels_the_old_server_leaves_later_too_and_its_node_with_it(world, monkeypatch):
+    from nikatel.services import panels
+
+    ids = _rows()
+    all_nodes = {5: {"id": 5, "name": "DE1", "address": OLD, "status": "connected", "core_config_id": 3, "usage_coefficient": 0.5, "data_limit": 0, "keep_alive": 60}}
+    monkeypatch.setattr(panels, "cred_for", lambda pid: {"id": pid})
+    monkeypatch.setattr(pg_nodes, "by_server", lambda: {ids["de1"]: [{"panel_id": 1, "panel": "Main", "type": "pasarguard", "node_id": 5, "name": "DE1", "status": "connected"}]})
+    monkeypatch.setattr(pg_nodes, "public_node", lambda raw: {**raw, "coefficient": raw["usage_coefficient"]})
+    monkeypatch.setattr(pg_nodes, "_node_raw", lambda c, nid: dict(all_nodes[nid]))
+    monkeypatch.setattr(pg_nodes, "_nodes_raw", lambda c: [dict(n) for n in all_nodes.values()])
+    monkeypatch.setattr(pg_nodes, "_node_on", lambda c, s: (list(all_nodes.values()), next((pg_nodes.public_node(n) for n in all_nodes.values() if n["address"] == s["host"]), None), []))
+    monkeypatch.setattr(pg_nodes, "_wait_connected", lambda c, nid, limit=None: {"status": "connected"})
+
+    def make(c, sid, opts):
+        all_nodes[9] = {"id": 9, "name": opts["name"], "address": NEW, "status": "connected", "core_config_id": opts["core_config_id"], "usage_coefficient": opts["usage_coefficient"], "data_limit": 0, "keep_alive": 60}
+        world.res[500] = (True, ["connected"])
+        return 500
+
+    monkeypatch.setattr(pg_nodes, "make_start", make)
+    monkeypatch.setattr(pg_nodes, "node_edit", lambda c, nid, ch: all_nodes[nid].update(ch))
+    monkeypatch.setattr(pg_nodes, "node_delete", lambda c, nid, confirm: {"deleted": all_nodes.pop(nid)["name"]})
+    replace.start(ids["de1"], NEW)
+    assert world.go(leave=False)["status"] == "done", replace._load()["why"]
+    assert _servers()["DE1"] == NEW and _servers()["DE1-old"] == OLD and sorted(all_nodes) == [5, 9]          # the old node still answers the devices that hold the old address
+    assert not [t for t in _tunnels() if "old" in t] and {"de1-ir1", "de1-ir2"} <= set(_tunnels())
+    day = 1_800_000_000 // 86400 * 86400
+    replace._late_names(day + 86400 + 3600)          # 04:30 in Tehran, while the old node still carries the name
+    assert all_nodes[9]["name"] == "DE1-new" and len(replace.state()["late"]) == 1
+    replace._leaving_look(world.time() + 3600)
+    assert sorted(all_nodes) == [9] and "DE1-old" not in _servers() and replace.state()["leaving"] == []
+    replace._late_names(day + 86400 + 3600)
+    assert all_nodes[9]["name"] == "DE1" and replace.state()["late"] == []
+
+
+def test_an_old_server_that_got_a_tunnel_or_cannot_be_taken_out_stays_and_says_so(world, monkeypatch):
+    from nikatel.api import servers as api
+
+    old = _bare()
+    replace.start(old, NEW)
+    assert world.go(leave=False)["status"] == "done"
+    real, calls = api.delete_server, []
+
+    def broken(sid, tunnels=False):
+        calls.append(sid)
+        raise RuntimeError("the database is busy")
+
+    monkeypatch.setattr(api, "delete_server", broken)
+
+    for _ in range(replace.LEAVE_TRIES - 1):
+        replace._leaving_look(world.time() + 3600)
+
+    assert len(calls) == replace.LEAVE_TRIES - 1 and replace.state()["leaving"][0]["name"] == "DE9-old" and not _said("could not be taken out")
+    replace._leaving_look(world.time() + 3600)
+    assert replace.state()["leaving"] == [] and "DE9-old" in _servers() and [lv for lv, _ in _said("could not be taken out")] == ["warn"]          # said once, then left alone
+    monkeypatch.setattr(api, "delete_server", real)
+
+    with session() as db:
+        ir = Server(name="ir7", host="203.0.113.7", role="iran", online=True)
+        db.add(ir)
+        db.flush()
+        db.add(Tunnel(name="de9-ir7", type="backhaul", transport="tcpmux", iran_server_id=ir.id, foreign_server_id=old, state="up", forwarded_ports=[7001], record={"port_mapping": "7001"}))
+
+    st.put("replace", {"leaving": [{"server_id": old, "name": "DE9-old", "was": "DE9", "host": OLD, "after": 0, "node": None}]})
+    replace._leaving_look()
+    assert replace.state()["leaving"] == [] and "DE9-old" in _servers() and "de9-ir7" in _tunnels() and [lv for lv, _ in _said("was built on it meanwhile")] == ["warn"]
+
+
+def test_a_leaving_server_is_no_part_of_another_replacement_and_a_kept_one_does_not_leave(world):
+    old = _bare()
+    replace.start(old, NEW, remove_old=False)
+    assert world.go(leave=False)["status"] == "done"
+    assert _servers() == {"DE9": NEW, "DE9-old": OLD} and replace.state()["leaving"] == []          # the owner keeps it: nothing takes it out
+    replace.close()
+    st.put("replace", {"leaving": [{"server_id": old, "name": "DE9-old", "was": "DE9", "host": OLD, "after": int(world.time()) + 300, "node": None}]})
+    p = replace.plan(old, "203.0.113.61")
+    assert not p["ok"] and "leaves the list by itself" in p["problems"][0]
+
+    with session() as db:
+        new_id = db.scalar(select(Server.id).where(Server.name == "DE9"))
+
+    p = replace.plan(new_id, OLD)
+    assert not p["ok"] and any("leaves the list by itself" in x for x in p["problems"])
+    st.put("replace", {"leaving": []})
+
+
+def test_a_server_that_is_off_goes_at_once_as_before(world):
+    old = _bare()
+
+    with session() as db:
+        db.get(Server, old).online = False
+
+    replace.start(old, NEW)
+    assert world.go(leave=False)["status"] == "done" and _servers() == {"DE9": NEW} and replace.state()["leaving"] == []
+
+
+def test_the_window_says_that_the_old_server_leaves_by_itself():
+    js = (WEB / "replace.js").read_text(encoding="utf-8")
+    assert "leaving: d.leaving || []" in js and "(RP.leaving || []).find(v => v.host === r.old.host)" in js and "then it leaves by itself." in js and "${gone(r)}" in js
