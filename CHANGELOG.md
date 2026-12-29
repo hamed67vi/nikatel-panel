@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.69.433 - One look for the whole panel, lower rows and a compact menu
+
+> به زبان ساده: همهٔ بخش‌های پنل حالا یک طرح دارند: یک شکل دکمه، یک شکل تب، یک شکل کارت و جدول و یک فونت، با حس macOS. ردیف‌های tunnel و سرور کوتاه‌تر شدند (۵۰ به جای ۶۴ و ۵۶)، منوی کنار جمع‌وجورتر شد و سربرگ هر صفحه یک خط است.
+> In short: a new last stylesheet, `web/one.css`, decides the size and the shape of every shared control in one cascade layer; no page, button or number was moved or removed.
+
+The owner, 2026-12-29: "the height of the cards is too much, make it less and more stylish, I want to feel I am using a MacBook", then "go through the panel from 0 to 100, make every section professional and uniform - now every section is a different model; more compact menus, not crowded".
+
+What was measured before: buttons of 26, 28, 30, 32, 34, 36 and 38 px with radii from 8 px to a pill; four different looks for a row of tabs; two typefaces in the menu and the lists; two row heights; a page head of 74 px and a line of 30 px that mostly said "Ready".
+
+- `web/one.css` (loaded last, in `_STAMPED` of `main.py`): everything is in `@layer one` with `!important` - an important rule of a layer wins over all rules outside it whatever their selectors, so no selector has to be made longer than an old one. The colours come from the theme's own variables, so every theme and the light mode follow.
+- One segmented control for every row of tabs (pages, the Doctor, CDN, Gaming DNS, the admins, the windows); one button and field of 30 px with a radius of 8 px; one panel; rows of 50 px in one colour without lines between the columns; the head of a list is not see-through while the rows scroll under it.
+- The page head is one line of 44 px without a box, and the message of the panel (`#statusbar`) sits in it at the end; a click still opens the last messages.
+- The left menu: rows of 32 px and 28 px, the open one in one flat blue; the net behind it is fainter. "Remove" in a menu is red text, not a red box.
+- Not drawn any more: the small moving icon beside three of the page titles, and the grey flag behind the name of a server (it read as a smudge; the country is still in the tip).
+- The icons of the Doctor's tabs were filled black and could not be seen on the dark theme: they are drawn as lines now.
+- Right to left: the corners of the rows and the lamp follow the direction. A phone (up to 760 px) keeps its own look: every size here is inside `min-width: 761px`.
+- Tests: `tests/test_one_look.py`; the height in `tests/test_tunnel_rows_same_height.py` is read from the new file.
+
 ## 1.69.432 - The bars of the Bandwidth column are taller and have a shine
 
 > به زبان ساده: نوارهای ستون Bandwidth در فهرست tunnel ها دو برابر بلندتر شدند، یک خط براق روی آن‌ها هست و مصرف کم دیگر یک نقطهٔ ریز نیست. رنگ‌ها همان است.

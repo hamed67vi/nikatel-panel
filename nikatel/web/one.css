@@ -1,0 +1,138 @@
+/* ONE LOOK FOR THE WHOLE PANEL (1.69.433; the owner, 2026-12-29: "go through the panel from 0 to 100 and make every section professional and uniform - now every section is a different model; more stylish, more compact menus,
+   not crowded; I want to feel I am using a MacBook"). Loaded LAST.
+   Everything here is in ONE cascade layer and `!important`: an important rule of a layer wins over every rule outside a layer, whatever its selector, so this short file is the one place where the size and the shape of a control
+   are decided. Only shared parts are named here (header, tabs, buttons, fields, cards, rows, menus, windows); a page keeps its own layout. The colours come from the theme (--text, --mut, --acc), so every theme and the light
+   mode follow. A phone (mobile.css / mobile2.css) keeps its own sizes: the sizes are inside `min-width: 761px`. */
+@layer one {
+  :root {
+    --o-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+    --o-r1: 7px; --o-r2: 10px; --o-r3: 14px;          /* a control, a row, a panel */
+    --o-h: 30px;                                      /* every button and field of a bar */
+    --o-line: color-mix(in srgb, var(--text) 9%, transparent);
+    --o-line2: color-mix(in srgb, var(--text) 15%, transparent);
+    --o-f1: color-mix(in srgb, var(--text) 3.5%, transparent);          /* a panel */
+    --o-f2: color-mix(in srgb, var(--text) 5.5%, transparent);          /* a row, a quiet control */
+    --o-f3: color-mix(in srgb, var(--text) 10%, transparent);           /* the same under the pointer */
+    --o-blue: #0a6cff;
+    --o-head: color-mix(in srgb, var(--text) 3.5%, var(--bg));          /* the head of a list stays while its rows scroll under it: it is not see-through */
+  }
+  html[data-mode="light"] { --o-line: rgba(30, 50, 100, .13); --o-line2: rgba(30, 50, 100, .22); --o-f1: rgba(255, 255, 255, .72); --o-f2: #ffffff; --o-f3: #eaf1fd; --o-blue: #1456c8; --o-head: #f6f9fe; }
+
+  /* ---- one typeface: the menu was Poppins, the addresses of one list JetBrains Mono and of the other Inter */
+  html:not([lang="fa"]) body :is(#nav a, #nav a span, .nav-sub a, .head h1, #page h2, #page h3, #page td.name, #page td.name *, .lab-nmw, .lab-nmw *) { font-family: var(--o-font) !important; }
+  html body #page :is(.srv-tbl, .tun-tbl) :is(.ip-copy, td.lab-ip, td.lab-ip span, td .mono) { font-family: var(--o-font) !important; font-variant-numeric: tabular-nums !important; font-feature-settings: "tnum" !important; letter-spacing: .01em !important; }
+
+  @media (min-width: 761px) {
+    /* ---- the head of a page: one line without a box; the message of the panel sits in it, it has no line of its own */
+    html body .main > .head { box-sizing: border-box !important; height: 44px !important; min-height: 0 !important; margin: 0 0 8px !important; padding: 0 2px 0 6px !important; border-color: transparent !important; border-radius: 0 !important; background: none !important; box-shadow: none !important; }
+    html body .main > .head::before, html body .main > .head::after { content: none !important; }
+    html body .head > div:first-child { display: flex !important; align-items: baseline !important; gap: 12px !important; flex: 1 1 auto !important; min-width: 0 !important; }
+    html body .head h1 { flex: none !important; margin: 0 !important; font-size: 20px !important; font-weight: 650 !important; letter-spacing: -.015em !important; line-height: 28px !important; }
+    html body .head h1 .t-anim { display: none !important; }
+    html body .head p { flex: 1 1 0 !important; min-width: 0 !important; max-width: calc(100% - 420px) !important; margin: 0 !important; overflow: hidden !important; text-overflow: ellipsis !important; white-space: nowrap !important; font-size: 12.5px !important; line-height: 18px !important; }
+    html body .head-r button { box-sizing: border-box !important; width: var(--o-h) !important; height: var(--o-h) !important; min-width: 0 !important; padding: 0 !important; border-radius: 50% !important; }
+    html body .main > .statusbar { box-sizing: border-box !important; position: relative !important; z-index: 3 !important; width: fit-content !important; max-width: 300px !important; height: 26px !important; min-height: 0 !important; margin-block: -43px 17px !important; margin-inline: auto 52px !important; padding: 0 11px !important; border: 1px solid var(--o-line) !important; border-radius: 99px !important; background: var(--o-f1) !important; box-shadow: none !important; font-size: 12px !important; }
+
+    /* ---- one segmented control for every row of tabs (they were: folder tabs with a line under them, glossy pills, dark boxes) */
+    html body #subnav { padding: 0 !important; margin: 0 0 10px !important; }
+    html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg):is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) { box-sizing: border-box !important; display: inline-flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 2px !important; width: auto !important; max-width: 100% !important; height: 32px !important; min-height: 0 !important; margin-left: 0 !important; margin-right: 0 !important; padding: 2px !important; border: 1px solid var(--o-line) !important; border-radius: 9px !important; background: var(--o-f1) !important; box-shadow: none !important; overflow-x: auto !important; overflow-y: hidden !important; scrollbar-width: none !important; }
+    html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button:not(.lab-ib) { box-sizing: border-box !important; flex: 0 0 auto !important; display: inline-flex !important; align-items: center !important; justify-content: center !important; gap: 6px !important; height: 26px !important; min-height: 0 !important; margin: 0 !important; padding: 0 12px !important; border: 0 !important; border-radius: var(--o-r1) !important; background: transparent !important; box-shadow: none !important; color: var(--mut) !important; font-size: 12.5px !important; font-weight: 550 !important; line-height: 26px !important; letter-spacing: 0 !important; text-shadow: none !important; transform: none !important; }
+    html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button:not(.lab-ib):not(:disabled):hover { color: var(--text) !important; }
+    html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button:is(.on, [aria-selected="true"]):not(.lab-ib) { background: color-mix(in srgb, var(--text) 14%, transparent) !important; box-shadow: 0 1px 2px rgba(0, 0, 0, .28), inset 0 .5px 0 color-mix(in srgb, var(--text) 14%, transparent) !important; color: var(--text) !important; }
+    html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button::before, html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button::after { content: none !important; }
+    html body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button svg { width: 14px !important; height: 14px !important; }
+    html[data-mode="light"] body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) { background: rgba(30, 50, 100, .07) !important; }
+    html[data-mode="light"] body :is(#page, #subnav, #modal) :is(.tabs, .ap-ttabs, .dx-seg, .pg-admin-seg) > button:is(.on, [aria-selected="true"]):not(.lab-ib) { background: #fff !important; box-shadow: 0 1px 3px rgba(30, 50, 100, .22) !important; }
+
+    /* ---- one button, one field */
+    html body #page :is(.toolbar, .lab-bar, .su-card, .su-h, .su-f, .su-a, .lb-tools, .card, .pn-bar, .pg-usec-r, .dns-r, .dr-tr, .bk1-a, .bk1-r, .ab-ctl, .ab-row, .ab-make, .ab-li, .abt-foot, .pgu-go, .gamedns) > button:not(.eye):not(.lab-ib):not(.lab-kb):not(.aim-ch), html body #page button:is(.sm, .cta, .pg-lk, .pg-rng, .dr-pill, .lab-add) { box-sizing: border-box !important; height: var(--o-h) !important; min-height: 0 !important; padding: 0 12px !important; border-radius: 8px !important; font-size: 12.5px !important; font-weight: 550 !important; letter-spacing: 0 !important; text-shadow: none !important; }
+    html body #page button:is(.sm, .pg-lk, .pg-rng, .dr-pill, .lab-add):not(.pri):not(.primary):not(.cta):not(.danger):not(.del), html body #page .toolbar > button:not(.cta):not(.pri):not(.danger) { background: var(--o-f2) !important; border: 1px solid var(--o-line) !important; box-shadow: none !important; }
+    html body #page button:is(.sm, .pg-lk, .pg-rng, .dr-pill, .lab-add):not(.pri):not(.primary):not(.cta):not(.danger):not(.del):not(:disabled):hover, html body #page .toolbar > button:not(.cta):not(.pri):not(.danger):not(:disabled):hover { background: var(--o-f3) !important; border-color: var(--o-line2) !important; }
+    html body :is(#page, #modal) button:is(.pri, .primary, .cta) { background: var(--o-blue) !important; border: 1px solid rgba(255, 255, 255, .14) !important; box-shadow: 0 1px 2px rgba(0, 0, 0, .3) !important; color: #fff !important; }
+    html body #page button:is(.sm, .cta, .pri, .lab-add, .dr-pill)::before, html body #page button:is(.sm, .cta, .pri, .lab-add, .dr-pill)::after { content: none !important; }
+    html body #page :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]):not([type=color]), select):not(.dr-num input) { box-sizing: border-box !important; height: var(--o-h) !important; min-height: 0 !important; border-radius: 8px !important; font-size: 12.5px !important; font-weight: 450 !important; }
+    html body #page .dr-num input { border-radius: 8px !important; }
+
+    /* the L2TP section has a kit of its own (l2tp.css): the same shapes */
+    html body .l2-btn { border-radius: 8px !important; border-color: var(--o-line) !important; background: var(--o-f2) !important; font-size: 12.5px !important; font-weight: 550 !important; } html body .l2-btn:hover { background: var(--o-f3) !important; }
+    html body .l2-btn.l2-pri { background: var(--o-blue) !important; border-color: rgba(255, 255, 255, .14) !important; color: #fff !important; }
+    html body .l2-seg { border: 1px solid var(--o-line) !important; border-radius: 9px !important; background: var(--o-f1) !important; } html body .l2-seg button { border-radius: var(--o-r1) !important; }
+
+    /* ---- one panel */
+    html body #page .card { border: 1px solid var(--o-line) !important; border-radius: var(--o-r3) !important; background: var(--o-f1) !important; box-shadow: none !important; }
+    html body #page .card.sf { border: 0 !important; background: none !important; }
+    html body #page :is(.toolbar.joined, .lab-bar) { box-sizing: border-box !important; height: auto !important; min-height: 46px !important; padding: 7px 10px !important; gap: 8px !important; border: 1px solid var(--o-line) !important; border-bottom: 0 !important; border-radius: var(--o-r3) var(--o-r3) 0 0 !important; background: var(--o-f1) !important; box-shadow: none !important; }
+    html body #page :is(.toolbar.joined, .lab-bar) ~ * .lbox, html body #page .toolbar.joined + .lbox { border-color: var(--o-line) !important; border-radius: 0 0 var(--o-r3) var(--o-r3) !important; background: var(--o-f1) !important; box-shadow: none !important; }
+
+    html body #page .pn-bar { height: 46px !important; border-bottom: 1px solid var(--o-line) !important; border-radius: var(--o-r3) !important; }
+    html body #page :is(.dash-setup, .tn-card, .dr-top, .kpi, .abt-card, .abt-foot, .bk1, .ab-box, .ss.flat) { border: 1px solid var(--o-line) !important; border-radius: var(--o-r3) !important; background: var(--o-f1) !important; box-shadow: none !important; }
+    html body #page .su-i { border: 1px solid var(--o-line) !important; border-radius: var(--o-r2) !important; background: var(--o-f2) !important; box-shadow: none !important; }
+    html body #page .ap-ttabs > button svg { fill: none !important; stroke: currentColor !important; stroke-width: 2 !important; stroke-linecap: round !important; stroke-linejoin: round !important; }          /* (the icons of the Doctor's tabs were filled black: not to be seen on the dark theme) */
+
+    /* ---- one list: a quiet head, rows of 50 px in one colour, no lines between the columns */
+    html body #page :is(.tun-tbl, .srv-tbl:not(.dns-tbl)) { border-spacing: 0 4px !important; }
+    html body #page :is(.tun-tbl, .srv-tbl) thead th { height: 28px !important; padding-top: 0 !important; padding-bottom: 0 !important; border: 0 !important; border-radius: 0 !important; background: var(--o-head) !important; box-shadow: none !important; color: var(--mut) !important; font-size: 11px !important; font-weight: 550 !important; letter-spacing: .01em !important; text-transform: none !important; }
+    html body #page .tun-tbl thead th:nth-child(5) { text-transform: capitalize !important; }          /* (it is written "ping/loss%") */
+    html body #page :is(.tun-tbl, .srv-tbl) :is(th, td):not(.name):not(.ip-copy)::before { content: none !important; }          /* (a line between the columns) */
+    html body #page .srv-tbl td.name::before { content: none !important; }          /* (a grey flag, faded, behind the name: under the icon it read as a smudge; the country is still the tip of the cell) */
+    html body #page .lab-tbl td.name { padding-left: 34px !important; } html body #page .lab-tbl .lab-lamp { left: 15px !important; width: 9px !important; height: 9px !important; margin-top: -4.5px !important; }
+    html body #page :is(.tun-tbl, .srv-tbl:not(.dns-tbl)) tbody tr.clk > td { height: 50px !important; padding-top: 0 !important; padding-bottom: 0 !important; background: var(--o-f2) !important; border-color: transparent !important; box-shadow: none !important; }
+    html body #page :is(.tun-tbl, .srv-tbl:not(.dns-tbl)) tbody tr.clk:hover > td { background: var(--o-f3) !important; }
+    html body #page :is(.tun-tbl, .srv-tbl:not(.dns-tbl)) tbody tr.clk { transform: none !important; box-shadow: none !important; }
+    html body #page :is(.tun-tbl, .srv-tbl:not(.dns-tbl)) tbody tr.clk > td:first-child { border-left-width: 0 !important; border-radius: 0 !important; border-start-start-radius: var(--o-r2) !important; border-end-start-radius: var(--o-r2) !important; }
+    html body #page :is(.tun-tbl, .srv-tbl:not(.dns-tbl)) tbody tr.clk > td:last-child { border-radius: 0 !important; border-start-end-radius: var(--o-r2) !important; border-end-end-radius: var(--o-r2) !important; }
+    html body #page :is(.tun-tbl, .srv-tbl) td.name, html body #page .lab-nmw b, html body #page .tun-tbl td.td-node > b { font-size: 13px !important; font-weight: 600 !important; letter-spacing: -.005em !important; }
+    html body #page .tun-tbl .td-ports.two { gap: 2px 5px !important; }
+    html body #page .tun-tbl .td-ports.two :is(i, em) { height: 18px !important; line-height: 18px !important; border: 0 !important; border-radius: 5px !important; font-size: 11px !important; }
+    html body #page .tun-tbl .bwm { gap: 4px !important; }
+    html body #page .tun-tbl .bwm-bar { height: 8px !important; }
+    html body #page :is(.tun-tbl, .srv-tbl) .lab-kb { width: 28px !important; height: 28px !important; min-height: 0 !important; border: 0 !important; border-radius: var(--o-r1) !important; background: transparent !important; box-shadow: none !important; }
+    html body #page :is(.tun-tbl, .srv-tbl) .lab-kb:hover { background: var(--o-f3) !important; }
+
+    html body #page table.tbl.lift :is(thead, thead tr) { background: none !important; box-shadow: none !important; }
+    html:not([lang="fa"]) body #page :is(.usr-tbl, .pg-admin-tbl) :is(td.name, td.name *, td.trf, td.trf *, td .mono) { font-family: var(--o-font) !important; font-variant-numeric: tabular-nums !important; }
+    html body #page .usr-tbl tbody td:last-child, html body #page .usr-tbl thead th:last-child { padding-left: 14px !important; }
+    html body #page .lbox > table.tbl.lift thead th { box-shadow: 0 -10px 0 var(--o-head) !important; }          /* (a row that scrolls by was seen in the gap above the head) */
+    html[dir="rtl"] body #page .tun-tbl td.name { padding-left: 8px !important; padding-right: 34px !important; } html[dir="rtl"] body #page .tun-tbl td.name .tun-lamp { left: auto !important; right: 15px !important; }
+    html[dir="rtl"] body #page .lab-tbl td.name { padding-left: 8px !important; padding-right: 34px !important; } html[dir="rtl"] body #page .lab-tbl .lab-lamp { left: auto !important; right: 15px !important; }
+    /* the other lists of the panel (users, configs, admins): the same head, colour and corners; their own height stays */
+    html body #page :is(.usr-tbl, .cf-list, .pg-admin-tbl, .pa-tbl) thead th { border: 0 !important; background: var(--o-head) !important; color: var(--mut) !important; font-size: 11px !important; font-weight: 550 !important; letter-spacing: .01em !important; text-transform: none !important; }
+    html body #page :is(.usr-tbl, .cf-list, .pg-admin-tbl, .pa-tbl) tbody tr > td { background: var(--o-f2) !important; border-color: transparent !important; box-shadow: none !important; }
+    html body #page :is(.usr-tbl, .cf-list, .pg-admin-tbl, .pa-tbl) tbody tr:hover > td { background: var(--o-f3) !important; }
+    html body #page :is(.usr-tbl, .cf-list, .pg-admin-tbl, .pa-tbl) tbody tr { transform: none !important; box-shadow: none !important; }
+    html body #page :is(.usr-tbl, .cf-list, .pg-admin-tbl, .pa-tbl) tbody tr > td:first-child { border-radius: 0 !important; border-start-start-radius: var(--o-r2) !important; border-end-start-radius: var(--o-r2) !important; } html body #page :is(.usr-tbl, .cf-list, .pg-admin-tbl, .pa-tbl) tbody tr > td:last-child { border-radius: 0 !important; border-start-end-radius: var(--o-r2) !important; border-end-end-radius: var(--o-r2) !important; }
+
+    /* ---- the left menu: short rows, the open one in one flat tint (it had a border, a glow and a bar beside it) */
+    html body .side { padding: 14px 10px !important; border-radius: 16px !important; }
+    html body .side .side-net { opacity: .22 !important; }
+    html body .side #nav { gap: 2px !important; }
+    html body .side #nav a { box-sizing: border-box !important; height: 32px !important; min-height: 0 !important; padding: 0 10px !important; gap: 9px !important; border: 0 !important; border-radius: 8px !important; background: transparent !important; box-shadow: none !important; font-size: 13px !important; font-weight: 550 !important; letter-spacing: 0 !important; transform: none !important; }
+    html body .side #nav a::before, html body .side #nav a::after { content: none !important; }
+    html body .side #nav a .ic { width: 18px !important; height: 18px !important; background: none !important; border: 0 !important; box-shadow: none !important; } html body .side #nav a .ic svg { width: 17px !important; height: 17px !important; }
+    html body .side #nav .nav-tg { border: 0 !important; background: none !important; box-shadow: none !important; }
+    html body .side #nav a:hover { background: var(--o-f2) !important; }
+    html body .side #nav .nav-sub { gap: 1px !important; margin: 2px 0 4px 18px !important; padding: 0 0 0 8px !important; }
+    html body .side #nav .nav-sub a { height: 28px !important; padding: 0 9px !important; border-radius: var(--o-r1) !important; font-size: 12.5px !important; font-weight: 500 !important; }
+    html body .side #nav .nav-sub a .ic { width: 15px !important; height: 15px !important; } html body .side #nav .nav-sub a .ic svg { width: 14px !important; height: 14px !important; }
+    html body .side #nav > a.on, html body .side #nav .nav-sub a.on { background: color-mix(in srgb, var(--o-blue) 82%, transparent) !important; color: #fff !important; } html body .side #nav a.on :is(span, .ic, svg) { color: #fff !important; }
+    html body .side #nav .nav-gh > a.on { background: var(--o-f2) !important; color: var(--text) !important; } html body .side #nav .nav-gh > a.on :is(span, .ic, svg) { color: var(--text) !important; }
+
+    html body .side .sc-out { box-sizing: border-box !important; height: 28px !important; min-height: 0 !important; padding: 0 10px !important; border: 1px solid var(--o-line) !important; border-radius: 8px !important; background: var(--o-f2) !important; font-family: var(--o-font) !important; font-size: 12.5px !important; font-weight: 500 !important; }
+
+    html[data-mode="light"] body .side #nav .nav-sub a.on .ic svg, html[data-mode="light"] body .side #nav > a.on .ic svg, html[data-mode="light"] body .side #nav > a.on .ic svg *, html[data-mode="light"] body .side #nav .nav-sub a.on .ic svg * { stroke: #fff !important; }
+
+    /* ---- the menus and the windows */
+    html body .lab-menu.lab-menu { padding: 5px !important; border-radius: 10px !important; border: 1px solid var(--o-line2) !important; }
+    html body .lab-menu.lab-menu .lab-mi.danger:not(:hover):not(:focus-visible) { background: transparent !important; border-color: transparent !important; color: var(--uk-red) !important; }
+    html body #modal .modal { border-radius: 14px !important; }
+    html body #modal :is(.sbox, .tw-tile, .tw-card, .pg-nl, .sbar, .pu-box, .lab-ban) { border: 1px solid var(--o-line) !important; border-radius: var(--o-r2) !important; background: var(--o-f1) !important; box-shadow: none !important; }
+    html body #modal .lab-ban.ok { border-color: color-mix(in srgb, var(--ok) 32%, transparent) !important; }
+    html body #modal :is(.mh-ip, .tw-ends .mono, .td-ports i, .sbox .kv2 .mono) { font-family: var(--o-font) !important; font-variant-numeric: tabular-nums !important; }
+    html body #modal .modal-head > button { height: 28px !important; min-height: 0 !important; border-radius: 8px !important; font-size: 12.5px !important; font-weight: 550 !important; }
+    html body #modal :is(.modal-head, .sbar, .frm-act, .lb-a) > button:not(.pri):not(.primary):not(.danger):not(.del), html body #modal button.sm:not(.pri):not(.danger):not(.del) { border: 1px solid var(--o-line) !important; border-radius: 8px !important; background: var(--o-f2) !important; box-shadow: none !important; font-weight: 550 !important; }
+    html body #modal :is(.modal-head, .sbar, .frm-act, .lb-a) > button:not(.pri):not(.primary):not(.danger):not(.del):not(:disabled):hover, html body #modal button.sm:not(.pri):not(.danger):not(.del):not(:disabled):hover { background: var(--o-f3) !important; }
+    html body #modal button:is(.sm, .pri, .danger, :not([class]), [class=""]):not(.eye) { border-radius: 8px !important; }
+    html:not([lang="fa"]) body #modal .modal :is(label, small, h5, p, select, button, input:not(.mono)) { font-family: var(--o-font) !important; }
+    html body #modal :is(input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=file]), select) { border-radius: 8px !important; }
+  }
+}

@@ -18,4 +18,5 @@ def test_every_row_has_one_height_on_a_computer():
     block = CSS.split("the tunnel list: ONE height for every row", 1)[1]
     assert "@media (min-width: 761px) {" in block
     row = block.split("html body #page .tun-tbl tbody tr.clk > td {", 1)[1].split("}", 1)[0]
-    assert "height: 64px" in row and "white-space: nowrap" in row and "padding-top: 0" in row
+    assert "white-space: nowrap" in row and "padding-top: 0" in row
+    assert "tbody tr.clk > td { height: 50px !important;" in (WEB / "one.css").read_text(encoding="utf-8")          # (1.69.433: 50 px instead of 64, for the servers too)
