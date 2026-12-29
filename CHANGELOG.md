@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.69.424 - The public status page is one list
+
+> به زبان ساده: صفحهٔ وضعیت سرویس‌ها دیگر بخش جدای «سرویس‌های ویژه» ندارد. همه در یک فهرست می‌آیند: اول کشورها، بعد AI. اینکه کدام configها نشان داده نشوند، مثل قبل با تنظیم hide است.
+> In short: the tab "special services" is gone; the countries come first and the other configs after them. Which configs are left off is the setting `hide`, as before.
+
+The owner, 2026-12-29: "take the special services part out completely and merge it with the countries; do not show the direct configs, only AI-1 and AI-2". The page has one list now; the TCP and Cloud
+configs are left off by the owner's own setting (`hide`), not by the code.
+
 ## 1.69.423 - Replace server ends in minutes: nothing waits for the DNS change, the old server leaves by itself
 
 > به زبان ساده: Replace server برای سروری که tunnel ندارد و فقط config مستقیم دارد، حدود ده دقیقه طول می‌کشید و هفت دقیقه‌ی آن فقط انتظار برای پخش شدن تغییر DNS بود. از این نسخه پنجره همان موقع که کار واقعی تمام شد، تمام می‌شود و می‌توانید سرور بعدی را شروع کنید. سرور قدیمی چند دقیقه با اسم «old» در لیست می‌ماند تا مشتری‌هایی که هنوز آدرس قبلی را دارند قطع نشوند و بعد خودش از لیست می‌رود.

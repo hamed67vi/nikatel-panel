@@ -183,6 +183,7 @@ def test_the_page_reads_its_document_every_minute_and_does_not_stay_green_when_i
     assert "STALE = 15 * 60" in html and "اطلاعات تازه در دسترس نیست" in html and 'name="robots" content="noindex"' in html
     assert not re.search(r"https?://", html.replace("http://www.w3.org", ""))                     # nothing is loaded from anywhere else: no font, no script, no picture
     assert set(re.findall(r'url\("([^"]+)"\)', html)) == set(sp.FONTS) and all(f.is_file() for f in sp.FONTS.values())      # its font: the two files written beside it
+    assert "seg-group" not in html and "state.group" not in html and "!land(a) - !land(b)" in html          # (1.69.424) one list, the countries first
     assert "const FLAG = {" in html and "🇩🇪" not in html                                         # the flags are drawn in the page (Windows has no flag emoji)
     assert len(base64.b64encode(html.encode())) < 150_000                                       # it fits the action that writes it
 

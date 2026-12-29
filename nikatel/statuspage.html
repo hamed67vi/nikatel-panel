@@ -176,7 +176,6 @@
     <section class="hero" id="hero"><div class="pulse idle"></div><div><h1>در حال دریافت وضعیت…</h1><p>چند لحظه صبر کنید</p></div></section>
     <section class="tiles" id="tiles"></section>
     <div class="ctl">
-      <div class="seg" id="seg-group" data-i="0"><span class="thumb"></span><button data-v="land">کشورها</button><button data-v="special">سرویس‌های ویژه</button></div>
       <div class="seg" id="seg-range" data-i="0"><span class="thumb"></span><button data-v="24">۲۴ ساعت</button><button data-v="72">۳ روز</button></div>
     </div>
     <section class="list first" id="list"></section>
@@ -246,7 +245,7 @@ const tone = (c, j) => {
 const ping = c => c.ms ? `<span class="ping ${c.ms <= 60 ? "g" : c.ms <= 130 ? "" : "v"}" dir="ltr" title="تأخیر واقعی شبکه تا سرور مقصد">Ping <b>${Math.round(c.ms)}</b><i>ms</i></span>` : "";
 const ICON = {ok: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7v6M12 17h.01"/></svg>'};
-const state = {group: "land", range: 24, open: ""};
+const state = {range: 24, open: ""};
 const cuts = name => DATA.incidents.filter(x => x.name === name && x.from >= DATA.at - state.range * 3600);
 
 function hero() {
@@ -264,7 +263,7 @@ function hero() {
 }
 
 function list() {
-  const shown = all.filter(c => !!land(c) === (state.group === "land"));
+  const shown = all;          // one list, the countries first (the owner, 2026-12-29: no "special services" any more, "merge it with the countries")
   const n = Math.min(state.range, DATA.hours), first = DATA.start + (DATA.hours - n) * 3600;
   $("#list").innerHTML = shown.map((c, k) => {
     const v = state.range === 24 ? c.up24 : c.up72, my = cuts(c.name), last = my[0];
@@ -275,7 +274,7 @@ function list() {
       `<div class="strip">${cells}</div><div class="axis"><span dir="rtl">${state.range === 24 ? "۲۴ ساعت پیش" : "۳ روز پیش"}</span><span dir="rtl">اکنون</span></div>` +
       `<div class="more"><div><div class="facts"><div><b>${pct(c.up24)}</b>۲۴ ساعت اخیر</div><div><b>${pct(c.up72)}</b>۳ روز اخیر</div>` +
       `<div><b>${fa(my.length)}</b>قطعی بالای ۵ دقیقه</div><div><b>${last ? when(last.from, {weekday: "short", hour: "2-digit", minute: "2-digit"}) : "نداشته"}</b>آخرین قطعی</div></div></div></div></div>`;
-  }).join("") || `<div class="empty" style="border:0">در این گروه سرویسی نیست.</div>`;
+  }).join("") || `<div class="empty" style="border:0">سرویسی برای نمایش نیست.</div>`;
   const inc = DATA.incidents.filter(x => x.from >= DATA.at - state.range * 3600 && shown.some(c => c.name === x.name));
   $("#inc-n").textContent = inc.length ? fa(inc.length) + " مورد" : "هیچ موردی نیست";
   $("#inc").innerHTML = inc.length ? inc.slice(0, 30).map(x => `<div><b>${label({name: x.name})}</b><span>${when(x.from, {weekday: "long", hour: "2-digit", minute: "2-digit"})}</span><span>${fa(x.min)} دقیقه</span></div>`).join("")
@@ -284,7 +283,7 @@ function list() {
 
 function paint() {
   if (!DATA) return;
-  all = DATA.configs.slice().sort((a, b) => label(a).localeCompare(label(b), "fa"));
+  all = DATA.configs.slice().sort((a, b) => !land(a) - !land(b) || label(a).localeCompare(label(b), "fa"));
   hero();
   list();
   setTimeout(() => $("#list").classList.remove("first"), 2500);          // the rows rise once; the refresh of every minute does not play it again
@@ -304,7 +303,7 @@ document.querySelectorAll(".seg").forEach(seg => seg.addEventListener("click", e
   const b = e.target.closest("button");
   if (!b) return;
   seg.dataset.i = [...seg.querySelectorAll("button")].indexOf(b);
-  if (seg.id === "seg-group") state.group = b.dataset.v; else state.range = +b.dataset.v;
+  state.range = +b.dataset.v;
   if (DATA) list();
 }));
 const tip = $("#tip");
