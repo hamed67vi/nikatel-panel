@@ -42,6 +42,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 from sqlalchemy import select
 
@@ -99,6 +100,8 @@ SIDE_BY_SIDE = 4             # tunnels whose open connections are waited for at 
 _LOCK = threading.RLock()
 _BUILDING = threading.Lock()     # one build at a time: ports, names and the new server's links are never taken twice
 _LIVE: set[str] = set()          # the runs a thread of THIS process works on
+MAX_RUNS = 4                 # (1.69.427) replacements in hand at the same time: each one logs in to servers, installs a node and builds tunnels - the panel's own machine is small
+_CUR = threading.local()     # (1.69.427) the replacement THIS thread works on: `_load` and `_patch` mean that one
 _pause = time.sleep              # (a test replaces it)
 
 
@@ -250,8 +253,62 @@ def progress(run: dict) -> list[dict]:
 
 
 # ------------------------------------------------------------------ where a run stands (the settings key `replace`)
+def _all(doc: dict | None = None) -> list[dict]:
+    """(1.69.427; the owner, 2026-12-29: "let me replace several servers at the same time - their work is done side by side, not in a queue") Every replacement in hand: the one of the slot `run`, as
+    since 1.69.355, and the ones started while it was not put away yet (`more`)."""
+    doc = st.get("replace") if doc is None else doc
+    return [dict(r) for r in [doc.get("run") or {}, *(doc.get("more") or [])] if r]
+
+
+@contextmanager
+def _as(run_id: str):
+    """What follows in this thread is about this replacement."""
+    was = getattr(_CUR, "id", None)
+    _CUR.id = run_id
+
+    try:
+        yield
+    finally:
+        _CUR.id = was
+
+
 def _load() -> dict:
-    return dict(st.get("replace").get("run") or {})
+    """The replacement this thread works on; outside of one (a call of the page for "the" replacement, the job), the first in hand."""
+    rows, mine = _all(), getattr(_CUR, "id", None)
+
+    if mine:
+        return next((r for r in rows if r.get("id") == mine), {})
+
+    return rows[0] if rows else {}
+
+
+def _save(run: dict) -> None:
+    """Put a replacement back into its place (call it holding `_LOCK`)."""
+    doc = st.get("replace")
+    first, more = dict(doc.get("run") or {}), [dict(r) for r in doc.get("more") or []]
+
+    if not first or first.get("id") == run.get("id"):
+        st.put("replace", {"run": run})
+    elif any(r.get("id") == run.get("id") for r in more):
+        st.put("replace", {"more": [run if r.get("id") == run.get("id") else r for r in more]})
+    else:
+        st.put("replace", {"more": [*more, run]})
+
+
+def _forget(run_id: str) -> None:
+    """Take a replacement out of the store; the next one moves up into the first slot (call it holding `_LOCK`)."""
+    left = [r for r in _all() if r.get("id") != run_id]
+    st.put("replace", {"run": left[0] if left else {}, "more": left[1:]})
+
+
+def _pick(run_id: str, ok) -> dict:
+    """The replacement a call of the page means: the one it names, else the first that fits."""
+    rows = _all()
+
+    if run_id:
+        return next((r for r in rows if r.get("id") == run_id), {})
+
+    return next((r for r in rows if ok(r)), rows[0] if rows else {})
 
 
 def _patch(**changes) -> dict:
@@ -259,7 +316,7 @@ def _patch(**changes) -> dict:
         run = _load()
         run.update(changes)
         run["updated"] = int(time.time())
-        st.put("replace", {"run": run})
+        _save(run)
         return run
 
 
@@ -270,7 +327,7 @@ def _patch_item(old_id: int, **changes) -> dict:
         for it in run.get("items") or []:
             if it["old_id"] == old_id:
                 it.update(changes)
-                st.put("replace", {"run": run})
+                _save(run)
                 return it
 
     raise Halt("the tunnel is not part of this replacement any more")
@@ -282,12 +339,12 @@ def _item(old_id: int) -> dict:
 
 def active() -> bool:
     """A replacement that is running, or that stopped in the middle and was not closed."""
-    return bool(_load()) and _load().get("status") != "done"
+    return any(r.get("status") != "done" for r in _all())
 
 
 def holds(name: str) -> bool:
     """For the job of the standbys: the users' ports of this tunnel are in the hands of a replacement (a handover to its standby would sit above the redirect, and the standby leads to the old server)."""
-    return any(it["name"] == name and it.get("phase") in ("switch", "drain", "remove", "final", "back", "clean") for it in (st.peek("replace").get("run") or {}).get("items") or [])
+    return any(it["name"] == name and it.get("phase") in ("switch", "drain", "remove", "final", "back", "clean") for r in _all(st.peek("replace")) for it in r.get("items") or [])
 
 
 def _standing(run: dict) -> list[dict]:
@@ -300,7 +357,7 @@ def redirects() -> tuple[dict[int, dict[str, dict]], set[str]]:
     wanted: dict[int, dict[str, dict]] = {}
     known: set[str] = set()
 
-    for it in _load().get("items") or []:
+    for it in [it for r in _all() for it in r.get("items") or []]:
         if not it.get("map"):
             continue
 
@@ -518,9 +575,16 @@ def plan(old_id: int, host: str, ssh_user: str = "root", ssh_port: int = 22) -> 
     if get_settings().read_only:
         problems.append("The panel is read-only: nothing is changed.")
 
-    if active():
-        r = _load()
-        problems.append(f"The replacement of {r['old']['name']} is not finished: one at a time.")
+    others = [r for r in _all() if r.get("status") != "done"]          # (1.69.427: several at a time, each with servers of its own)
+
+    for r in others:
+        if old["id"] in (r["old"]["id"], r["new"]["id"]) or host in (r["old"]["host"], r["new"]["host"]):
+            problems.append(f"The replacement of {r['old']['name']} is not finished, and this server or this address is part of it.")
+        elif r["role"] == "iran" and old["role"] == "iran":
+            problems.append(f"The Iran server {r['old']['name']} is being replaced: one Iran server at a time (its tunnels are moved by the failover).")
+
+    if len(others) >= MAX_RUNS:
+        problems.append(f"{MAX_RUNS} replacements are in hand already: wait until one of them is finished.")
 
     with session() as db:
         there = db.scalar(select(Server).where(Server.host == host))
@@ -680,21 +744,29 @@ def start(old_id: int, host: str, password: str = "", ssh_user: str = "root", ss
     new = _server(new_id)
     run_id = f"{old['id']}-{new_id}-{int(time.time())}"
     with _LOCK:
-        if active():
-            raise ValueError("another replacement has just been started: one at a time")
+        if any(r.get("status") != "done" and ({old["id"], new_id} & {r["old"]["id"], r["new"]["id"]}) for r in _all()):
+            raise ValueError("a replacement with this server has just been started")
 
-        _archive(_load())          # (the last one is done but its window was never closed)
-        st.put("replace", {"run": {"id": run_id, "status": "running", "why": "", "role": old["role"], "old": {k: old[k] for k in ("id", "name", "host")}, "new": {"id": new_id, "name": new["name"], "host": host},
-                                   "remove_old": bool(remove_old), "quick": bool(quick), "step": "prepare", "items": [], "node": p["node"], "started": int(time.time()), "updated": int(time.time()), "stop": False, "aid": 0}})
+        if len([r for r in _all() if r.get("status") != "done"]) >= MAX_RUNS:
+            raise ValueError(f"{MAX_RUNS} replacements are in hand already: wait until one of them is finished")
 
-    if old["role"] == "foreign":
-        _gather()
+        for r in [r for r in _all() if r.get("status") == "done"]:          # (done, but its window was never closed)
+            _archive(r)
+            _forget(r["id"])
 
-    with session() as db:
-        emit(db, "info", "servers", f"The replacement of {old['name']} ({old['host']}) by {host} has started.", old["name"])
+        _save({"id": run_id, "status": "running", "why": "", "role": old["role"], "old": {k: old[k] for k in ("id", "name", "host")}, "new": {"id": new_id, "name": new["name"], "host": host},
+               "remove_old": bool(remove_old), "quick": bool(quick), "step": "prepare", "items": [], "node": p["node"], "started": int(time.time()), "updated": int(time.time()), "stop": False, "aid": 0})
 
-    _launch("manual")
-    return state()
+    with _as(run_id):
+        if old["role"] == "foreign":
+            _gather()
+
+        with session() as db:
+            emit(db, "info", "servers", f"The replacement of {old['name']} ({old['host']}) by {host} has started.", old["name"])
+
+        _launch("manual")
+
+    return {**state(), "id": run_id}
 
 
 def _launch(source: str) -> int:
@@ -716,25 +788,27 @@ def _launch(source: str) -> int:
     return aid
 
 
-def stop() -> dict:
+def stop(run_id: str = "") -> dict:
     """Stop at the next safe place. A tunnel whose old one still stands goes back to it; one that is past that point is finished first."""
-    run = _load()
+    run = _pick(run_id, lambda r: r.get("status") == "running")
 
     if run.get("status") != "running":
         raise ValueError("no replacement is running")
 
-    _patch(stop=True)
+    with _as(run["id"]):
+        _patch(stop=True)
+
     return state()
 
 
 WAITING = ("drain", "undo")          # the phases in which open connections are waited for
 
 
-def skip() -> dict:
+def skip(run_id: str = "") -> dict:
     """(1.69.365; the owner, 2026-12-22, with a picture of the window: "an optional skip at this stage - when I skip, the tunnel changes at once and we need not wait until the users' earlier connections have ended")
     The waits for open connections that are running NOW end at once: what is still open on an old tunnel is cut when it goes, and reconnects through the new server. Nothing else is skipped - the temporary tunnel must
     be up and the redirect must stand before the old tunnel is removed, as always - and a tunnel whose turn comes later waits as always, until Skip is pressed again."""
-    run = _load()
+    run = _pick(run_id, lambda r: r.get("status") == "running" and any(it.get("phase") in WAITING for it in r.get("items") or []))
 
     if run.get("status") != "running":
         raise ValueError("no replacement is running")
@@ -742,7 +816,9 @@ def skip() -> dict:
     if not any(it.get("phase") in WAITING for it in run.get("items") or []):
         raise ValueError("nothing is waiting for open connections right now")
 
-    _patch(skip=int(time.time()))
+    with _as(run["id"]):
+        _patch(skip=int(time.time()))
+
     return state()
 
 
@@ -751,9 +827,9 @@ def _skipped(since: int) -> bool:
     return int(_load().get("skip") or 0) > int(since or 0)
 
 
-def resume() -> dict:
+def resume(run_id: str = "") -> dict:
     """Continue a replacement that stopped or failed, from where it stands."""
-    run = _load()
+    run = _pick(run_id, lambda r: r.get("status") in ("stopped", "failed"))
 
     if not run or run.get("status") not in ("stopped", "failed"):
         raise ValueError("there is no stopped replacement to continue")
@@ -761,14 +837,19 @@ def resume() -> dict:
     if get_settings().read_only:
         raise ValueError("the panel is read-only: nothing is changed")
 
-    _patch(status="running", stop=False, why="")
-    _launch("manual")
+    with _as(run["id"]):
+        _patch(status="running", stop=False, why="")
+        _launch("manual")
+
     return state()
 
 
-def close() -> dict:
+def close(run_id: str = "") -> dict:
     """Put a replacement away (done, or stopped for good). Refused while customers stand on a redirect of it."""
-    run = _load()
+    run = _pick(run_id, lambda r: r.get("status") != "running")
+
+    if run_id and not run:          # (put away in another window already)
+        return state()
 
     if run.get("status") == "running":
         raise ValueError("it is running: stop it first")
@@ -785,7 +866,9 @@ def close() -> dict:
 
     with _LOCK:
         _archive(run)
-        st.put("replace", {"run": {}})
+
+        if run:
+            _forget(run["id"])
 
     return state()
 
@@ -801,20 +884,21 @@ def _archive(run: dict) -> None:
 def state() -> dict:
     """What the page shows: the run in hand with its steps and tunnels, the last ones, and (1.69.365) the temporary tunnels that still empty in the background."""
     doc = st.get("replace")
-    run = dict(doc.get("run") or {})
     helpers = [dict(h) for h in doc.get("helpers") or []]
-    out: dict = {"run": None, "history": list(doc.get("history") or [])[::-1], "late": [{"name": x["name"], "now": x.get("now") or ""} for x in doc.get("late") or []],
+    out: dict = {"run": None, "runs": [], "history": list(doc.get("history") or [])[::-1], "late": [{"name": x["name"], "now": x.get("now") or ""} for x in doc.get("late") or []],
                  "helpers": [{"name": h["name"], "temp": h["temp"], "left": h.get("left")} for h in helpers],
                  "leaving": [{"name": x["name"], "was": x["was"], "host": x["host"], "mins": max(0, -(-(int(x["after"]) - int(time.time())) // 60))} for x in doc.get("leaving") or []]}          # (1.69.423)
 
-    if run:
+    for run in _all(doc):
         past = run["status"] not in ("running", "done") and bool(_standing(run))          # (it cannot be given up now: `close` says why)
         mine = {h["temp"]: h for h in helpers}
-        out["run"] = {"id": run["id"], "status": run["status"], "why": run.get("why") or "", "old": run["old"], "new": run["new"], "role": run["role"], "aid": run.get("aid") or 0, "started": run.get("started"),
+        row = {"id": run["id"], "status": run["status"], "why": run.get("why") or "", "old": run["old"], "new": run["new"], "role": run["role"], "aid": run.get("aid") or 0, "started": run.get("started"),
                       "stopping": bool(run.get("stop")) and run["status"] == "running", "past": past, "quick": bool(run.get("quick")), "steps": progress(run),
                       "can_skip": run["status"] == "running" and not run.get("stop") and any(it.get("phase") in WAITING for it in run.get("items") or []),
                       "tunnels": [_shown(it, mine.get(it.get("temp") or "") if it.get("phase") == "done" else None) for it in run.get("items") or []]}
+        out["runs"].append(row)          # (1.69.427) every replacement in hand; `run` stays the first of them, as before
 
+    out["run"] = out["runs"][0] if out["runs"] else None
     return out
 
 
@@ -873,6 +957,11 @@ class _hold:
 
 # ------------------------------------------------------------------ the story
 def _work(aid: int, run_id: str) -> None:
+    with _as(run_id):
+        _work_on(aid, run_id)
+
+
+def _work_on(aid: int, run_id: str) -> None:
     try:
         _patch(aid=aid)
         run = _load()
@@ -1153,7 +1242,11 @@ def _round(aid: int, items: list[dict], todo: list[dict]) -> None:
     if any(it["phase"] in PHASES and PHASES.index(it["phase"]) > PHASES.index("switch") for it in items):
         proved.set()
 
+    mine = getattr(_CUR, "id", None)
+
     def work(it: dict, first: bool) -> Exception | None:
+        _CUR.id = mine          # (a thread of the pool: it works on the replacement of the thread that called it)
+
         try:
             while not first and not proved.is_set():
                 if broken.is_set():
@@ -1965,7 +2058,7 @@ def _helper_one(h: dict) -> None:
         back; until then the entry stays (a week at the most)."""
     temp = h["temp"]
 
-    if any(it.get("temp") == temp and it.get("phase") != "done" for it in _load().get("items") or []):
+    if any(it.get("temp") == temp and it.get("phase") != "done" for r in _all() for it in r.get("items") or []):
         return
 
     srv, row = _server(h["iran_id"]), _temp_row(h)
@@ -2072,8 +2165,7 @@ def _leaving_look(now: float | None = None) -> None:
     from . import panels
 
     now = time.time() if now is None else now
-    run = _load()
-    busy = {run["old"]["id"], run["new"]["id"]} if run.get("status") in ("running", "stopped", "failed") else set()
+    busy = {x for r in _all() if r.get("status") in ("running", "stopped", "failed") for x in (r["old"]["id"], r["new"]["id"])}
 
     for x in [dict(v) for v in st.get("replace").get("leaving") or []]:
         if x["after"] > now or x["server_id"] in busy:
@@ -2195,22 +2287,24 @@ def run() -> None:
 
     _helpers_kick()
     _leaving_kick()
-    r = _load()
+    going = [r for r in _all() if r.get("status") == "running"]
 
-    if r.get("status") == "running":
+    if going:
         _let_go()
 
-    if r.get("status") == "running" and r["id"] not in _LIVE:
+    for r in going:
+        if r["id"] in _LIVE:
+            continue
+
         log.info("replace: the replacement of %s goes on", r["old"]["name"])
 
         try:
-            _launch("auto")
+            with _as(r["id"]):
+                _launch("auto")
         except ValueError as e:
             log.info("replace: not taken up now: %s", str(e)[:120])
 
-        return
-
-    if r.get("status") != "running":
+    if not going:
         with session() as db:
             ids = [t.id for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True))) if (t.record or {}).get("replace_guard")]
 

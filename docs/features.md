@@ -337,6 +337,14 @@ Asked by the owner on 2026-12-16: "an option here: I press it, give only the IP,
 *Servers → Replace server* (or *Replace this server…* in a server's menu) → the server, the new IP → *Check* → *Replace*. The work is one story of the panel (`services/replace.py`); it stands in the settings key
 `replace`, so a restart of the panel does not lose it (job `replace`, every 30 s, takes it up).
 
+**Several at the same time (1.69.427).** The owner, 2026-12-29: "let me press Replace for several servers at once - their work is done at the same time, not in a queue". Until then a second replacement
+was refused while one was in hand. Now up to four (`MAX_RUNS`) run side by side, each with its own story, its own steps and its own Stop / Skip / Continue / OK (the calls take `?id=`; `GET /api/replace`
+answers `runs`, and `run` stays the first of them). The store: the slot `run` as before, and `more` for the ones started beside it; a thread works on the replacement it was started for (`_as`, `_load`).
+What is NOT shared: a machine is part of one replacement only (the old and the new server of each), and one Iran server at a time, because its tunnels are moved by the failover. What IS shared and
+therefore taken in turns: tunnels are still built one after the other (`_BUILDING`), so no port and no name is taken twice on an Iran server two replacements meet on; the waits for open connections run at
+the same time. After a restart of the panel the job takes up every one that was running. The window: with more than one in hand the button of the bar says "Replacing N servers" and opens a list, one row
+each; "Replace another server" is in every window.
+
 **Nothing waits for the DNS change (1.69.423).** The owner, 2026-12-29: "a server with no tunnel on it, only a direct config, must be replaced fast - not an hour of waiting". A replacement used to stand still
 for the time a DNS change needs to reach every device (the longest TTL of the records plus five minutes, half an hour at the most): seven of the ten minutes of a server without tunnels, measured on a real
 one. Now the story ends as soon as the records, the final check and the names are done: the new server carries the name at once, the old one stays in the list as `<name>-old` (settings `replace.leaving`) and

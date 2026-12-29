@@ -38,6 +38,7 @@ def _do(fn, *args, **kw):
 @router.get("/replace")
 def replace_state():
     """The replacement in hand (`run`: its steps, its tunnels with the phase each is in, why it stopped) or null, the last ten, the nodes that wait for the night to get their name back.
+    `runs` (1.69.427): every replacement in hand - several run at the same time, each with servers of its own; `run` is the first of them.
     `helpers` (1.69.365): the temporary tunnels of tunnels that are on the new server already and still wait for their open connections to end (`left`)."""
     return {"ok": True, **replace.state()}
 
@@ -60,25 +61,25 @@ def replace_start(body: StartIn):
 
 
 @router.post("/replace/stop")
-def replace_stop():
-    """Stop at the next safe place: a tunnel whose old one still stands goes back to it; one past that point is finished first."""
-    return _do(replace.stop)
+def replace_stop(id: str = ""):
+    """Stop at the next safe place: a tunnel whose old one still stands goes back to it; one past that point is finished first. `id` (1.69.427): which replacement, of `runs`; without it the first that runs."""
+    return _do(replace.stop, id)
 
 
 @router.post("/replace/skip")
-def replace_skip():
+def replace_skip(id: str = ""):
     """(1.69.365) End the waits for open connections that are running now (`run.can_skip`): what is still open on an old tunnel is cut when it goes and reconnects through the new server. A tunnel whose turn comes later
     waits as always."""
-    return _do(replace.skip)
+    return _do(replace.skip, id)
 
 
 @router.post("/replace/continue")
-def replace_continue():
+def replace_continue(id: str = ""):
     """Continue a replacement that stopped or failed, from where it stands."""
-    return _do(replace.resume)
+    return _do(replace.resume, id)
 
 
 @router.post("/replace/close")
-def replace_close():
+def replace_close(id: str = ""):
     """Put a finished or stopped replacement away. Refused while customers stand on one of its temporary tunnels."""
-    return _do(replace.close)
+    return _do(replace.close, id)

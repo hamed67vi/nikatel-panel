@@ -889,13 +889,14 @@ def test_the_old_server_can_stay_in_the_list(world):
     assert _servers()["DE1"] == NEW and _servers()["DE1-old"] == OLD
 
 
-def test_one_replacement_at_a_time_and_marks_nobody_holds_are_taken_off(world):
+def test_a_machine_is_in_one_replacement_only_and_marks_nobody_holds_are_taken_off(world):
     ids = _rows()
     replace.start(ids["de1"], NEW)
-    assert "one at a time" in " ".join(replace.plan(ids["fr"], "203.0.113.99")["problems"])
+    assert replace.plan(ids["fr"], "203.0.113.99")["problems"] == []          # (1.69.427: another server may be replaced at the same time)
+    assert "part of it" in " ".join(replace.plan(ids["fr"], NEW)["problems"])          # ... but not with a machine that is in hand
 
-    with pytest.raises(ValueError, match="one at a time"):
-        replace.start(ids["fr"], "203.0.113.99")
+    with pytest.raises(ValueError, match="part of it"):
+        replace.start(ids["fr"], NEW)
 
     with pytest.raises(ValueError, match="stop it first"):
         replace.close()
@@ -1193,7 +1194,7 @@ def test_a_minimised_replace_window_has_one_chip_that_says_where_the_replacement
     assert "window.dockDropKey = key =>" in back and "window.dockHas = key =>" in back
     assert "const live = it.key && DOCK_LIVE[it.key], said = live && live.status();\n  if (said) return said;" in app          # the chip says how far it is NOW
     assert "(window.DOCK_LIVE = window.DOCK_LIVE || {}).rp = {" in js and 'if (window.dockDropKey) dockDropKey("rp");' in js and 'dockHas("rp") ? 5000 : 15000' in js
-    assert "open() { if (!RP.run || RP.view !== \"run\") return false; openRun(); look(); return true; }" in js
+    assert "if (!RP.run || RP.view !== \"run\") return false; openRun(); look(); return true; }" in js
     assert app.index("/* ---- the task dock") < app.index("const DOCK_LIVE = window.DOCK_LIVE = window.DOCK_LIVE || {};")
 
 
@@ -1340,3 +1341,147 @@ def test_a_server_that_is_off_goes_at_once_as_before(world):
 def test_the_window_says_that_the_old_server_leaves_by_itself():
     js = (WEB / "replace.js").read_text(encoding="utf-8")
     assert "leaving: d.leaving || []" in js and "(RP.leaving || []).find(v => v.host === r.old.host)" in js and "then it leaves by itself." in js and "${gone(r)}" in js
+
+
+# ------------------------------------------------------------------ 1.69.427: several servers are replaced at the same time
+NEW2 = "203.0.113.61"
+
+
+def _both(world, ids):
+    world.listen.update({"203.0.113.70": {22, 9001}, NEW2: {22, 9001}})
+    a = replace.start(ids["de1"], NEW)["id"]
+    b = replace.start(ids["fr"], NEW2)["id"]
+    return a, b
+
+
+def test_two_servers_are_replaced_side_by_side_each_with_its_own_story(world):
+    ids = _rows()
+    a, b = _both(world, ids)
+    assert a != b and [r["old"]["name"] for r in replace.state()["runs"]] == ["DE1", "FR"] and replace.state()["run"]["id"] == a
+    assert [e for e in world.log if e[0] == "launch"] == [("launch", "manual"), ("launch", "manual")]
+    errs = []
+
+    def one(aid, rid):
+        try:
+            replace._work(aid, rid)
+        except Exception as e:  # noqa: BLE001  told below
+            errs.append(e)
+
+    ts = [threading.Thread(target=one, args=(7, a)), threading.Thread(target=one, args=(8, b))]
+
+    for t in ts:
+        t.start()
+
+    for t in ts:
+        t.join(60)
+
+    assert not errs and not any(t.is_alive() for t in ts)
+    assert {r["old"]["name"]: r["status"] for r in replace.state()["runs"]} == {"DE1": "done", "FR": "done"}, [r["why"] for r in replace.state()["runs"]]
+
+    for _ in range(4):
+        replace._helpers_look()
+
+    replace._leaving_look(world.time() + 3600)
+    assert world.cuts == [] and _servers() == {"ir1": "203.0.113.5", "ir2": "203.0.113.9", "DE1": NEW, "FR": NEW2}
+    rows = _tunnels()
+    assert {n: v[0] for n, v in rows.items()} == {"de1-ir1": NEW, "de1-ir2": NEW, "fr-ir1": NEW2} and not any(world.nat.values())          # every tunnel on its own new server, nothing left behind
+    assert rows["de1-ir1"][1] == [8072] and rows["fr-ir1"][1] == [9001]
+    builds = [e for e in world.log if e[0] == "build"]
+    assert len({(e[1], e[3]) for e in builds}) == len(builds)          # built one after the other: no name and no port was taken twice
+    assert replace.close(a)["run"]["id"] == b and replace.close(b)["run"] is None          # the next one moves up into the first place
+    assert sorted(h["old"] for h in replace.state()["history"]) == ["DE1", "FR"]
+
+
+def test_each_replacement_is_stopped_continued_and_put_away_by_itself(world):
+    ids = _rows()
+    a, b = _both(world, ids)
+    assert replace.stop(b)["runs"][1]["stopping"] and not replace.state()["runs"][0]["stopping"]          # Stop means the one it names
+
+    with pytest.raises(replace.Stopped), replace._as(b):
+        replace._rest(0)
+
+    with replace._as(a):
+        replace._rest(0)          # the other one goes on
+
+    with replace._as(b):
+        replace._ended(8, replace.Stopped("stopped by you"))
+
+    assert [r["status"] for r in replace.state()["runs"]] == ["running", "stopped"] and replace.active()
+
+    with pytest.raises(ValueError, match="stop it first"):
+        replace.close(a)
+
+    assert [r["id"] for r in replace.close(b)["runs"]] == [a] and replace.close(b)["runs"][0]["id"] == a          # put away once; a second press changes nothing
+    c = replace.start(ids["fr"], NEW2)["id"]          # ... and its server can be replaced anew
+    assert replace.resume.__defaults__ == ("",) and [r["id"] for r in replace.state()["runs"]] == [a, c]
+    world.log.clear()
+    replace.run()          # after a restart of the panel the job takes up EVERY one that was running
+    assert world.log == [("launch", "auto"), ("launch", "auto")]
+    assert replace.holds("de1-ir1") is False and replace._load()["id"] == a
+
+    with replace._as(c):
+        assert replace._load()["old"]["name"] == "FR" and replace._patch(why="x")["id"] == c
+
+    assert [r["why"] for r in replace.state()["runs"]] == ["", "x"]
+
+
+def test_what_stands_in_the_way_of_one_more(world, monkeypatch):
+    ids = _rows()
+
+    with session() as db:
+        db.add_all([Server(name="ir3", host="203.0.113.11", role="iran", online=True), Server(name="NL", host="203.0.113.80", role="foreign", online=True)])
+
+    _both(world, ids)
+
+    with session() as db:
+        new_de = db.scalar(select(Server.id).where(Server.name == "DE1-new"))
+        nl = db.scalar(select(Server.id).where(Server.name == "NL"))
+
+    said = lambda old, host: " ".join(replace.plan(old, host)["problems"])
+    assert "part of it" in said(ids["de1"], "203.0.113.90") and "part of it" in said(new_de, "203.0.113.90") and "part of it" in said(nl, NEW2)
+    assert replace.plan(nl, "203.0.113.90")["problems"] == []
+    monkeypatch.setattr(replace, "MAX_RUNS", 2)
+    assert "2 replacements are in hand already" in said(nl, "203.0.113.90")
+
+    with pytest.raises(ValueError, match="in hand already"):
+        replace.start(nl, "203.0.113.90")
+
+    monkeypatch.setattr(replace, "MAX_RUNS", 4)
+    st.put("replace", {"more": [{**replace._all()[1], "role": "iran"}]})
+    assert "one Iran server at a time" in said(ids["ir2"], "203.0.113.12") and "one Iran server at a time" not in said(nl, "203.0.113.90")
+
+
+def test_the_redirects_and_the_marks_of_every_replacement_count(world):
+    item = {"old_id": 1, "name": "t1", "iran": "ir1", "iran_id": 5, "temp": "t1-rp", "map": "8072:40072", "protos": "tcp"}
+    st.put("replace", {"run": {"id": "x", "status": "running", "role": "foreign", "old": {"id": 1, "name": "A", "host": "h1"}, "new": {"id": 2, "name": "A-new", "host": "h2"}, "items": []},
+                       "more": [{"id": "y", "status": "running", "role": "foreign", "old": {"id": 3, "name": "B", "host": "h3"}, "new": {"id": 4, "name": "B-new", "host": "h4"}, "items": [{**item, "phase": "drain"}]}]})
+    assert replace.holds("t1") and replace.redirects()[0] == {5: {"t1-rp": {"name": "t1-rp", "use": {"map": "8072:40072", "protos": "tcp"}}}}
+    from nikatel.services import standin
+
+    src = Path(standin.__file__).read_text(encoding="utf-8")
+    assert 'for run in [rep.get("run") or {}, *(rep.get("more") or [])]' in src          # a server of ANY replacement in hand gets no stand-in meanwhile
+    st.put("replace", {"run": {}, "more": []})
+    assert not replace.holds("t1") and not replace.active()
+
+
+def test_the_api_names_the_replacement(world, client):
+    ids = _rows()
+    a, b = _both(world, ids)
+    get_settings().read_only = False
+    out = client.post("/api/replace/stop", params={"id": b}).json()
+    assert [x["stopping"] for x in out["runs"]] == [False, True] and out["run"]["id"] == a
+    assert client.post("/api/replace/close", params={"id": a}).status_code == 400          # it runs
+    assert client.post("/api/replace/stop", params={"id": "nobody"}).status_code == 400 and client.post("/api/replace/continue", params={"id": a}).status_code == 400
+    assert [x["id"] for x in client.get("/api/replace").json()["runs"]] == [a, b]
+
+
+def test_the_window_lists_the_replacements_in_hand_and_every_button_names_its_own():
+    js, css = (WEB / "replace.js").read_text(encoding="utf-8"), (WEB / "lab.css").read_text(encoding="utf-8")
+    assert "RP.runs = d.runs || (d.run ? [d.run] : []);" in js and "const pick = () => RP.runs.find(r => r.id === RP.cur) || inHand()[0] || RP.runs[0] || null;" in js
+    assert '"/api/replace/" + what + "?id=" + encodeURIComponent(RP.cur || "")' in js          # Stop, Skip, Continue and OK mean the replacement the window shows
+    assert "take(d); RP.form.host = \"\"; openRun(d.id); refresh();" in js          # the window of the one that was just started
+    assert "if (!id && all.length === 1) { openRun(all[0].id); return; }" in js and "if (!id && all.length > 1) { drawList(); return; }" in js and "if (mine) { openRun(mine.id); return; }" in js
+    assert 'onclick="srvReplaceOpen(\'${esc(r.id)}\')"' in js and 'onclick="srvReplaceNew()">Replace another server</button>' in js and 'btn("srvReplaceNew()", "Replace another server")' in js
+    assert "<b>${all.length} servers</b>" in js and "`${all.length} replacements · ${going} running`" in js          # the button of the bar and the chip count them
+    assert "if (RP.runs.length) drawList(); else closeModal();" in js and "if (RP.runs.some(r => r.status === \"running\")) RP.timer" in js
+    assert ".rp-pick { cursor: pointer; }" in css and "#rp-list { display: grid; gap: 12px; }" in css and ".rp-tr.bad > span { color: #ff6b8b; }" in css

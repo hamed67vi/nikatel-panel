@@ -361,9 +361,9 @@ def _stop(s: dict, conf: dict, now: float) -> str:
     if autopilot.mass_on():
         return "a failover of several servers is running"
 
-    run = st.get("replace").get("run") or {}
+    rep = st.get("replace")
 
-    if run and s["host"] in ((run.get("old") or {}).get("host"), (run.get("new") or {}).get("host")):
+    if any(run and s["host"] in ((run.get("old") or {}).get("host"), (run.get("new") or {}).get("host")) for run in [rep.get("run") or {}, *(rep.get("more") or [])]):          # (1.69.427: several at a time)
         return "the server is being replaced"
 
     if len([t for t in (conf.get("starts") or {}).get(s["name"], []) if now - t < 86400]) >= PER_DAY:

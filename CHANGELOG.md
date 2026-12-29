@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.69.427 - Several servers are replaced at the same time
+
+> به زبان ساده: تا حالا تا یک Replace server تمام نمی‌شد، پنل اجازه‌ی شروع بعدی را نمی‌داد. از این نسخه می‌توانید تا چهار سرور را پشت سر هم بزنید و همه هم‌زمان کار می‌کنند. هر کدام پنجره، مرحله‌ها و دکمه‌ی Stop خودش را دارد، و دکمه‌ی بالای صفحه لیست همه را نشان می‌دهد.
+> In short: up to four replacements run side by side, each with its own story and buttons; a machine is part of one replacement only, and tunnels are still built one after the other.
+
+The owner, 2026-12-29: "for Replace server: let me press it for several servers at once, so their work is done at the same time and does not go into a queue".
+
+- `services/replace.py`: the store keeps the slot `run` and gets `more` (settings `replace`); `_all` reads both, `_as(run_id)` / `_CUR` say which replacement a thread works on, so `_load`, `_patch` and
+  everything that used them mean that one. `_work` and the threads of a round of tunnels run inside it. `stop`, `skip`, `resume` and `close` take the id of a replacement; without one they mean the first
+  that fits, as before. `state()` answers `runs`; `run` is the first of them. `start` answers the id of the one it started.
+- `plan` / `start`: the old "one at a time" is gone. Refused: a server or an address that is part of a replacement in hand; a second Iran server (its tunnels are moved by the failover, one server at a
+  time); a fifth replacement (`MAX_RUNS` = 4: the panel's own machine is small).
+- Shared and taken in turns as before: one build at a time over all replacements (`_BUILDING`). `holds`, `redirects`, the look at the temporary tunnels, the old servers that leave by themselves and the
+  stand-in's "the server is being replaced" count every replacement.
+- The job takes up EVERY running replacement after a restart of the panel; the marks nobody holds come off when none is running.
+- The window: a list of the replacements in hand when there are several, "Replace another server" in every window, the button of the bar says "Replacing N servers", one chip at the bottom for all of
+  them. From the menu of a server that is being replaced its own window opens; from any other server the form.
+
+
 ## 1.69.426 - Gaming DNS: registering an address looks after itself - a spare for the page, a link that registers by itself, shared addresses
 
 > به زبان ساده: ثبت IP در DNS گیمینگ محکم‌تر شد. اگر دو مشتری پشت یک IP مشترک باشند یا IP قبلی یک مشتری به نفر دیگری برسد، هر دو می‌توانند ثبت کنند و دیگر پیام «برای اشتراک دیگری ثبت شده» نمی‌بینند. اشتراک‌هایی که بیش از ۳۰ روز از پایانشان گذشته خودشان از لیست پنل می‌روند تا ظرفیت ۱۰۰۰ تایی پر نشود. اگر هم بخشی از پنل پشت سر هم خطا بدهد، در Log به شما گفته می‌شود. یک حالت تازه هم هست که در آن هیچ ترافیک بازی از سرور ایران رد نمی‌شود و ایران فقط به سؤال‌های DNS جواب می‌دهد؛ اگر سرور خارج جواب ندهد، بازی از مسیر عادی خود مشتری می‌رود. صفحه‌ی ثبت IP هم زاپاس دارد: اگر سروری که صفحه روی آن است سه دقیقه جواب ندهد، پنل خودش آدرس صفحه را روی سرور DNS دیگر می‌برد. مشتری هم می‌تواند «لینک ثبت خودکار» را نگه دارد تا با هر بار باز کردنش، IP تازه بدون زدن دکمه ثبت شود.
