@@ -4068,6 +4068,7 @@ cat > $d/pgnode.sh <<'EOS'
 set -e; export DEBIAN_FRONTEND=noninteractive
 d=/var/lib/nikatel-install; cd $d
 command -v curl >/dev/null 2>&1 || { apt-get update -qq >/dev/null; apt-get install -y -qq curl >/dev/null; }
+command -v apt-get >/dev/null 2>&1 && { timeout 150 apt-get update -qq >/dev/null 2>&1 || true; }          # (1.69.430) a server that is a few minutes old has not read its package lists yet, and the installer then fails with "Failed to install jq with apt-get" (seen on a real replacement, 2026-12-29)
 curl -fsSL https://github.com/PasarGuard/scripts/raw/main/pg-node.sh -o pg-node.sh
 [ -s pg-node.sh ] || { echo DOWNLOAD_FAILED; shred -u pgnode.key 2>/dev/null; exit 1; }
 timeout 900 bash -c "$(cat pg-node.sh)" @ install -y --api-key "$(cat pgnode.key)" --self-signed --use-grpc --service-port @PORT@ --install-service --api-port @APIPORT@ < /dev/null > pg-install.log 2>&1 || true

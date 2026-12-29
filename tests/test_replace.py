@@ -1485,3 +1485,59 @@ def test_the_window_lists_the_replacements_in_hand_and_every_button_names_its_ow
     assert "<b>${all.length} servers</b>" in js and "`${all.length} replacements · ${going} running`" in js          # the button of the bar and the chip count them
     assert "if (RP.runs.length) drawList(); else closeModal();" in js and "if (RP.runs.some(r => r.status === \"running\")) RP.timer" in js
     assert ".rp-pick { cursor: pointer; }" in css and "#rp-list { display: grid; gap: 12px; }" in css and ".rp-tr.bad > span { color: #ff6b8b; }" in css
+
+
+def test_a_replacement_that_stopped_can_be_removed_from_the_list_without_opening_it():
+    """1.69.430 - the owner, 2026-12-29: two rows "It stopped" and nothing to remove them with. The row has its own Remove; it is the close the window inside already had."""
+    js, css = ((WEB / n).read_text(encoding="utf-8") for n in ("replace.js", "lab.css"))
+    row = js[js.index("const listHtml"):js.index("These replacements work at the same time")]
+    assert "srvReplaceDrop('${esc(r.id)}')" in row and "event.stopPropagation()" in row and 'run ? "<i></i>"' in row          # (a running one has no such button, and the click does not open the row)
+    drop = js[js.index("window.srvReplaceDrop"):js.index("window.srvReplaceClose")]
+    assert '"/api/replace/close?id=" + encodeURIComponent(id)' in drop and 'r.status === "running"' in drop and "gconfirm(" in drop and 'r.status !== "done"' in drop
+    assert ".rp-tr.rp-pick > .rp-drop" in css
+
+
+def test_putting_one_failed_replacement_away_leaves_the_other_one_alone(monkeypatch):
+    replace.st.put("replace", {"run": {"id": "a", "status": "failed", "items": [], "role": "foreign", "old": {"id": 1, "name": "x"}, "new": {"id": 2, "host": "192.0.2.2"}},
+                               "more": [{"id": "b", "status": "failed", "items": [], "role": "foreign", "old": {"id": 3, "name": "y"}, "new": {"id": 4, "host": "192.0.2.4"}}]})
+    monkeypatch.setattr(replace, "_archive", lambda run: None)
+    assert [r["id"] for r in replace._all()] == ["a", "b"]
+    replace.close("b")
+    assert [r["id"] for r in replace._all()] == ["a"]
+    replace.close("a")
+    assert replace._all() == []
+
+
+def test_a_node_replaced_twice_in_a_day_waits_for_the_real_name_not_for_the_spare_one():
+    """1.69.430 - the owner, 2026-12-29, a picture of a node called SW-new-new: the second replacement took the spare name of the first for the name."""
+    first = replace.late_add([], {"panel_id": 1, "new_id": 75, "name": "SW", "temp": "SW-new"}, False, 100)
+    assert first == [{"panel_id": 1, "node_id": 75, "name": "SW", "now": "SW-new", "after": 100, "soon": False}]
+    second = replace.late_add([*first, {"panel_id": 1, "node_id": 74, "name": "TR3", "now": "TR3-new", "after": 90}], {"panel_id": 1, "new_id": 80, "name": "SW-new", "temp": "SW-new-new"}, True, 200)
+    assert second == [{"panel_id": 1, "node_id": 74, "name": "TR3", "now": "TR3-new", "after": 90}, {"panel_id": 1, "node_id": 80, "name": "SW", "now": "SW-new-new", "after": 200, "soon": True}]
+    assert replace.late_add(second, {"panel_id": 1, "new_id": 80, "name": "SW", "temp": "SW-new"}, True, 300)[-1]["name"] == "SW" and len(replace.late_add(second, {"panel_id": 1, "new_id": 80, "name": "SW", "temp": "SW-new"}, True, 300)) == 2
+
+
+def test_a_server_without_tunnels_gets_its_node_name_back_at_once_and_one_with_tunnels_at_night(monkeypatch):
+    from nikatel.services import panels as panels_mod
+
+    done = []
+    monkeypatch.setattr(panels_mod, "cred_for", lambda pid: {"id": pid})
+    monkeypatch.setattr(replace.pg_nodes, "node_edit", lambda c, node_id, changes: done.append((node_id, changes["name"])))
+    noon = 1_800_000_000 - (1_800_000_000 + 12600) % 86400 + 12 * 3600          # 12:00 in Tehran
+    replace.st.put("replace", {"late": [{"panel_id": 1, "node_id": 78, "name": "NL2", "now": "NL2-new", "after": noon, "soon": True}, {"panel_id": 1, "node_id": 74, "name": "TR3", "now": "TR3-new", "after": noon, "soon": False},
+                                        {"panel_id": 1, "node_id": 79, "name": "DE2", "now": "DE2-new", "after": noon, "soon": True}],
+                               "leaving": [{"server_id": 9, "name": "DE2-old", "was": "DE2", "host": "192.0.2.9", "after": noon + 300, "node": {"panel_id": 1, "id": 71, "name": "DE2"}}]})
+    replace._late_names(noon)
+    assert done == [(78, "NL2")] and [x["node_id"] for x in replace.st.get("replace")["late"]] == [74, 79]          # (TR3 waits for the night, DE2 for its old node to leave)
+    replace.st.put("replace", {"leaving": []})
+    replace._late_names(noon + 600)
+    assert done == [(78, "NL2"), (79, "DE2")] and [x["node_id"] for x in replace.st.get("replace")["late"]] == [74]
+    replace._late_names(noon + 16 * 3600 + 1800)                                             # 04:30 in Tehran
+    assert done[-1] == (74, "TR3") and replace.st.get("replace")["late"] == []
+
+
+def test_the_node_install_reads_the_package_lists_first():
+    """1.69.430 - a server five minutes old: "Failed to install jq with apt-get" stopped a real replacement on 2026-12-29."""
+    text = next(v[0] for v in ssh.ACTIONS.values() if "pg-node.sh" in v[0] and "--api-key" in v[0])
+    assert "apt-get update" in text and text.index("apt-get update") < text.index("pg-node.sh -o pg-node.sh") and "|| true" in text[text.index("apt-get update"):text.index("pg-node.sh -o pg-node.sh")]
+

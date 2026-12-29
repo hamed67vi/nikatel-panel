@@ -2004,9 +2004,12 @@ def _finish(aid: int) -> None:
         _say(aid, f"The new server is called {name} now.")
 
     if n and run["remove_old"] and n.get("temp") and n["temp"] != n["name"]:
-        doc = st.get("replace")
-        st.put("replace", {"late": [*[x for x in doc.get("late") or [] if x["node_id"] != n["new_id"]], {"panel_id": n["panel_id"], "node_id": n["new_id"], "name": n["name"], "now": n["temp"], "after": int(time.time())}]})
-        _say(aid, f"The node is called {n['temp']} until tonight: a new name restarts a node for a second, so it gets the name {n['name']} back between {NIGHT[0]} and {NIGHT[1]} in the morning, by itself.")
+        soon = not run.get("items")          # (1.69.430) a server without tunnels: its users have just come over with the address, so the second a new name costs is taken now and not at night
+        late = late_add(st.get("replace").get("late") or [], n, soon, int(time.time()))
+        st.put("replace", {"late": late})
+        final = late[-1]["name"]
+        _say(aid, f"The node is called {n['temp']} for a few more minutes: it gets the name {final} back as soon as the old node has left (a second for its users), by itself." if soon
+             else f"The node is called {n['temp']} until tonight: a new name restarts a node for a second and this server carries tunnels, so it gets the name {final} back between {NIGHT[0]} and {NIGHT[1]} in the morning, by itself.")
 
 
 def _rename(s: dict, name: str) -> None:
@@ -2237,13 +2240,33 @@ def _leaving_kick() -> None:
         _LEAVING.release()
 
 
+def late_add(late: list[dict], n: dict, soon: bool, now: int) -> list[dict]:
+    """Pure (1.69.430): the list of nodes that wait for their name, with the node of this replacement added. `n`: the node of the run (`panel_id`, `new_id`, `name` = the name of the old node, `temp` = the name the new
+    one carries now). When the old node was itself still waiting for its name (a server replaced twice in a day: it is called SW-new and waits for SW), the new one waits for THAT name and the old entry goes -
+    the owner, 2026-12-29, with a picture of a node called SW-new-new: "why did Sweden become like that?". `soon`: the name is given as soon as it is free, not at night."""
+    name, rest = n["name"], []
+
+    for x in late:
+        if x["node_id"] == n["new_id"]:
+            continue
+
+        if x["panel_id"] == n["panel_id"] and x.get("now") == name:
+            name = x["name"]
+            continue
+
+        rest.append(x)
+
+    return [*rest, {"panel_id": n["panel_id"], "node_id": n["new_id"], "name": name, "now": n["temp"], "after": int(now), "soon": bool(soon)}]
+
+
 def _late_names(now: float) -> None:
-    """The nodes that wait for the night to get their name back."""
+    """The nodes that wait to get their name back: at night, or (1.69.430, `soon`) as soon as the old node that carries the name has left."""
     from . import panels
 
     late = list(st.get("replace").get("late") or [])
+    night = NIGHT[0] <= dt.datetime.fromtimestamp(now, TEHRAN).hour < NIGHT[1]
 
-    if not late or not NIGHT[0] <= dt.datetime.fromtimestamp(now, TEHRAN).hour < NIGHT[1]:
+    if not late or not (night or any(x.get("soon") for x in late)):
         return
 
     left = []
@@ -2251,7 +2274,7 @@ def _late_names(now: float) -> None:
     held = {(v["node"]["panel_id"], v["node"]["name"]) for v in st.get("replace").get("leaving") or [] if v.get("node")}
 
     for x in late:
-        if (x["panel_id"], x["name"]) in held:          # (1.69.423: the old node still carries that name for a few minutes)
+        if (x["panel_id"], x["name"]) in held or not (night or x.get("soon")):          # (1.69.423: the old node still carries that name for a few minutes)
             left.append(x)
             continue
 

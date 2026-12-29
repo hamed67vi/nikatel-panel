@@ -1508,3 +1508,6 @@ html body #modal .tunwin .tw-end .td-ports { display: flex; flex-wrap: wrap; jus
   html body #modal .tunwin .tw .bwbig-n > span { flex-direction: column; }
   html body #modal .tunwin .tw .bwbig-n > span:nth-child(2) { align-items: center; } html body #modal .tunwin .tw .bwbig-n > span:nth-child(3) { align-items: flex-end; }
 }
+/* (1.69.430) the list of the replacements in hand: a row that is not running has a Remove button at its end */
+.rp-tr.rp-pick { grid-template-columns: minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, 1.8fr) 44px 76px; } .rp-tr.rp-pick > .rp-drop { overflow: visible; justify-self: end; padding: 3px 10px; }
+@media (max-width: 560px) { .rp-tr.rp-pick { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 40px 72px; } }

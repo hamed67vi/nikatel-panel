@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.430 - Replace server: the node gets its real name at once, and a replacement that stopped can be removed from the list
+
+> به زبان ساده: وقتی چند Replace server با هم در کار است و یکی خطا می‌دهد، حالا کنار همان ردیف در فهرست یک دکمهٔ Remove هست. با آن می‌شود همان‌جا کنارش گذاشت و دوباره از اول Replace زد، بدون اینکه لازم باشد ردیف را باز کنید.
+> دوم: بعد از جایگزینی، اسم node در PasarGuard دیگر تا شب با پسوند new نمی‌ماند. اگر سرور tunnel نداشته باشد، چند دقیقه بعد که سرور قبلی بیرون رفت اسم درست را می‌گیرد. اگر tunnel داشته باشد مثل قبل شب عوض می‌شود تا مشتری‌های tunnel وسط روز قطع و وصل نشوند. سروری هم که در یک روز دو بار جایگزین شود دیگر اسم «new-new» نمی‌گیرد.
+> In short: a row of the list of replacements that is not running has its own Remove button; it calls the same `POST /api/replace/close?id=` the window inside already used.
+
+The owner, 2026-12-29, with a picture of two rows "It stopped": "they gave an error and here nothing can be removed - make it so that we can skip it from here, remove it, and press Replace again". The way out existed only inside a row ("Give it up"), which nobody finds from the list.
+
+- `services/replace.py`: `late_add` (pure) builds the entry of a node that waits for its name - when the old node was itself still waiting (a second replacement the same day) the new one waits for the real name and the old entry goes; the entry carries `soon` when the replaced server had no tunnels. `_late_names` gives a `soon` name as soon as it is free (the old node has left), the others between 4 and 7 in the morning as before. The owner, 2026-12-29, with a picture of nodes called NL2-new, DE2-new and SW-new-new: "why are the names not put right in PasarGuard? when I press Replace the old server should go and the names be right".
+- `ssh.py`, the install of a PasarGuard node: `apt-get update` runs first (quietly, at most 150 s, never fatal). A server a few minutes old has not read its package lists yet and the installer then stops with "Failed to install jq with apt-get": that stopped the replacement of NL2 on 2026-12-29.
+- `web/replace.js`: `listHtml` draws `Remove` at the end of every row that is not running (a running one keeps an empty cell); `srvReplaceDrop(id)` asks first for one that is not done, calls `close` for that id and draws the list again, or closes the window when nothing is left. The click does not open the row.
+- `web/lab.css`: one more column for the rows of that list.
+- Nothing changes in what `close` does: what has moved stays on the new server, the rest on the old one, both servers stay in the list, and it is refused while customers stand on a temporary tunnel.
+
+Tested: `tests/test_replace.py`. Not seen in a browser with a real stopped replacement.
+
 ## 1.69.429 - Telegram gets only what needs you, as short Persian lines
 
 > به زبان ساده: از این نسخه panel فقط چیزهایی را به Telegram می‌فرستد که خود شما باید برایش کاری بکنید: سروری که خاموش شده، آی‌پی که باید عوض شود، پنل، نود یا کانفیگی که قطع است، سروری که پر شده. هر پیام یک خط کوتاه فارسی است، مثل «🔴 سرور X خاموش شد». کارهایی که panel خودش انجام داده، مثل بردن کاربرهای یک تونل قطع‌شده روی تونل کمکی و برگرداندن آن‌ها، دیگر به Telegram نمی‌آید و در Log می‌ماند. کلیدش در Settings، جعبه‌ی Telegram است: «Only what needs me». اگر خاموشش کنید همه‌ی پیام‌ها مثل قبل، کامل و انگلیسی، می‌آیند.

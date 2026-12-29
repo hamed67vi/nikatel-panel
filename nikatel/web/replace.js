@@ -62,7 +62,7 @@
   const listHtml = () => {
     const rows = RP.runs.map(r => {
       const run = r.status === "running", done = r.status === "done", s = r.steps.find(x => x.state === "now" || x.state === "bad");
-      return `<div class="rp-tr rp-pick ${done ? "done" : run ? "now" : "bad"}" role="button" tabindex="0" onclick="srvReplaceOpen('${esc(r.id)}')"><b>${esc(r.old.name)}</b><small class="mut mono">${esc(r.new.host)}</small><span>${done ? "Replaced" : run ? esc(s ? s.label : "Running") : r.status === "stopped" ? "Stopped by you" : "It stopped"}</span><em>${left(r)}/${r.steps.length}</em></div>`;
+      return `<div class="rp-tr rp-pick ${done ? "done" : run ? "now" : "bad"}" role="button" tabindex="0" onclick="srvReplaceOpen('${esc(r.id)}')"><b>${esc(r.old.name)}</b><small class="mut mono">${esc(r.new.host)}</small><span>${done ? "Replaced" : run ? esc(s ? s.label : "Running") : r.status === "stopped" ? "Stopped by you" : "It stopped"}</span><em>${left(r)}/${r.steps.length}</em>${run ? "<i></i>" : `<button type="button" class="sm rp-drop" title="${done ? "Take it off this list" : "Give this replacement up and take it off the list"}" onclick="event.stopPropagation(); srvReplaceDrop('${esc(r.id)}')">Remove</button>`}</div>`;
     }).join("");
     return `<p class="f3-note">These replacements work at the same time, each on its own servers. Click one to see its steps.</p><div class="rp-tuns">${rows}</div>
       <div class="rp-foot"><small class="mut">You can close this window: the work goes on by itself.</small><span class="sp"></span><button type="button" class="sm pri" onclick="srvReplaceNew()">Replace another server</button></div>`;
@@ -180,6 +180,16 @@
     if (await gconfirm(`Skip the wait? ${n ? `${n} connection(s) that are` : "The connections that are"} still open are cut now and reconnect through the new server. A tunnel whose turn comes later waits as always.`) && await act("skip")) drawRun();
   };
   window.srvReplaceContinue = async () => { if (await act("continue")) { openRun(); look(); } };
+  /* (1.69.430; the owner, 2026-12-29, with a picture of two rows "It stopped": "they gave an error and here nothing can be removed - make it so that we can skip it from here, remove it, and press Replace again")
+     a row of the list that is not running has its own Remove: the same as "Give it up" / "OK" inside it, without opening it. The panel refuses while customers stand on a temporary tunnel of it. */
+  window.srvReplaceDrop = async id => {
+    const r = RP.runs.find(x => x.id === id);
+    if (!r || r.status === "running") return;
+    if (r.status !== "done" && !(await gconfirm(`Take the replacement of ${r.old.name} off the list? What has moved stays on the new server, the rest stays on the old one, and both servers stay in the list. After that you can start it again.`))) return;
+    try { take(await api("/api/replace/close?id=" + encodeURIComponent(id), {method: "POST"})); } catch (e) { toast(e.message, "bad"); return; }
+    if (RP.runs.length) drawList(); else closeModal();
+    refresh();
+  };
   window.srvReplaceClose = async () => {
     const r = RP.run, done = !r || r.status === "done";
     if (!done && !(await gconfirm("Give the replacement up? What has moved stays on the new server, the rest stays on the old one, and both servers stay in the list."))) return;
