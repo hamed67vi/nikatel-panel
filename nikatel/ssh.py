@@ -4055,6 +4055,45 @@ nohup setsid bash -c 'bash /var/lib/nikatel-install/mznode.sh > /var/lib/nikatel
 echo "STARTED$over"
 """, {"B64": _B64}),
 
+    # (1.69.431) a new server that Docker refuses (get.docker.com and Docker Hub answer 403 to some addresses: seen on a real replacement, 2026-12-29, "Failed to install Docker"): the look, Docker from the
+    # system's own packages, and the node image carried over from a node that has it (services/pg_nodes.py `_docker_ready`). GET: the answer of Docker's install script; HUB: of Docker Hub (401 = it
+    # answers and asks for a login, which is the healthy answer).
+    "pgnode_reach": (r"""if command -v docker >/dev/null 2>&1; then echo "DOCKER yes"; else echo "DOCKER no"; fi
+if command -v pg-node >/dev/null 2>&1; then echo "CLI yes"; else echo "CLI no"; fi
+if command -v apt-get >/dev/null 2>&1; then echo "APT yes"; else echo "APT no"; fi
+echo "GET $(curl -s -o /dev/null -m 10 -w '%{http_code}' https://get.docker.com 2>/dev/null || true)"
+echo "HUB $(curl -s -o /dev/null -m 10 -w '%{http_code}' https://registry-1.docker.io/v2/ 2>/dev/null || true)"
+if docker image inspect @IMAGE@ >/dev/null 2>&1; then echo "IMAGE yes"; else echo "IMAGE no"; fi
+true
+""", {"IMAGE": r"^[a-z0-9][a-z0-9._/-]{1,60}:[A-Za-z0-9._-]{1,40}$"}),
+
+    "pgnode_docker_own": (r"""export DEBIAN_FRONTEND=noninteractive
+command -v docker >/dev/null 2>&1 && { echo DOCKER_OWN_OK already; exit 0; }
+command -v apt-get >/dev/null 2>&1 || { echo NO_APT; exit 0; }
+timeout 150 apt-get update -qq >/dev/null 2>&1 || true
+timeout 400 apt-get install -y -qq docker.io docker-compose-v2 >/var/tmp/nikatel-docker-own.log 2>&1 || { echo DOCKER_OWN_FAILED; tail -n 4 /var/tmp/nikatel-docker-own.log | cut -c1-200; exit 0; }
+systemctl enable docker >/dev/null 2>&1 || true
+timeout 60 systemctl start docker >/dev/null 2>&1 || true
+for i in 1 2 3 4 5 6 7 8 9 10; do docker info >/dev/null 2>&1 && break; sleep 2; done
+rm -f /var/tmp/nikatel-docker-own.log
+if docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then echo "DOCKER_OWN_OK $(docker --version | cut -c1-60)"; else echo DOCKER_OWN_FAILED; echo "docker does not answer after the install"; fi
+""", {}),
+
+    "pgnode_image_save": (r"""docker image inspect @IMAGE@ >/dev/null 2>&1 || { echo NOIMAGE; exit 0; }
+[ "$(df --output=avail -k /var/tmp | tail -1)" -gt 400000 ] || { echo NOSPACE; exit 0; }
+( umask 077; timeout 240 docker save @IMAGE@ | gzip -1 > /var/tmp/nikatel-pgnode-image.tgz ) || { rm -f /var/tmp/nikatel-pgnode-image.tgz; echo SAVE_FAILED; exit 0; }
+echo "SAVED $(stat -c %s /var/tmp/nikatel-pgnode-image.tgz)"
+""", {"IMAGE": r"^[a-z0-9][a-z0-9._/-]{1,60}:[A-Za-z0-9._-]{1,40}$"}),
+
+    "pgnode_image_load": (r"""[ -s /var/tmp/nikatel-pgnode-image.tgz ] || { echo NOFILE; exit 0; }
+gunzip -c /var/tmp/nikatel-pgnode-image.tgz | timeout 240 docker load >/dev/null 2>&1 || true
+rm -f /var/tmp/nikatel-pgnode-image.tgz
+if docker image inspect @IMAGE@ >/dev/null 2>&1; then echo LOADED; else echo LOAD_FAILED; fi
+""", {"IMAGE": r"^[a-z0-9][a-z0-9._/-]{1,60}:[A-Za-z0-9._-]{1,40}$"}),
+
+    "pgnode_image_clean": (r"""rm -f /var/tmp/nikatel-pgnode-image.tgz; echo CLEAN
+""", {}),
+
     # a PasarGuard node, installed the way PasarGuard documents it: bash -c "$(curl -sL .../pg-node.sh)" @ install. Every answer is given as a flag of the installer (it asks questions in a different order
     # from one release to the next, so answering on stdin lands on the wrong question): -y, --api-key (a UUID: the node's key from the panel, in a 0600 file only while the installer runs and shredded
     # after), --self-signed (the node makes its own certificate, which is then set in the panel: see pgnode_cert), --use-grpc, the ports 62050 / 62051 and --install-service. Detached.

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.431 - A new server that Docker refuses still becomes a node: Docker from the system's packages, the image from another node
+
+> به زبان ساده: بعضی سرورهای تازه را خود Docker راه نمی‌دهد (جواب 403) و Replace server با خطای «Failed to install Docker» می‌ایستاد. حالا پنل قبل از نصب نگاه می‌کند؛ اگر Docker آن سرور را رد کند، Docker را از بسته‌های خود Ubuntu نصب می‌کند و image نود را از یکی از سرورهای دیگر خودتان می‌آورد، بعد نصب را ادامه می‌دهد.
+> In short: before the official installer of a PasarGuard node runs, the panel asks the server how Docker answers it and, when it is refused, installs `docker.io` + `docker-compose-v2` and carries `pasarguard/node:latest` over from another foreign server.
+
+The owner, 2026-12-29, with a picture of the replacement of NL2 stopped at "PasarGuard node: failed - Failed to install Docker": "find out why and solve it, so that when it happens again, or finds other problems, it can repair it". On that server `get.docker.com`, `download.docker.com` and `registry-1.docker.io` all answered 403 (the address is refused by Docker; Google's mirror too), so neither Docker nor the image could come the usual way. Done by hand there first, the same steps the panel now takes.
+
+- `ssh.py`: five actions. `pgnode_reach` (read-only: is docker there, the answers of Docker's install script and of Docker Hub - 401 is the healthy one -, is the image there), `pgnode_docker_own` (`apt-get install docker.io docker-compose-v2`, started, checked with `docker info` and `docker compose version`), `pgnode_image_save` / `pgnode_image_load` / `pgnode_image_clean` (the image as one file in `/var/tmp`, removed on both servers after).
+- `services/pg_nodes.py`: `docker_plan` (pure) decides from the look; `_docker_ready` runs before the installer in step 1/4 of "make a node" (so also in Replace server), tells each thing it does in the story, asks at most 4 other foreign servers for the image, copies it through the panel's data folder and removes it. It never raises: when anything fails the installer runs as before and tells its own error. A server that Docker answers is not touched (one read-only look more).
+- Known limit: on such a server `pg-node update` cannot pull a new image later either; the nightly node update will tell it as a node that could not be updated.
+- `web/i18n.fa.ui2.js`: the six new story lines in Persian.
+- Tests: `tests/test_node_docker_refused.py` (the plan for six looks, the scripts and their refusal of a bad image name, the story with a donor, without one, and with a server that does not answer).
+
 ## 1.69.430 - Replace server: the node gets its real name at once, and a replacement that stopped can be removed from the list
 
 > به زبان ساده: وقتی چند Replace server با هم در کار است و یکی خطا می‌دهد، حالا کنار همان ردیف در فهرست یک دکمهٔ Remove هست. با آن می‌شود همان‌جا کنارش گذاشت و دوباره از اول Replace زد، بدون اینکه لازم باشد ردیف را باز کنید.

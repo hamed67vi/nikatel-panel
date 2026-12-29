@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import os
 import re
@@ -1316,6 +1317,92 @@ def _make_story(aid: int, panel_id: int, server_id: int, opts: dict) -> None:
         _step(server_id, "")
 
 
+log = logging.getLogger("nikatel.pg_nodes")
+NODE_IMAGE = "pasarguard/node:latest"          # the image the official installer starts
+IMAGE_DONORS = 4                               # how many other servers are asked for the image before giving up
+
+
+def _lines_kv(out: str) -> dict:
+    return {a: b.strip() for a, _, b in (line.partition(" ") for line in str(out).splitlines()) if a}
+
+
+def docker_plan(look: dict) -> tuple[bool, bool]:
+    """(1.69.431, pure) What a new server needs before the official installer can work: (Docker from the system's own packages, the node image carried over from another node). Docker's own install
+    script and Docker Hub refuse some addresses (403); a healthy Docker Hub answers 401 (it asks for a login). A server that already has Docker, or the image, is left as it is."""
+    own = look.get("DOCKER") == "no" and look.get("GET") != "200" and look.get("APT") == "yes"
+    carry = look.get("IMAGE") != "yes" and look.get("HUB") not in ("401", "200") and (look.get("DOCKER") == "yes" or own)
+    return own, carry
+
+
+def _docker_ready(aid: int, server_id: int, name: str) -> None:
+    """(1.69.431) Before the installer: a server that Docker refuses gets Docker from its system's packages and the node image from another node, through the panel. The owner, 2026-12-29, with a picture
+    of a replacement stopped at "Failed to install Docker": "find out why and solve it, so that when it happens again, or finds other problems, it can repair it". Never raises: when anything here
+    does not work the installer runs as before and tells its own error."""
+    from ..ssh import copy_file, run_action
+
+    say = autopilot._say
+
+    try:
+        node = extras._node(server_id)[0]
+        look = _lines_kv(run_action(node, "pgnode_reach", {"IMAGE": NODE_IMAGE}, timeout=60))
+        own, carry = docker_plan(look)
+
+        if not own and not carry:
+            return
+
+        if own:
+            say(aid, f"    Docker's own installer refuses {name} (answer {look.get('GET') or 'none'}): Docker is installed from the system's own packages instead (a few minutes)…")
+            out = run_action(node, "pgnode_docker_own", timeout=640)
+
+            if "DOCKER_OWN_OK" not in out:
+                say(aid, f"    Docker could not be installed from the system's packages ({' '.join(out.split())[:160]}).")
+                return
+
+            say(aid, "    Docker is installed.")
+
+        if not carry:
+            return
+
+        say(aid, f"    Docker Hub refuses {name} too (answer {look.get('HUB') or 'none'}): the node image is carried over from another node, through the panel…")
+        tmp = Path(get_settings().data_dir) / f"pgnode-image-{int(server_id)}.tgz"
+        donors = [s for s in _servers() if s["role"] == "foreign" and s["enabled"] and s["online"] and s["id"] != int(server_id)][:IMAGE_DONORS * 3]
+        asked = 0
+
+        for d in donors:
+            if asked >= IMAGE_DONORS:
+                break
+
+            try:
+                src = extras._node(d["id"])[0]
+                got = run_action(src, "pgnode_image_save", {"IMAGE": NODE_IMAGE}, timeout=300)
+
+                if "SAVED" not in got:
+                    continue
+
+                asked += 1
+
+                try:
+                    copy_file(src, str(tmp), "/var/tmp/nikatel-pgnode-image.tgz", to_server=False, timeout=600)
+                finally:
+                    with contextlib.suppress(SSHError, ValueError):
+                        run_action(src, "pgnode_image_clean", timeout=30)
+
+                copy_file(node, str(tmp), "/var/tmp/nikatel-pgnode-image.tgz", timeout=600)
+
+                if "LOADED" in run_action(node, "pgnode_image_load", {"IMAGE": NODE_IMAGE}, timeout=300):
+                    say(aid, f"    The node image is on {name} now (taken from {d['name']}).")
+                    return
+            except (SSHError, ValueError, OSError) as e:
+                log.info("node image for %s from %s: %s", name, d["name"], str(e)[:160])
+            finally:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+
+        say(aid, f"    The node image could not be carried over to {name}: no other server gave it. The installer is tried as it is.")
+    except (SSHError, ValueError, OSError) as e:
+        log.info("docker look on %s: %s", name, str(e)[:160])
+
+
 def _make_story_steps(aid: int, panel_id: int, server_id: int, opts: dict) -> None:
     say = autopilot._say
 
@@ -1335,6 +1422,7 @@ def _make_story_steps(aid: int, panel_id: int, server_id: int, opts: dict) -> No
     else:
         say(aid, f"1/4 Installing the PasarGuard node on {srv['name']} (the official installer, Docker and the node; a few minutes)…")
         _step(server_id, "1/4 Installing Docker and the node (minutes)")
+        _docker_ready(aid, server_id, srv["name"])
 
         try:
             inner = extras.start(server_id, ["pasarguard_node"], key if (opts["port"], opts["api_port"]) == (NODE_PORT, API_PORT) else f"{key}:{opts['port']}:{opts['api_port']}")

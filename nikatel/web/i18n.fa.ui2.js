@@ -4191,6 +4191,12 @@ I18N.add({
 "1/4 Installing Docker and the node (minutes)": "۱/۴ در حال نصب Docker و نود (چند دقیقه)",
 "Stopped at step 1: the install could not start - {}": "در مرحله‌ی ۱ متوقف شد: نصب شروع نشد - {}",
 "Stopped at step 1: the install did not end well ({}). Nothing was added to the panel. Fix the server and make it a node again - the install is skipped when it worked.": "در مرحله‌ی ۱ متوقف شد: نصب خوب تمام نشد ({}). چیزی به پنل اضافه نشد. سرور را درست کنید و دوباره نودش کنید - اگر نصب کار کرده باشد رد می‌شود.",
+"Docker's own installer refuses {} (answer {}): Docker is installed from the system's own packages instead (a few minutes)…": "نصب‌کننده‌ی خود Docker سرور {} را رد می‌کند (جواب {}): به جای آن Docker از بسته‌های خود سیستم نصب می‌شود (چند دقیقه)…",
+"Docker could not be installed from the system's packages ({}).": "Docker از بسته‌های سیستم نصب نشد ({}).",
+"Docker is installed.": "Docker نصب شد.",
+"Docker Hub refuses {} too (answer {}): the node image is carried over from another node, through the panel…": "Docker Hub هم سرور {} را رد می‌کند (جواب {}): image نود از یک نود دیگر و از راه پنل آورده می‌شود…",
+"The node image is on {} now (taken from {}).": "image نود حالا روی {} هست (از {} گرفته شد).",
+"The node image could not be carried over to {}: no other server gave it. The installer is tried as it is.": "image نود به {} نرسید: هیچ سرور دیگری آن را نداد. نصب‌کننده همان‌طور که هست امتحان می‌شود.",
 "2/4 Reading the certificate the node made…": "۲/۴ در حال خواندن گواهی‌ای که نود ساخته…",
 /* ---- py_B3 */
 "2/4 Reading the certificate": "۲/۴ خواندن گواهی",
