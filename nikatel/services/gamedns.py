@@ -26,6 +26,7 @@ import json
 import math
 import re
 import secrets
+import socket
 import threading
 import time
 from pathlib import Path
@@ -559,9 +560,15 @@ def _sold(c: dict) -> list[dict]:
 
 
 def _panel_ip() -> str:
-    from .facts import _own_address  # (here: facts reads half the panel)
+    """The address this machine goes out with (no packet is sent: a UDP socket is only pointed at a test address). Its own few lines since 1.69.425: it used to borrow them from `facts`, and when they
+    were taken out there (1.69.422) the job and the page of the gaming DNS failed at every call - no customer the shop bot sold reached a node."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+            sk.connect(("192.0.2.1", 9))
+            ip = sk.getsockname()[0]
+    except OSError:
+        ip = ""
 
-    ip = _own_address()
     return ip if public_v4(ip) else ""
 
 

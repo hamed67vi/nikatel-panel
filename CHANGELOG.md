@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.69.425 - The gaming DNS works again: its job failed at every run since 1.69.422
+
+> به زبان ساده: از نسخه‌ی 1.69.422 بخش DNS گیمینگ پنل در هر اجرا خطا می‌داد. صفحه‌ی آن در پنل باز نمی‌شد و اشتراک‌هایی که ربات می‌فروخت به سرورهای DNS نمی‌رسید، پس مشتری تازه نمی‌توانست IP خود را ثبت کند. مشتری‌های قبلی قطع نشده بودند. این نسخه آن را درست می‌کند.
+> In short: `gamedns._panel_ip` imported `_own_address` from `services/facts.py`, which 1.69.422 removed; the job `gamedns` and GET /api/gamedns raised ImportError. The few lines live in `gamedns.py` now.
+
+Found on 2026-12-29 while the sale was being opened: `job gamedns failed` 347 times in the Log of three hours, "internal error" on the page. The nodes kept answering the customers they knew.
+
+- `services/gamedns.py`: `_panel_ip` reads the address itself (a UDP socket pointed at a test address, no packet).
+- A test calls the real `_panel_ip` (every other test replaces it, which is why nothing was seen) and checks that every name the module imports from a sister module exists, also the imports inside functions.
+
 ## 1.69.424 - The public status page is one list
 
 > به زبان ساده: صفحهٔ وضعیت سرویس‌ها دیگر بخش جدای «سرویس‌های ویژه» ندارد. همه در یک فهرست می‌آیند: اول کشورها، بعد AI. اینکه کدام configها نشان داده نشوند، مثل قبل با تنظیم hide است.

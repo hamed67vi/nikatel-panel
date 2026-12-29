@@ -699,3 +699,49 @@ def test_a_subscription_has_one_name_in_the_bot_in_the_panel_and_on_its_page(mon
 def test_the_tabs_of_the_panels_page_are_one_bar_with_tabs_of_one_size():          # (1.69.406; the owner, 2026-12-24, with a picture: "fix the size of the bubbles" - the plain .tabs of the page cut the round corners of the first one)
     js = (gd.PAGE.parent / "web" / "gamedns.js").read_text(encoding="utf-8")
     assert '<div class="ap-ttabs" style="display:grid;grid-template-columns:repeat(5,1fr);' in js and '<div class="tabs"' not in js
+
+
+# ------------------------------------------------------------------ 1.69.425: the job failed at every run since 1.69.422
+def test_the_panels_own_address_is_read_here_and_nothing_is_borrowed_by_name(monkeypatch):
+    """1.69.422 took `_own_address` out of services/facts.py; `_panel_ip` imported it inside the function, so nothing failed at the start of the panel and no test saw it (they all replace `_panel_ip`):
+    the job and GET /api/gamedns raised ImportError at every call, and what the shop bot sold reached no node."""
+    import ast
+    import importlib
+    import inspect
+
+    class Sock:
+        def __init__(self, *a):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def connect(self, where):
+            self.where = where
+
+        def getsockname(self):
+            return ("8.8.4.4", 5)
+
+    real = inspect.unwrap(gd._panel_ip) if not hasattr(gd._panel_ip, "__wrapped__") else gd._panel_ip
+    src = importlib.import_module("nikatel.services.gamedns")
+    monkeypatch.setattr(src.socket, "socket", Sock)
+    assert real() == "8.8.4.4"
+    monkeypatch.setattr(Sock, "getsockname", lambda self: ("10.0.0.5", 5))
+    assert real() == ""          # an inner address is not "the panel's": nothing is let in for it
+
+    def broken(*a):
+        raise OSError("no network")
+
+    monkeypatch.setattr(src.socket, "socket", broken)
+    assert real() == ""
+    missing = []
+
+    for node in ast.walk(ast.parse(inspect.getsource(src))):          # every name the module takes from a sister module, also inside a function, must be there
+        if isinstance(node, ast.ImportFrom) and node.level and node.module:
+            mod = importlib.import_module("nikatel." + ("services." if node.level == 1 else "") + node.module)
+            missing += [f"{node.module}.{a.name}" for a in node.names if not hasattr(mod, a.name)]
+
+    assert missing == []
