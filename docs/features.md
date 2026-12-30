@@ -458,6 +458,14 @@ that fails is replaced by the next. Rails: the Doctor's mode "move", no failover
 the Changes box with Restore and in a story. The cards: «Stand-in → X» on the server that is away (beside «Offline» too), «Stands in: …» on the carrier, and «Change IP» beside «Filtered».
 `GET /api/standin` shows what stands; `PUT /api/standin` takes `{"on", "after", "hold_minutes", "avoid"}` (`avoid`: the names of servers that never stand in for another). The users leave through the stand-in's country meanwhile.
 
+### «Iran access»: an Iran server whose address is closed from abroad (1.69.435)
+
+An Iran server that is on, seen from inside Iran, and not reachable by the panel's host is cut from abroad (`failover.is_cut`, the pulse's note). Its tunnels dial out, so they - and the configs inside
+Iran - keep working and nothing looks wrong (2026-12-30: one server stayed so for 31 hours, with one English line in the Log on the first day). `services/abroadcut.py` (job `abroadcut`, once a minute, a
+read of the rows only) keeps `extra.abroad_cut = {since, told}` on such a server; `since` of a server that was cut already is the time of the pulse's own line. The card says «Iran access 31h» (it was
+«Iran only»), the Log says it once after half an hour and once when the address has answered from abroad again for fifteen minutes. No Telegram line (the owner: inside the panel), no change on any
+server: whether the IP is changed is the owner's call. Since 1.69.434 the Doctor puts no new tunnel on such a server (`detect.lame`).
+
 ### The direct look: an address that is bad from an Iranian network (1.69.419)
 
 Ping, the SSH port and the filter check call a server fine while a download through its address stalls from one Iranian network, or its TLS hello gets no answer from two others (both seen on 2026-12-27 /

@@ -32,8 +32,8 @@ def test_a_server_that_is_on_but_cut_from_abroad_wears_the_tag_iran_only():
 
     src = "\n".join([_line(APP_JS, "const srvBusy = s =>"), _line(LAB_JS, "const labPeerRebooting = "), _function(LAB_JS, "function labIssues(s) {")])
     r = _node(TAG_HARNESS.replace("%(src)s", src).replace("%(cut)s", json.dumps(CUT)))
-    assert r["cut"] == ["Iran only"] and r["fine"] == [] and r["off"] == ["Offline"] and r["ssh"] == ["SSH ✕"]
-    assert 'add("bad", "Iran only"' in LAB_JS and "only Iran sees it" in LAB_JS
+    assert r["cut"] == ["Iran access"] and r["fine"] == [] and r["off"] == ["Offline"] and r["ssh"] == ["SSH ✕"]
+    assert 'add("bad", "Iran access"' in LAB_JS and "only Iran sees it" in LAB_JS
 
 
 # ------------------------------------------------------------------ the quick move

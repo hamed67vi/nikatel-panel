@@ -160,5 +160,5 @@ console.log(JSON.stringify({cut: names({...base, last_error: %(cut)s}), port: na
 def test_the_tag_says_ssh_port_blocked_for_the_mild_note_and_iran_only_for_the_real_cut():
     src = "\n".join([_line(APP_JS, "const srvBusy = s =>"), _line(LAB_JS, "const labPeerRebooting = "), _function(LAB_JS, "function labIssues(s) {")])
     r = _node(TAG_HARNESS.replace("%(src)s", src).replace("%(cut)s", json.dumps(pulse.IRAN_ONLY + " (seen from Iran by iran-b)")).replace("%(port)s", json.dumps(pulse.PORT_BLOCKED + " (it answers on 443; seen from Iran by iran-b)")))
-    assert r["cut"] == ["Iran only"] and r["port"] == ["SSH port blocked"] and r["fine"] == []
+    assert r["cut"] == ["Iran access"] and r["port"] == ["SSH port blocked"] and r["fine"] == []
     assert "Move SSH to another port" in LAB_JS

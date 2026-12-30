@@ -186,5 +186,5 @@ def test_a_foreign_server_cut_from_the_panel_says_cut_from_panel_and_only_an_ira
     r = _node(TAG_HARNESS.replace("%(src)s", src).replace("%(cut)s", json.dumps(cut)).replace("%(node)s", json.dumps(node)))
     assert [x[:3] for x in r["foreign"]] == [["Cut from panel", "warn", True]] and "it still answers another way" in r["foreign"][0][3]
     assert [x[:3] for x in r["foreign_node"]] == [["Cut from panel", "warn", True]] and "its PasarGuard node is connected" in r["foreign_node"][0][3]
-    assert [x[:3] for x in r["iran"]] == [["Iran only", "bad", True]]
+    assert [x[:3] for x in r["iran"]] == [["Iran access", "bad", True]]
     assert [x[0] for x in r["off"]] == ["Offline"] and r["fine"] == []

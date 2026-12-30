@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.435 - An Iran server whose IP is closed from abroad says «Iran access» on its card, with the time
+
+> به زبان ساده: گاهی IP یک سرور ایران «ایران‌اکسس» می‌شود، یعنی فقط از داخل ایران دیده می‌شود. چون tunnel های آن سرور از ایران به بیرون وصل می‌شوند، همه چیز داخل ایران کار می‌کند و هیچ‌جا معلوم نمی‌شود. از این نسخه روی کارت همان سرور tag قرمز «Iran access» می‌آید و کنارش می‌نویسد چند ساعت است، و بعد از نیم ساعت یک خط هم در Log خود panel نوشته می‌شود تا اگر لازم بود IP را عوض کنید. پیام Telegram ندارد و چیزی روی سرور عوض نمی‌شود.
+> In short: a new job (`abroadcut`) marks an Iran server that is cut from abroad with `extra.abroad_cut`; the tag «Iran only» is now «Iran access» with the time it has lasted, and the Log says it once.
+
+The owner, 2026-12-30: "when the IP of an Iran server has become Iran access, tell me inside the panel, or put a mark on the server, so that I change the IP if it is needed - I cannot see it myself,
+its tunnel is connected." One server had been closed from abroad for 31 hours.
+
+- `services/abroadcut.py` (new), job `abroadcut` once a minute; `step` (pure, tested): the mark begins at once, the Log line after half an hour, the mark goes when the address has answered from abroad
+  again for fifteen minutes. A server that was cut before this version started keeps the time of the pulse's own line in the Log.
+- `lab.js`: «Iran only» is «Iran access», followed by the hours (or minutes) it has lasted; the tooltip says that the tunnels and the configs keep working inside Iran and that the IP may need changing.
+- No Telegram line, nothing changed on a server, no tunnel touched.
+- Tests: `tests/test_abroad_cut.py`; the three tests that named the old tag name the new one.
+
 ## 1.69.434 - The Doctor never moves a tunnel onto an Iran server whose own line abroad is in trouble
 
 > به زبان ساده: Doctor وقتی برای یک tunnel جای تازه انتخاب می‌کرد فقط نگاه می‌کرد کدام سرور ایران خالی‌تر است و ping بهتری دارد. برای همین یک tunnel پرمصرف را روی سروری برد که ۳۱ ساعت بود از بیرون ایران جواب نمی‌داد. از این نسخه سروری که از بیرون ایران قطع است، اینترنت خودش قطع است، یا خطش چند بار پشت سر هم «bad» دیده شده، دیگر برای جابه‌جایی، standby دور و tunnel تازه انتخاب نمی‌شود.
