@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.69.434 - The Doctor never moves a tunnel onto an Iran server whose own line abroad is in trouble
+
+> به زبان ساده: Doctor وقتی برای یک tunnel جای تازه انتخاب می‌کرد فقط نگاه می‌کرد کدام سرور ایران خالی‌تر است و ping بهتری دارد. برای همین یک tunnel پرمصرف را روی سروری برد که ۳۱ ساعت بود از بیرون ایران جواب نمی‌داد. از این نسخه سروری که از بیرون ایران قطع است، اینترنت خودش قطع است، یا خطش چند بار پشت سر هم «bad» دیده شده، دیگر برای جابه‌جایی، standby دور و tunnel تازه انتخاب نمی‌شود.
+> In short: `detect.auto_iran` gives no score to an Iran server that is cut from abroad, whose own internet is cut, or whose network look has said "bad" three times in a row; every chooser (the Doctor's moves, the failover, the far standby, Create tunnel) reads that ranking.
+
+The owner, 2026-12-30: "see why the Doctor did this" - a config answered inside Iran and was dead from abroad. Found: at noon the Doctor had moved its busy tunnel off a server that was filling up, onto a
+server the panel's host had not been able to connect to for 31 hours and whose network look had said "bad" all that time (its tunnels dial out, so they kept working). It was empty and its ping to the
+foreign server was good, so it ranked first.
+
+- `detect.lame` (pure, tested): cut from abroad (the pulse's note), its own internet cut (`netwatch.is_netcut`), or the network look "bad" / "down" for three looks in a row and not older than fifteen
+  minutes. "weak" does not count.
+- `detect.auto_iran`: such a server gets `score` 0, `lame` and a reason that says why, and is not asked to ping anybody. A tunnel that already runs on such a server is not touched by this change.
+- Tests: `tests/test_lame_target.py`.
+- Nothing is limited for customers.
+
 ## 1.69.433 - One look for the whole panel, lower rows and a compact menu
 
 > به زبان ساده: همهٔ بخش‌های پنل حالا یک طرح دارند: یک شکل دکمه، یک شکل تب، یک شکل کارت و جدول و یک فونت، با حس macOS. ردیف‌های tunnel و سرور کوتاه‌تر شدند (۵۰ به جای ۶۴ و ۵۶)، منوی کنار جمع‌وجورتر شد و سربرگ هر صفحه یک خط است.

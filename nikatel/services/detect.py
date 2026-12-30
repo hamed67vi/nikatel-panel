@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import select
@@ -89,6 +90,33 @@ def parse_seen_from(out: str) -> dict[str, tuple[float, int]]:
     return res
 
 
+LAME_LOOKS = 3          # (1.69.434) looks of the network job in a row that say "bad" or "down" before an Iran server is no home for a new tunnel (one look is a moment, not a state)
+LAME_FRESH = 900        # ... and that look must be this young (the job looks every five minutes)
+
+
+def lame(last_error: str | None, net: dict | None, now: float) -> str:
+    """Pure (1.69.434): '' when this Iran server may be the home of a tunnel that is built or moved NOW, else why not. The owner, 2026-12-30: the Doctor moved a busy tunnel off a server that was filling
+    up - onto a server the panel's own host had not been able to connect to for 31 hours and whose network look had said "bad" all that time. It was empty and its ping to the foreign server was good, so
+    it ranked first. Three states make a server no home: it is cut from abroad (the pulse's note: the panel's host cannot connect to it although Iran sees it), its own internet is cut
+    (`netwatch.is_netcut`), or its network look has said "bad" / "down" for LAME_LOOKS looks in a row and is fresh. "weak" is not among them: such a server carries its tunnels well."""
+    from . import netwatch, pulse
+
+    if str(last_error or "").startswith(pulse.IRAN_ONLY):
+        return "cut from abroad: the panel's host cannot connect to it"
+
+    net = net or {}
+
+    if netwatch.is_netcut(net, now):
+        return "its own internet is cut"
+
+    streak = net.get("streak") or {}
+
+    if streak.get("level") in ("bad", "down") and int(streak.get("n") or 0) >= LAME_LOOKS and now - int(net.get("at") or 0) <= LAME_FRESH:
+        return f"its own line abroad has been bad for {int(streak['n'])} looks in a row"
+
+    return ""
+
+
 def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
     """Rank the Iran servers for a new tunnel to this foreign server: ping quality from each one (loss,
     rtt), free resources, how many tunnels it already carries, and whether the wanted ports are free.
@@ -98,7 +126,9 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
     (1.69.334, found on the live panel the same evening: that foreign server answers NOTHING an Iran server starts - no handshake either - and its tunnel works because the FOREIGN server dials in) The Iran servers that got
     neither are then looked at from the other side: the foreign server pings them (the `loss_many` script, 20 pings each, read-only). One that answers is ranked by that delay and loss and its row says `reverse_only`:
     a tunnel type the foreign server dials can be built there. Only a server that is reached from neither side is "cannot reach".
-    (1.69.342) An Iran server that carries an enabled tunnel of ANOTHER foreign server of the same location (`place`) says `twin` (that tunnel's name) and is ranked after the good servers without one (`rank_key`)."""
+    (1.69.342) An Iran server that carries an enabled tunnel of ANOTHER foreign server of the same location (`place`) says `twin` (that tunnel's name) and is ranked after the good servers without one (`rank_key`).
+    (1.69.434) An Iran server whose own line abroad is in trouble (`lame`: cut from abroad, its internet cut, or "bad" for three looks) gets no score and is not asked anything: no move, no far standby and no
+    new tunnel lands on it; its row says why (`lame`)."""
     from .builder import parse_ports
 
     wanted = {p.listen for p in parse_ports(ports_text)} if ports_text.strip() else set()
@@ -119,6 +149,7 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
         iran = [(s.id, s.name, Node(s.host, s.ssh_user, s.ssh_port), dict(s.facts or {}), dict((s.extra or {}).get("gre") or {})) for s in db.scalars(select(Server).where(Server.role == "iran", Server.enabled.is_(True), Server.online.is_(True))) if walls.compatible(s.id, foreign_id)]
         load = {}
         prev = {}              # iran server id -> the worst state of ITS tunnel to this foreign server ("down" beats "degraded")
+        lame_of = {s.id: why for s in db.scalars(select(Server).where(Server.role == "iran")) if (why := lame(s.last_error, (s.extra or {}).get("net"), time.time()))}          # (1.69.434) Iran server id -> why it is no home for a tunnel now
         gre_down = set()       # Iran servers with a tunnel that is down on its GRE link right now: newer than the last GRE check
         twin: dict[int, str] = {}          # (1.69.342) Iran server id -> its tunnel to ANOTHER foreign server of this location
         places = {s.id: place(s.name) for s in db.scalars(select(Server).where(Server.role == "foreign"))} if APART else {}
@@ -164,6 +195,10 @@ def auto_iran(foreign_id: int, ports_text: str = "") -> list[dict]:
 
         if sid in twin:
             row["twin"] = twin[sid]
+
+        if sid in lame_of:          # (1.69.434: its own line abroad is in trouble - nothing lands on it, and it is not asked to ping anybody)
+            row.update(score=0, lame=lame_of[sid], reason=lame_of[sid] + " - no home for a tunnel now")
+            return row
 
         busy = wanted & load.get(("ports", sid), set())
 
