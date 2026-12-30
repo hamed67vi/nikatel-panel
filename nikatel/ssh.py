@@ -253,6 +253,10 @@ W=0; L=''; for fd in $(find /proc/[0-9]*/fd -lname '@BIN@' 2>/dev/null); do p=${
 
     # (1.69.355, services/replace.py) what is on a server besides what the panel knows, before another machine takes its place; only reads: "KEY <type> <key> <name>" per public SSH key that opens root's login,
     # "ODD <n>" keys with options (not copied), "PORT <port> <program>" per TCP listener, "BOX <container> <image>" per running container
+    # (1.69.436) every SSH identity of the machine that answers: the one the panel saved may be of another type than the one a new login shows
+    "host_keys": (r"""cat /etc/ssh/ssh_host_*_key.pub 2>/dev/null | awk '{ print "host", $1, $2 }'
+true""", {}),
+
     "replace_look": (r"""f="$HOME/.ssh/authorized_keys"; o=0
 [ -f "$f" ] && { awk '$1 ~ /^ssh-(ed25519|rsa)$/ { print "KEY", $1, $2, $3 }' "$f"; o=$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' | grep -vcE '^ssh-(ed25519|rsa) '); }
 echo "ODD ${o:-0}"

@@ -1611,50 +1611,20 @@ def rebuild_tunnel(tunnel_id: int, fresh_link: bool = False, check: bool = True)
 
 
 def follow_server_host(server_id: int, old_host: str, new_host: str) -> list[str]:
-    """A server got a new public address (edited in the panel): the GRE links of its tunnels carry the old address in their scripts, so each
-    tunnel is built again on the new one (same name, same ports; a build that fails puts the old record back in 'Recently removed'). For an
-    Iran server the ArvanCloud records that pointed at the old address follow, when a key is saved. Returns the names of the tunnels started."""
-    from . import autopilot, failover
+    """A server got a new public address in the Edit form: its tunnels, DNS records, node and hosts follow (services/newip.py, the same work as "Change IP…"). Returns the names of the tunnels started."""
+    from . import newip
 
-    with session() as db:
-        s = db.get(Server, server_id)
-
-        if s is None:
-            return []
-
-        role, name = s.role, s.name
-        ids = [(t.id, t.name) for t in db.scalars(select(Tunnel).where((Tunnel.iran_server_id == server_id) | (Tunnel.foreign_server_id == server_id), Tunnel.enabled.is_(True)))
-               if not is_temp(t.name)]
-
-    if get_settings().read_only or not ids:
+    if get_settings().read_only:
         return []
 
-    def run(aid: int) -> None:
-        autopilot._say(aid, f"{name}: the address changed from {old_host} to {new_host}. Its {len(ids)} tunnel(s) are built again on the new address, one after the other.")
-        healed = 0
-
-        for tid, tname in ids:
-            try:
-                ok, story = autopilot._rebuild_safe(aid, tid, check=False)          # (the flag "off" of this server is the one before the new address: it is not asked)
-                autopilot._say(aid, f"{tname}: " + (story[-1] if story else "no result"))
-                healed += 1 if ok else 0
-            except (ValueError, RuntimeError, SSHError) as e:
-                autopilot._say(aid, f"{tname}: not rebuilt: {str(e)[:160]}")
-
-        if role == "iran" and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", old_host or "") and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", new_host or ""):
-            failover.follow_ip_change(aid, old_host, new_host, name)
-
-        autopilot._say(aid, f"Done: {healed} of {len(ids)} tunnel(s) run on the new address.", done=True, ok=healed == len(ids))
+    names = [t["name"] for t in newip._tunnels(server_id)]
 
     try:
-        autopilot._start(f"address {name}", run, action="create")
+        newip.begin(server_id, old_host, new_host)
     except ValueError:
         return []
 
-    with session() as db:
-        emit(db, "warn", "servers", f"Server {name}: address {old_host} → {new_host}; its {len(ids)} tunnel(s) are rebuilt on the new address.", name)
-
-    return [n for _, n in ids]
+    return names
 
 
 # ------------------------------------------------------------------ names

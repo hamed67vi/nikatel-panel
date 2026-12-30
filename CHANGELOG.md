@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.69.436 - "Change IP…" in the menu of a server: give the new IP, and everything follows
+
+> به زبان ساده: وقتی provider آی‌پی یک سرور را عوض می‌کند، از منوی سه‌نقطه‌ی همان سرور «Change IP…» را بزنید و IP جدید را بدهید. panel اول چک می‌کند که IP جدید جواب می‌دهد و همان سرور است، نشان می‌دهد چه چیزهایی عوض می‌شود، و بعد از تایید شما DNS و node و tunnel ها را خودش روی IP جدید می‌برد.
+> In short: `services/newip.py` - `POST /api/servers/<id>/new-ip/plan` (reads only) and `POST /api/servers/<id>/new-ip`; the menu item «Change IP…» opens a window with the plan and the story.
+
+The owner, 2026-12-30: "I changed the IP of the server; put something in the menu so that, when the IP of a server has changed, we give the new IP there and it changes it."
+
+- Before anything is changed: the address must be free, answer SSH with the panel's key (an Iran server also through another Iran server), and be the same machine - its SSH identity is compared with
+  the known one. Another machine is refused with the way to go («Replace this server…»). An Iran address that reaches nothing outside Iran is said in the plan: no tunnel can stand on it.
+- What follows: the PasarGuard node, the DNS records (each can be put back), the hosts that name the address itself, then the tunnels one after the other - same names, same ports. A tunnel the Doctor
+  is moving at that moment is left to him.
+- What was measured on the old address (Iran access, the line, the filter, the place) is forgotten, so the row does not carry the old tags on.
+- The Edit form runs the same work when its address is changed. It used to leave the DNS records of a server without a running tunnel, the DNS of a foreign server and the address of a node as they were.
+- The record of DNS changes is written in one locked piece (`failover.follow_ip_change`).
+
 ## 1.69.435 - An Iran server whose IP is closed from abroad says «Iran access» on its card, with the time
 
 > به زبان ساده: گاهی IP یک سرور ایران «ایران‌اکسس» می‌شود، یعنی فقط از داخل ایران دیده می‌شود. چون tunnel های آن سرور از ایران به بیرون وصل می‌شوند، همه چیز داخل ایران کار می‌کند و هیچ‌جا معلوم نمی‌شود. از این نسخه روی کارت همان سرور tag قرمز «Iran access» می‌آید و کنارش می‌نویسد چند ساعت است، و بعد از نیم ساعت یک خط هم در Log خود panel نوشته می‌شود تا اگر لازم بود IP را عوض کنید. پیام Telegram ندارد و چیزی روی سرور عوض نمی‌شود.

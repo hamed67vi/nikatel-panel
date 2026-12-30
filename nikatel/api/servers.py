@@ -19,7 +19,7 @@ from ..models import (
     is_protected,
     is_standby,
 )
-from ..services import profiles, uptime
+from ..services import newip, profiles, uptime
 from ..services import settings as st
 from ..services.events import emit
 from ..services.facts import sample_server
@@ -209,7 +209,8 @@ def _follow_name(db, old: str, new: str) -> None:
         doc.value = {**doc.value, "muted": sorted({new if m == old else m for m in muted})}
 
 
-def _update_server(server_id: int, body: ServerIn):
+def _update_server(server_id: int, body: ServerIn, follow: bool = True):
+    """`follow` False: only the row (services/newip.py starts the rest itself)."""
     with session() as db:
         s = db.get(Server, server_id)
 
@@ -238,6 +239,9 @@ def _update_server(server_id: int, body: ServerIn):
         for k, v in data.items():
             setattr(s, k, v)
 
+        if s.host != old_host:
+            newip.fresh_row(s)
+
         profiles.follow_role(db, s)                  # (a server whose role was changed is of that kind on the Lab page)
 
         if s.name != old_name:                       # the tunnels that carry the name the panel made for them follow the new server name
@@ -258,7 +262,7 @@ def _update_server(server_id: int, body: ServerIn):
         db.flush()
         out = ServerOut.model_validate(s)
 
-    if body.host != old_host:                        # a new public address: the tunnels (their GRE links name the address) follow, and the DNS of an Iran server
+    if follow and body.host != old_host:             # a new public address: the tunnels (their GRE links name the address) follow, and the DNS of an Iran server
         from ..services import builder
 
         builder.follow_server_host(server_id, old_host, body.host)
@@ -270,6 +274,33 @@ def _tunnels_of(db, server_id: int) -> list[Tunnel]:
     """The tunnels that use a server, the warm standbys (switched-off rows) after the real ones."""
     rows = list(db.scalars(select(Tunnel).where((Tunnel.iran_server_id == server_id) | (Tunnel.foreign_server_id == server_id))))
     return sorted(rows, key=lambda t: (is_standby(t), t.id))
+
+
+class NewIpIn(BaseModel):
+    host: str = Field(min_length=7, max_length=64)
+
+
+@router.post("/servers/{server_id}/new-ip/plan")
+def new_ip_plan(server_id: int, body: NewIpIn):
+    """What a new address for this server would change (its tunnels, DNS records, node, hosts), `problems` (it does not start) and `warnings`. Reads only."""
+    try:
+        return newip.plan(server_id, body.host)
+    except ValueError as e:
+        raise HTTPException(404 if "not found" in str(e) else 400, str(e)) from None
+
+
+@router.post("/servers/{server_id}/new-ip")
+def new_ip_start(server_id: int, body: NewIpIn):
+    """The server has a new address: the plan is made again and refused with its first problem; the row changes at once and the rest follows in the background (`aid`: its story in GET /actions)."""
+    if get_settings().read_only:
+        raise HTTPException(403, "the panel is read-only")
+
+    try:
+        return {"ok": True, **newip.start(server_id, body.host)}
+    except ValueError as e:
+        raise HTTPException(404 if "not found" in str(e) else 400, str(e)) from None
+    except IntegrityError:
+        raise _taken() from None
 
 
 @router.delete("/servers/{server_id}")

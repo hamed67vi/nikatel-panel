@@ -95,39 +95,45 @@ def _apply_record(r: dict, old_ip: str, new_ip: str) -> dict:
     return prov.update(r["domain"], str(r["id"]), r.get("name") or "@", ips, int(r.get("ttl") or 120), bool(r.get("cloud")))
 
 
-def follow_ip_change(aid: int, old_ip: str, new_ip: str, server_name: str) -> list[dict]:
-    """An Iran server got a new address: every A record that pointed at the old one follows (written to dns_log, so each can be put back). Only in the Doctor's mode "move"."""
-    if not enabled():
+def follow_ip_change(aid: int, old_ip: str, new_ip: str, server_name: str, asked: bool = False) -> list[dict] | None:
+    """A server got a new address: every A record that pointed at the old one follows (written to dns_log, so each can be put back). Only in the Doctor's mode "move", or when the owner `asked` for it himself (Change IP).
+    None: a record could not be changed, or an account did not answer."""
+    if not asked and not enabled():
         autopilot._say(aid, f"DNS: the Doctor is not in the mode that moves servers - the records that pointed at {old_ip} are NOT changed; point them by hand (Tunnels → CDN).")
         return []
 
-    recs, err = _fetch_records(old_ip)
+    recs, err = _fetch_records(old_ip) if dnsprov.accounts() else ([], "")
 
     if err:
         autopilot._say(aid, f"DNS: {err}")
 
     if not recs:
         autopilot._say(aid, f"DNS: no record pointed at {old_ip}.")
-        return []
+        return None if err else []
 
-    done, s_ = [], _state()
+    done, rows, bad = [], [], bool(err)
     now = int(time.time())
 
     for r in recs:
         try:
             res = _apply_record(r, old_ip, new_ip)
             done.append(res)
-            s_["dns_log"].append({"id": f"ip-{aid}:{r['id']}", "at": now, "plan_id": f"ip-{aid}", "server": server_name, "target": server_name, "account": r["account"], "domain": r["domain"], "record_id": str(r["id"]),
-                                  "fqdn": r["fqdn"], "old": old_ip, "new": new_ip, "before": res.get("before"), "configs": [], "restored": False, "restored_at": None})
+            rows.append({"id": f"ip-{aid}:{r['id']}", "at": now, "plan_id": f"ip-{aid}", "server": server_name, "target": server_name, "account": r["account"], "domain": r["domain"], "record_id": str(r["id"]),
+                         "fqdn": r["fqdn"], "old": old_ip, "new": new_ip, "before": res.get("before"), "configs": [], "restored": False, "restored_at": None})
             autopilot._say(aid, f"DNS {r['fqdn']} ({r['account_name']}): {old_ip} → {new_ip}")
         except (RuntimeError, ValueError) as e:
             autopilot._say(aid, f"DNS {r['fqdn']}: not changed: {str(e)[:140]}")
+            bad = True
 
     if done:
-        _save(s_)
+        with _STATE_LOCK:          # (read and written in one piece: the records take seconds, and other jobs write this document meanwhile)
+            s_ = _state()
+            s_["dns_log"].extend(rows)
+            _save(s_)
+
         _quiet(f"🌐 DNS: {len(done)} record(s) of {server_name} now point at its new address {new_ip}.")
 
-    return done
+    return None if bad else done
 
 
 # ------------------------------------------------------------------ the plan
