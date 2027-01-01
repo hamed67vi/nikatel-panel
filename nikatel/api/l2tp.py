@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from ..auth import current_user
-from ..services import l2tp, l2tp_shop, l2tpwatch
+from ..services import l2tp, l2tp_shop, l2tpsweep, l2tpwatch
 from ..ssh import SSHError
 
 
@@ -152,6 +152,14 @@ def change_account(name: str, body: ChangeIn):
 def delete_account(name: str):
     """Delete an account; its sessions are cut."""
     r = _wrap(l2tp.remove, name)
+    _changed()
+    return {"ok": True, **r}
+
+
+@router.post("/l2tp/ended/delete")
+def delete_ended():
+    """Delete every account whose end date has passed (1.69.446, the button "Delete ended"): a backup first, and an account renewed in the meantime or with a device connected stays."""
+    r = _wrap(l2tpsweep.clear_ended)
     _changed()
     return {"ok": True, **r}
 

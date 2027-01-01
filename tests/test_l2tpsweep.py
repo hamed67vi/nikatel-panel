@@ -120,3 +120,64 @@ def test_a_read_only_panel_deletes_nothing(monkeypatch):
 
 def test_the_page_says_when_and_two_weeks_is_the_default():
     assert "l2SweepNote(a)" in (WEB / "l2tp.js").read_text(encoding="utf-8") and settings.DEFAULTS["l2tp"]["sweep_days"] == 14
+
+
+# --- the button "Delete ended" (1.69.446): every ended account now, without the wait
+
+def test_ended_is_every_account_whose_end_has_passed_and_that_nobody_uses():
+    now = time.time()
+    rows = [acc("old", -14.1), acc("yesterday", -0.5), acc("alive", 3), acc("endless", None), acc("zero", None, expires=0), acc("connected", -20, online=1), acc("used_up", 5, over=True, state="over")]
+    assert l2tpsweep.ended(rows, now) == ["old", "yesterday"]
+
+
+def test_the_button_deletes_every_ended_account_after_a_backup(monkeypatch):
+    w = World(monkeypatch, [acc("old", -40), acc("yesterday", -0.5), acc("alive", 9), acc("connected", -3, online=1)])
+    r = l2tpsweep.clear_ended()
+    assert w.log[0] == ("backup", "") and r == {"deleted": ["old", "yesterday"], "kept": [], "failed": []} and sorted(w.accounts) == ["alive", "connected"]
+
+    with session() as db:
+        e = [x.text for x in db.query(Event).all() if "deleted by hand" in x.text]
+
+    assert len(e) == 1 and "old, yesterday" in e[0]
+
+
+def test_the_button_keeps_a_renewed_account_and_names_a_refused_one(monkeypatch):
+    w = World(monkeypatch, [acc("gone", -2), acc("paid", -2), acc("stuck", -2)])
+    w.renewed["paid"] = time.time() + 30 * DAY
+    w.stuck.add("stuck")
+    assert l2tpsweep.clear_ended() == {"deleted": ["gone"], "kept": ["paid"], "failed": ["stuck"]} and sorted(w.accounts) == ["paid", "stuck"]
+
+
+def test_the_button_deletes_nothing_without_a_backup_a_list_or_on_a_read_only_panel(monkeypatch):
+    w = World(monkeypatch, [acc("late", -2)])
+    w.backup_ok = False
+
+    with pytest.raises(RuntimeError, match="no backup"):
+        l2tpsweep.clear_ended()
+
+    w.backup_ok, w.entry_ok = True, False
+
+    with pytest.raises(RuntimeError, match="did not answer"):
+        l2tpsweep.clear_ended()
+
+    w.entry_ok, w.read_only = True, True
+
+    with pytest.raises(ValueError, match="read-only"):
+        l2tpsweep.clear_ended()
+
+    assert w.did("del") == [] and sorted(w.accounts) == ["late"]
+
+
+def test_the_button_with_nothing_ended_makes_no_backup(monkeypatch):
+    w = World(monkeypatch, [acc("alive", 9)])
+    assert l2tpsweep.clear_ended() == {"deleted": [], "kept": [], "failed": []} and w.log == []
+
+
+def test_the_page_has_the_button_and_the_route():
+    js = (WEB / "l2tp.js").read_text(encoding="utf-8")
+    api = (WEB.parent / "api" / "l2tp.py").read_text(encoding="utf-8")
+
+    for need in ("Delete ended · ${l2Ended(d).length}", 'onclick="l2DelEnded()"', 'api("/api/l2tp/ended/delete", {method: "POST"})', "a backup is made first", "{danger: true}"):
+        assert need in js, need
+
+    assert '@router.post("/l2tp/ended/delete")' in api and "l2tpsweep.clear_ended" in api

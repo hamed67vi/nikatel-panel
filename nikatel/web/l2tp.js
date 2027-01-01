@@ -137,7 +137,7 @@ function l2Bar(d) {
   </div><div class="l2-tools">
     ${d.configured ? `<label class="l2-search" title="Search by name or note">${L2_ICO.find}<input class="l2-q" placeholder="Search" value="${esc(l2.q)}" oninput="l2.q = this.value; l2Redraw()"></label>` : ""}
     ${d.configured ? l2Filters(d) : ""}
-    ${d.configured ? `<span class="l2-seg l2-tb"><button type="button" title="Back up the accounts (sent to the Telegram group every hour) and restore them" onclick="l2BkOpen()">Backup</button><button type="button" title="The plans the Mini App sells, who can buy, and the sales" onclick="l2ShopOpen()">Plans &amp; sales</button></span>` : ""}
+    ${d.configured ? `<span class="l2-seg l2-tb"><button type="button" title="Back up the accounts (sent to the Telegram group every hour) and restore them" onclick="l2BkOpen()">Backup</button><button type="button" title="The plans the Mini App sells, who can buy, and the sales" onclick="l2ShopOpen()">Plans &amp; sales</button>${l2Ended(d).length ? `<button type="button" class="l2-endb" title="Delete every account whose time is over (a backup is made first)" onclick="l2DelEnded()">Delete ended · ${l2Ended(d).length}</button>` : ""}</span>` : ""}
     ${d.configured ? `<button type="button" class="l2-btn on l2-pri" onclick="l2NewOpen()">＋ New account</button>` : ""}
     <button type="button" class="l2-ico" title="The entry and the exit, the connection name" aria-label="Servers" onclick="l2ConfOpen()">${L2_ICO.gear}</button>
   </div></div>`;
@@ -385,6 +385,24 @@ window.l2Kick = async name => {
   if (!(await gconfirm(ask, {danger: false}))) return;
   const r = await l2Do(`/api/l2tp/accounts/${enc}/kick`, {method: "POST"}, x => x.kicked ? `${name}: ${l2Plural(x.kicked, "device")} disconnected - ${x.kicked === 1 ? "it" : "they"} can connect again` : `${name}: nobody was connected`);
   if (r) l2.fast = Date.now() + 45000;          // (for the next 45 seconds the page follows the entry closely: the light goes out now, and comes back when the phone connects again)
+};
+/* (1.69.446; the owner, 2027-01-01: "a choice in the panel that I press and the ended accounts are deleted") the ended accounts of the table, as the entry will judge them: the end date has passed and no device is connected */
+function l2Ended(d) { const now = Date.now() / 1000; return ((d && d.accounts) || []).filter(a => a.expires && a.expires < now && !a.online && !l2.gone[a.user]); }
+window.l2DelEnded = async () => {
+  const old = l2Ended(l2.d).map(a => a.user), bots = l2Ended(l2.d).filter(a => a.bot).length;
+  if (l2.going || !old.length) return;
+  const names = old.slice(0, 8).join(", ") + (old.length > 8 ? ` and ${old.length - 8} more` : "");
+  if (!(await gconfirm(`Delete ${l2Plural(old.length, "ended account")}? ${names}. They cannot be brought back or renewed after this; a backup is made first.${bots ? ` The shop bot made ${bots} of them: the customers' orders will point at accounts that are gone.` : ""}`, {danger: true}))) return;
+  l2.going = "*"; l2.html = ""; l2Draw();
+  try {
+    const r = await api("/api/l2tp/ended/delete", {method: "POST"});
+    for (const n of r.deleted || []) l2.gone[n] = Date.now() + 15000;
+    l2Hide(l2.d);
+    const rest = [(r.kept || []).length ? `${r.kept.length} renewed meanwhile, kept` : "", (r.failed || []).length ? `${r.failed.length} not deleted: ${r.failed.join(", ")}` : ""].filter(Boolean).join("; ");
+    toast(`${(r.failed || []).length ? "!" : "✓"} ${l2Plural((r.deleted || []).length, "ended account")} deleted${rest ? ` (${rest})` : ""}`, (r.failed || []).length ? "warn" : "ok");
+  } catch (e) { toast("✕ " + e.message, "bad"); }
+  l2.going = ""; l2.html = ""; l2Draw();
+  await l2Again();
 };
 window.l2Del = async (name, bot) => {
   if (l2.going || !(await gconfirm(`Delete the account ${name}? Its devices are disconnected and it cannot be brought back.${bot ? " The shop bot made this one: the customer's order will point at an account that is gone." : ""}`, {danger: true}))) return;

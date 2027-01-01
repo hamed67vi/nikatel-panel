@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.446 - L2TP: one button deletes the ended accounts
+
+The owner, 2027-01-01, with a picture of the L2TP page (12 accounts, 7 of them ended): "یک گزینه بذار برای من تو پنل مانیتور که بزنم این اکانت‌های منقضی حذف بشن".
+
+- The L2TP page has a button "Delete ended · N" beside Backup and Plans & sales (only while there is an ended account). It asks once, naming the accounts, then deletes every account whose end date has passed.
+- The same care as the hourly sweep: a backup of the accounts is made first (no backup, nothing is deleted), an account renewed in the meantime stays, and so does one with a device connected or with no end date.
+- The hourly sweep is unchanged: without the button an ended account still waits `sweep_days` (14) days, so it can be renewed.
+- The answer says what went, what was renewed meanwhile and what the entry refused. Route: `POST /api/l2tp/ended/delete`. Tested: `tests/test_l2tpsweep.py`.
+
 ## 1.69.445 - Replace server works with the small extra node
 
 The Italy server now carries a second, small PasarGuard node (UPD-IT): the emergency config that only lets a customer's subscription update. Replace server refused a server with two nodes.
