@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.69.440
+
+- A server that carries an emergency DNS tunnel says **DNS** on its card, and **DNS ✕** / **DNS blocked in Iran** when the tunnel stops answering (looked at every 5 minutes, also from inside Iran; one Telegram line).
+- **Replace server** takes the server's own services along (what it lists in `/etc/nikatel-carry.conf`: files, users, packages and units), and frees port 53 for a DNS tunnel before the node starts.
+
 ## 1.69.439 - The reports of the customers go to the Doctor
 
 > به زبان ساده: وقتی ۵ نفر یا بیشتر در صفحه‌ی وضعیت بگویند یک سرویس قطع یا کند است، دکتر خودش همان سرویس را با یک تست سرعت واقعی بررسی می‌کند و نتیجه در همان پیام ربات برای شما می‌آید. اگر واقعاً مشکل باشد، بررسی tunnel هم شروع می‌شود. فقط تعداد گزارش‌ها به panel می‌رسد، نه نام کسی.

@@ -45,6 +45,7 @@ from .services import (
     detour,
     directlook,
     dnsenc,
+    dnstunnel,
     doctor,
     duel,
     engines,
@@ -295,6 +296,7 @@ def _register_jobs() -> None:
 
     jobs.register("vantage", 60, vantage.run)                   # an Iran server the panel's host cannot connect to is asked about from INSIDE Iran (the Iran servers of the panel, check-host.net): on, even when it is cut from abroad (services/vantage.py)
     jobs.register("abroadcut", abroadcut.EVERY, abroadcut.run)              # (1.69.435) an Iran server whose address is open only inside Iran ("Iran access"): its card says so with the time it has lasted, and the Log says it once after half an hour - its tunnels dial out and keep working, so nothing else shows it
+    jobs.register("dnstunnel", dnstunnel.EVERY, dnstunnel.run)          # (1.69.440) the servers that carry a DNS tunnel: their card says DNS, and DNS ✕ when it does not answer
     jobs.register("tunnels", s.tunnel_check_interval, tunnels.check_all)
     jobs.register("tunnels-fast", 8, tunnels.check_unhealthy)   # the tunnels that are not up are looked at again every ~8 s (and at once when a server goes off or comes back)
     jobs.register("livebw", 5, livebw.run)                      # what the users use of each tunnel RIGHT NOW: the counters of its card on the Iran server, every 5 s while the page looks at the tunnels, every 30 s otherwise (services/livebw.py)

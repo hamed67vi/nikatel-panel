@@ -63,6 +63,33 @@ _UNITS = r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\.service)?( |$))+$"
 _NFT_AWK = r"""/^[ \t]*chain p[0-9]+ [{]/ {p=$2; sub(/^p/,"",p)} /counter packets/ {d=""; if ($0 ~ /comment "rx"/) d="rx"; else if ($0 ~ /comment "tx"/) d="tx"; b=""; for(i=1;i<=NF;i++) if ($i=="bytes") b=$(i+1); if (d!="" && b!="") print "C " p " " d " " b}"""
 
 SCRIPTS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the DNS tunnel (services/dnstunnel.py, 1.69.440), a read: one random name of the zone asked through each resolver; "DNSASK <resolver> ok|fail" (the tunnel's server says NOERROR with no authority)
+    "dnstun_ask": (r"""command -v python3 >/dev/null 2>&1 || { echo "DNSASK none"; exit 0; }
+python3 - '@ZONE@' @RES@ <<'NKPY'
+import random, socket, struct, sys
+def ask(res, zone):
+    host, _, port = res.partition(":")
+    ident = random.randrange(65536)
+    name = "p%010d.%s" % (random.randrange(10 ** 10), zone)
+    q = struct.pack(">HHHHHH", ident, 256, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + bytes(1) + struct.pack(">HH", 16, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(5)
+    try:
+        s.sendto(q, (host, int(port or 53)))
+        r = s.recv(2048)
+        return len(r) >= 12 and r[:2] == q[:2] and r[3] & 15 == 0 and r[8:10] == bytes(2)
+    except OSError:
+        return False
+    finally:
+        s.close()
+for res in sys.argv[2:]:
+    print("DNSASK", res, "ok" if ask(res, sys.argv[1]) or ask(res, sys.argv[1]) else "fail")
+NKPY
+""", {"ZONE": r"^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.){1,8}[a-z]{2,24}$", "RES": r"^[0-9.]{7,15}(:[0-9]{1,5})?( [0-9.]{7,15}(:[0-9]{1,5})?){0,3}$"}),
+    # what a server says is its own (services/replace.py, 1.69.440), a read: the lines of /etc/nikatel-carry.conf
+    "carry_look": (r"""f=/etc/nikatel-carry.conf; [ -f $f ] || { echo "CARRY none"; exit 0; }
+grep -E '^(package|user|path|unit) ' $f | head -120
+""", {}),
     # the exit of the Google AI sites (services/googleexit.py, 1.69.358), a read: "UNIT <state>", "WAY <v4 | v6>" (the address it leaves with now) and one "ASK <way> <http code> <where it was sent>" for each address of the
     # server: what Google's notebook site says to it (a HEAD request, no sign-in, next to no bytes). "GEXIT none" = the server has no such exit.
     "gexit_look": (r"""C=/etc/nikatel-gexit/config.json; [ -f $C ] || { echo "GEXIT none"; exit 0; }
@@ -1736,6 +1763,38 @@ _PATH = r"^/(etc/(systemd/system|backhaul|backpack|paqet|nikatel-chisel|nikatel-
 _TNAME = r"^[a-z0-9][a-z0-9-]{0,14}$"
 
 ACTIONS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # a new server that is to carry a DNS tunnel (services/replace.py, 1.69.440): the system's own resolver gives up port 53 and the UDP buffers are made big enough for one shared socket
+    "dnstun_prep": (r"""mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\\nDNSStubListener=no\\n' > /etc/systemd/resolved.conf.d/nikatel-dns.conf
+if [ -L /etc/resolv.conf ] && systemctl is-active -q systemd-resolved; then ln -sfn /run/systemd/resolve/resolv.conf /etc/resolv.conf; systemctl restart systemd-resolved; fi
+printf 'net.core.rmem_default = 8388608\\nnet.core.wmem_default = 8388608\\nnet.core.netdev_max_backlog = 16384\\n' > /etc/sysctl.d/99-nikatel-dns.conf
+sysctl -q -p /etc/sysctl.d/99-nikatel-dns.conf || true
+sleep 1
+echo "BUSY $(ss -H -lun 'sport = :53' 2>/dev/null | awk '{print $4}' | tr '\\n' ' ')"
+""", {}),
+    # the own services of a server move to its new machine (services/replace.py `_carry`): packed on the old one with its units stopped, unpacked and started on the new one
+    "carry_pack": (r"""cd /; L=""; for p in @PATHS@; do [ -e "$p" ] && L="$L ${p#/}"; done
+[ -n "$L" ] || { echo "PACK empty"; exit 0; }
+for u in @UNITS@; do systemctl stop "$u" 2>/dev/null; done
+umask 077
+if tar -czf /root/nikatel-carry.tgz $L; then echo "PACK $(stat -c %s /root/nikatel-carry.tgz)"; else echo "PACK failed"; fi
+""", {"PATHS": r"^((/[A-Za-z0-9_@-][A-Za-z0-9._@-]*)+( (/[A-Za-z0-9_@-][A-Za-z0-9._@-]*)+){0,79})?$", "UNITS": r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)( [A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)){0,39})?$"}),
+    "carry_unpack": (r"""export DEBIAN_FRONTEND=noninteractive
+M=""; for p in @PACKAGES@; do dpkg -s "$p" >/dev/null 2>&1 || M="$M $p"; done
+if [ -n "$M" ]; then apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq $M >/dev/null 2>&1 || { echo "UNPACK packages-failed"; exit 0; }; fi
+for u in @USERS@; do id "$u" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin "$u"; done
+tar -xzpf /root/nikatel-carry.tgz -C / --no-overwrite-dir || { echo "UNPACK tar-failed"; exit 0; }
+rm -f /root/nikatel-carry.tgz
+systemctl daemon-reload
+for u in @UNITS@; do systemctl enable -q --now "$u" 2>/dev/null; done
+sleep 10
+for u in @UNITS@; do echo "UNIT $u $(systemctl is-active "$u")"; done
+echo "UNPACK done"
+""", {"PACKAGES": r"^([a-z0-9][a-z0-9.+-]{0,63}( [a-z0-9][a-z0-9.+-]{0,63}){0,39})?$", "USERS": r"^([a-z_][a-z0-9_-]{0,31}( [a-z_][a-z0-9_-]{0,31}){0,9})?$", "UNITS": r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)( [A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)){0,39})?$"}),
+    "carry_off": (r"""for u in @UNITS@; do systemctl disable -q --now "$u" 2>/dev/null; done; rm -f /root/nikatel-carry.tgz; echo OFF
+""", {"UNITS": r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)( [A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)){0,39})?$"}),
+    "carry_back": (r"""for u in @UNITS@; do systemctl start "$u" 2>/dev/null; done; rm -f /root/nikatel-carry.tgz; echo BACK
+""", {"UNITS": r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)( [A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)){0,39})?$"}),
     # the DETOUR of an Iran server that is cut from abroad (services/detour.py, 1.69.353; the owner, 2026-12-08: "automate that way in the Doctor too"): the users still reach the server and the server still
     # reaches the other Iran servers, so a connection that arrives on a users' port is sent on by the KERNEL to the same port of a server that has its line, where the temporary tunnel listens. Three chains of
     # its own: NKDET_PRE in the NAT table, jumped to from the TOP of PREROUTING (`-p tcp --dport <users' port> -j DNAT --to-destination <address>:<port>` - above a lane, a trident or a handover of the same

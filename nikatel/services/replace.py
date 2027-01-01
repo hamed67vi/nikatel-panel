@@ -37,8 +37,10 @@ A node that is renamed is restarted by the PasarGuard panel (its users drop for 
 from __future__ import annotations
 
 import datetime as dt
+import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -58,6 +60,7 @@ from . import (
     builder,
     comeback,
     dnsprov,
+    dnstunnel,
     failover,
     pg_nodes,
     standby,
@@ -84,9 +87,9 @@ TEHRAN = dt.timezone(dt.timedelta(hours=3, minutes=30))
 SAFE_KINDS = ("bp:wss", "bp:wssmux", "bp:tcpmux", "bp:stealth")          # the temporary tunnel: BackPack types, two of them stand side by side between the same two servers (proven by hand on every swap)
 TEMP_BASES = (40000, 30000, 50000, 35000, 45000, 55000)
 
-STEPS = {"foreign": ("prepare", "node", "secure", "ports", "tunnels", "dns", "check", "finish"), "iran": ("prepare", "move", "dns", "check", "finish")}
+STEPS = {"foreign": ("prepare", "node", "secure", "ports", "tunnels", "dns", "carry", "check", "finish"), "iran": ("prepare", "move", "dns", "check", "finish")}
 LABELS = {"prepare": "Prepare the new server", "node": "PasarGuard node", "secure": "Abuse rules and SSH keys", "ports": "The same ports answer", "tunnels": "Tunnels, without a cut", "move": "Tunnels and DNS records",
-          "dns": "DNS records and hosts", "check": "Final check", "finish": "The old one out, the name back"}
+          "dns": "DNS records and hosts", "carry": "Its own services", "check": "Final check", "finish": "The old one out, the name back"}
 PHASES = ("build", "switch", "drain", "remove", "final", "back", "clean", "done")
 PHASE_LABELS = {"wait": "waiting for its turn", "build": "building beside the old one", "switch": "handing over new connections", "drain": "waiting for open connections to end", "remove": "removing the old tunnel",
                 "final": "building it on its own ports", "back": "giving the ports back", "clean": "removing the helper tunnel", "done": "done", "undo": "putting everything back"}
@@ -684,6 +687,17 @@ def plan(old_id: int, host: str, ssh_user: str = "root", ssh_port: int = 22) -> 
 
     alien = strangers(look)
 
+    if foreign and old["online"] is not False:
+        try:
+            got = _carry_list(old)
+        except (SSHError, ValueError, RuntimeError):
+            got = {}
+
+        if got:
+            stems = [u.rsplit(".", 1)[0] for u in got["unit"]]
+            alien = [a for a in alien if not any(x.startswith(a) or a.startswith(x) for x in stems)]
+            warnings.append(f"Its own services go with it: {', '.join(stems)} (they are stopped for the few minutes of the copy).")
+
     if alien:
         warnings.append(f"These also run on {old['name']} and are NOT copied: {', '.join(alien[:8])}.")
 
@@ -1076,6 +1090,15 @@ def _make_node(aid: int) -> None:
     _all, mine, _else = pg_nodes._node_on(c, new)
     raw = pg_nodes._node_raw(c, n["id"])
     old = pg_nodes.public_node(raw)
+
+    if dnstunnel.is_dns_core(c, old["core_config_id"]):          # (1.69.440: the tunnel answers on port 53 - the system's resolver must give it up before the node starts)
+        out = run_action(_node_of(new), "dnstun_prep", timeout=90)
+        busy = next((x[5:].strip() for x in out.splitlines() if x.startswith("BUSY ")), "")
+
+        if busy and mine is None:
+            raise Halt(f"port 53 of the new server is taken ({busy[:80]}): the DNS tunnel needs it")
+
+        _say(aid, "Port 53 is free for the DNS tunnel.")
 
     if mine is None:
         name = n.get("temp") or spare_name(n["name"], "new", {x["name"] for x in _all}, 40)
@@ -1901,6 +1924,101 @@ def _dns(aid: int) -> None:
         _say(aid, f"The DNS change needs about {max(1, (until - int(time.time())) // 60)} minute(s) to reach every device; the old server answers meanwhile, and nothing waits for it here.")
 
 
+# ---- the server's own services
+_CARRY_ROOTS = ("/opt/", "/var/lib/", "/usr/local/", "/etc/systemd/system/")
+_CARRY_ETC = re.compile(r"^/etc/[A-Za-z0-9._-]*(nikatel|telegram|downloader)[A-Za-z0-9._-]*(/|$)")
+_CARRY_NEVER = ("/var/lib/docker", "/var/lib/pg-node", "/opt/pg-node", "/var/lib/marzban", "/opt/marzban")
+
+
+def parse_carry(out: str) -> dict:
+    """Pure: the lines of a server's carry list -> {"package": [...], "user": [...], "path": [...], "unit": [...], "refused": [...]}; {} when it has none. A path outside the places a service of one's
+    own lives in (never /root, never the SSH or login files) is refused, not copied."""
+    got: dict = {"package": [], "user": [], "path": [], "unit": [], "refused": []}
+    rules = {"package": r"[a-z0-9][a-z0-9.+-]{0,63}", "user": r"[a-z_][a-z0-9_-]{0,31}", "unit": r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}\.(service|timer)", "path": r"(/[A-Za-z0-9_@-][A-Za-z0-9._@-]*)+"}
+
+    for line in (out or "").splitlines():
+        kind, _, value = line.strip().partition(" ")
+        value = value.strip().rstrip("/")
+
+        if kind not in rules:
+            continue
+
+        ok = re.fullmatch(rules[kind], value) is not None and not (kind == "user" and value == "root")
+
+        if ok and kind == "path":
+            ok = (value.startswith(_CARRY_ROOTS) or _CARRY_ETC.match(value) is not None) and not any(value == x or value.startswith(x + "/") for x in _CARRY_NEVER)
+
+        if ok:
+            got[kind].append(value)
+        else:
+            got["refused"].append(f"{kind} {value[:80]}")
+
+    return got if got["path"] or got["unit"] else {}
+
+
+def _carry_list(s: dict) -> dict:
+    return parse_carry(run_script(_node_of(s), "carry_look", timeout=40))
+
+
+def _carry_transfer(old: dict, new: dict) -> None:
+    """The archive from the old machine to the new one, through this host (kept only for the moment, readable by the panel alone)."""
+    with tempfile.TemporaryDirectory(prefix="nk-carry-") as d:
+        here = os.path.join(d, "carry.tgz")
+        ssh.copy_file(_node_of(old), here, "/root/nikatel-carry.tgz", to_server=False, timeout=900)
+        os.chmod(here, 0o600)
+        ssh.copy_file(_node_of(new), here, "/root/nikatel-carry.tgz", to_server=True, timeout=900)
+
+
+def _carry(aid: int) -> None:
+    """(1.69.440, the owner: "if I press Replace, everything of it has to move - the YouTube downloader and the rest too") What the old server lists as its own goes to the new one. The services are
+    stopped on the old machine for the copy (a bot must never run twice), started on the new one, and switched off on the old one only when they run there; anything that fails starts them again."""
+    run = _load()
+
+    if run.get("carried"):
+        return
+
+    old, new = _server(run["old"]["id"]), _server(run["new"]["id"])
+
+    if not old or old["online"] is False:
+        _say(aid, "The old server does not answer: services of its own (if it had any) could not be copied.")
+        return
+
+    got = _carry_list(old)
+
+    if not got:
+        _say(aid, "Nothing of its own to take along.")
+        return
+
+    if got["refused"]:
+        _say(aid, f"Not copied (not a place for a service of one's own): {', '.join(got['refused'][:6])}.")
+
+    units, paths = " ".join(got["unit"]), " ".join([*got["path"], "/etc/nikatel-carry.conf"])
+    names = ", ".join(u.rsplit(".", 1)[0] for u in got["unit"]) or "its files"
+    _say(aid, f"Taking along: {names} (a few minutes; they are stopped while they move)…")
+
+    try:
+        packed = run_action(_node_of(old), "carry_pack", {"PATHS": paths, "UNITS": units}, timeout=600)
+
+        if not any(x.startswith("PACK ") and x.split()[1].isdigit() for x in packed.splitlines()):
+            raise Halt("the old server could not pack its own services")
+
+        _carry_transfer(old, new)
+        out = run_action(_node_of(new), "carry_unpack", {"PACKAGES": " ".join(got["package"]), "USERS": " ".join(got["user"]), "UNITS": units}, timeout=900)
+        dead = [x.split()[1] for x in out.splitlines() if x.startswith("UNIT ") and x.split()[-1] != "active"]
+
+        if "UNPACK done" not in out or dead:
+            run_action(_node_of(new), "carry_off", {"UNITS": units}, timeout=120)
+            raise Halt(f"on the new server {', '.join(dead) + ' did not start' if dead else 'the copy could not be unpacked'}")
+    except Exception:
+        run_action(_node_of(old), "carry_back", {"UNITS": units}, timeout=120)
+        _say(aid, f"{names} run on {old['name']} again.")
+        raise
+
+    run_action(_node_of(old), "carry_off", {"UNITS": " ".join(u for u in got["unit"] if "guard" not in u)}, timeout=120)
+    _patch(carried=got["unit"])
+    _say(aid, f"{names} run on the new server; on the old one they are switched off.")
+
+
 # ---- check
 def _check(aid: int) -> None:
     from . import panels
@@ -2018,7 +2136,7 @@ def _rename(s: dict, name: str) -> None:
     api._update_server(s["id"], api.ServerIn(name=name, host=s["host"], role=s["role"], ssh_user=s["ssh_user"], ssh_port=s["ssh_port"], enabled=s["enabled"], provider=s["provider"] or ""))
 
 
-_RUN = {"prepare": _prepare, "node": _make_node, "secure": _secure, "ports": _ports, "tunnels": _tunnels, "move": _move, "dns": _dns, "check": _check, "finish": _finish}
+_RUN = {"prepare": _prepare, "node": _make_node, "secure": _secure, "ports": _ports, "tunnels": _tunnels, "move": _move, "dns": _dns, "carry": _carry, "check": _check, "finish": _finish}
 
 
 # ------------------------------------------------------------------ the temporary tunnels that empty in the background (1.69.365)

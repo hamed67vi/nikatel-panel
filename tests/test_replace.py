@@ -128,6 +128,7 @@ class World:
         m.setattr(hardening, "_do_abuse", lambda s: ("on", ""))
         m.setattr(replace, "_own_addresses", lambda: {"127.0.0.1"})
         m.setattr(pg_nodes, "by_server", dict)
+        m.setattr(replace.dnstunnel, "is_dns_core", lambda c, cid: getattr(self, "dns_core", False))
 
     # ---- the clock of services/replace.py: every thread has its own, so a worker that waits does not make another one's limit pass
     def time(self):
@@ -180,6 +181,22 @@ class World:
                 self.log.append(("key", node.host, p["PUB"]))
                 return "ok"
 
+            if name == "dnstun_prep":
+                self.log.append(("dnsprep", node.host))
+                return "BUSY \n"
+
+            if name.startswith("carry_"):          # (1.69.440: the server's own services)
+                self.log.append((name, node.host, p.get("UNITS", "")))
+
+                if name == "carry_pack":
+                    return "PACK 4096\n"
+
+                if name == "carry_unpack":
+                    state = getattr(self, "carried_state", "active")
+                    return "".join(f"UNIT {u} {state}\n" for u in p["UNITS"].split()) + "UNPACK done\n"
+
+                return "ok"
+
         raise AssertionError(name)
 
     def script(self, node, name, params=None, timeout=0):
@@ -188,6 +205,9 @@ class World:
 
         if name == "replace_look":
             return "KEY ssh-ed25519 " + "B" * 40 + " pc\nKEY ssh-ed25519 " + "P" * 40 + " panel\nODD 0\nPORT 22 sshd\n"
+
+        if name == "carry_look":
+            return getattr(self, "carry", {}).get(node.host, "CARRY none\n")
 
         if name == "standby_list":
             return "\n".join(self.nat.get(node.host, {}))
@@ -819,6 +839,7 @@ def test_a_finished_run_that_was_never_closed_is_in_the_history(world):
 
 
 def test_the_node_goes_with_its_server_and_gets_its_name_back_at_night(world, monkeypatch):
+    world.dns_core = True          # (1.69.440: a node that carries a DNS tunnel: port 53 is freed on the new server before the node is made)
     from nikatel.services import panels
 
     ids = _rows()
@@ -853,6 +874,7 @@ def test_the_node_goes_with_its_server_and_gets_its_name_back_at_night(world, mo
     assert all_nodes[9]["name"] == "DE1-new"          # a new name restarts the node: not while customers are on it
     replace._late_names(day + 86400 + 3600)          # 04:30 in Tehran
     assert all_nodes[9]["name"] == "DE1" and replace.state()["late"] == []
+    assert ("dnsprep", NEW) in world.log
 
 
 def test_an_iran_server_is_replaced_by_the_doctors_own_move(world, monkeypatch):
@@ -880,6 +902,32 @@ def test_an_iran_server_is_replaced_by_the_doctors_own_move(world, monkeypatch):
     assert [s["key"] for s in out["run"]["steps"]] == ["prepare", "move", "dns", "check", "finish"]
     assert world.go()["status"] == "done", replace._load()["why"]
     assert len(moved) == 1 and _servers()["ir1"] == new_ip and len(_servers()) == 4
+
+
+OWN = "package ffmpeg\nuser botuser\npath /opt/my-bot\nunit my-bot.service\n"
+
+
+def test_the_servers_own_services_go_with_it(world, monkeypatch):
+    moved = []
+    monkeypatch.setattr(replace, "_carry_transfer", lambda old, new: moved.append((old["host"], new["host"])))
+    world.carry = {OLD: OWN}
+    ids = _rows()
+    assert "my-bot" in " ".join(replace.plan(ids["de1"], NEW)["warnings"])
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done"
+    steps = [(e[0], e[1]) for e in world.log if str(e[0]).startswith("carry_")]
+    assert moved == [(OLD, NEW)] and steps == [("carry_pack", OLD), ("carry_unpack", NEW), ("carry_off", OLD)]
+
+
+def test_own_services_that_do_not_start_there_run_on_the_old_server_again(world, monkeypatch):
+    monkeypatch.setattr(replace, "_carry_transfer", lambda old, new: None)
+    world.carry, world.carried_state = {OLD: OWN}, "failed"
+    ids = _rows()
+    replace.start(ids["de1"], NEW)
+    run = world.go()
+    assert run["status"] == "failed" and "did not start" in run["why"]
+    steps = [(e[0], e[1]) for e in world.log if str(e[0]).startswith("carry_")]
+    assert steps == [("carry_pack", OLD), ("carry_unpack", NEW), ("carry_off", NEW), ("carry_back", OLD)]
 
 
 def test_the_old_server_can_stay_in_the_list(world):
