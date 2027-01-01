@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.448 - A far standby that carries nothing no longer keeps the users
+
+> به زبان ساده: وقتی tunnel قطع می‌شود، دکتر مشتری‌ها را به مسیر کمکی روی یک server دیگر ایران می‌فرستد. اگر آن مسیر کمکی خودش کار نکند، مشتری‌ها دیگر ده دقیقه رویش نمی‌مانند: همین که tunnel خودشان سالم شد، برمی‌گردند. دکتر هم دیگر کسی را به مسیر کمکی‌ای که در آخرین نگاه داده رد نکرده نمی‌فرستد.
+> In short: `services/farstandby.py`: the far standby is looked at while it carries users; `far_dead`, `users_cut`, the action `home`; no takeover onto a far standby in `doubt`.
+
+The owner, 2027-01-01, with a picture of his configs: "ببین این کانفیگا چرا ... قطعه ... این مشکل رو حل کن برام" and then "اون قطعی واقعیمون ... فکر کنم بود فقط ترکیه 2. اول اونا رو حل کنیم".
+
+What happened: a tunnel was cut at 19:47. At 19:48 its users were carried on to its far standby on another Iran server, although no data had come back through that far standby at its last look 24 seconds earlier, and the watchdog on the server had just said that it does not answer. From the takeover on nobody looked at the far standby. The tunnel was rebuilt and healthy at 19:57, but a port goes back only after the hold of ten minutes, so both configs stayed down until 20:08.
+
+- A far standby that carries the users of a tunnel is looked at every 15 seconds (10 after a look without data).
+- It is no cure when it is not up, when no data came back through it at the last look, or when every config of the tunnel that was tested after the takeover is down (one config that answers proves the way).
+- Then the users' ports leave it at once when the tunnel itself has been up for 20 seconds; while the tunnel is still cut, when the far standby has been not up for 30 seconds and the standby of the tunnel's own server is up (that one takes the users at its next turn). The open connections keep running. One event says it; no new takeover onto that far standby for 10 minutes.
+- No takeover onto a far standby whose last look got no data through it: `ready()` says no, so the standby of the tunnel's own server is asked instead, and the far one is looked at again every 10 seconds.
+- A far standby that carries keeps the users for the whole hold, as before. Nothing is changed on a server that has no such case; the watchdog script is untouched.
+- Tested: `tests/test_farstandby.py` (five new tests, the real case among them) with the tests of the detour, the standbys, the watchdog and the tunnels.
+
 ## 1.69.447 - The main page shows only what you have to do
 
 > به زبان ساده: صفحه‌ی اصلی panel خلوت شد. فقط کارهایی که خودتان باید انجام بدهید در چهار گروه IP، server، tunnel و panel / node دیده می‌شود. Log یک نوار بسته است که با زدن باز می‌شود، و لیست Tunnel connections برداشته شد.

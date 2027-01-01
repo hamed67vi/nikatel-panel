@@ -18,12 +18,18 @@ filtered tunnel type, and it was as sick as the tunnel. The repair restarted the
   the way back    by the detour's own job: a port goes back when the tunnel has been UP for `hold` seconds (600) on a server that has its line; open connections keep running through the other server until
                   they end. While it stands the tunnel is judged by what IT carries (`tunnels.HANDED`), and the Doctor's repair of the tunnel goes on as always. The server that carries the guests
                   is not called crowded by the Doctor meanwhile (`hosts_now`, read by doctor.saturated_servers): that load is not its own, and moving its own tunnels away for it would be a second cut.
+  a dead end      (1.69.448; 2027-01-01: the users of a tunnel stayed on a far standby that carried nothing for twenty minutes, ten of them while their own tunnel was up and healthy again) a far
+                  standby is looked at while it carries the users too (every CHECK_FAST). It is no cure (`far_dead`, `users_cut`) when its own look finds it not up or gets no data through it, or when
+                  every config of the tunnel that was tested after the takeover is down. Then the users do not wait out the hold: their ports go back at once when the tunnel itself has been up for
+                  HOME_AFTER seconds, or - while the tunnel is still cut - when the far standby has been not up for DEAD_AFTER and the standby of the tunnel's own server is up (that one takes them at its
+                  next turn). No new takeover onto it for NOCURE_WAIT. And there is no takeover onto a far standby whose last look got no data through it (`doubt`): the warm standby is asked instead
+                  (`ready`), and the far one is looked at again every CHECK_DOUBT. A far standby that carries keeps the users for the whole hold, as before.
   the rails       built one at a time, at most one every BUILD_EVERY, only while the tunnel is up, nothing while the panel is read-only, the Doctor is off, in a storm, on a busy server; a failed build waits
                   2, 4, 8 ... 60 minutes and the type is left out for a while; a far standby that stays sick for SICK_AFTER is built again; one that no longer fits (the tunnel moved, its ports changed) is
                   removed and built anew - never while it carries users, except when that has lasted STALE_HOLD.
 
 Limits: the bytes of a takeover cross Iran twice (both servers carry them); a foreign server that is off has no far standby to speak of; the twenty seconds are counted from the moment the CHECK calls the
-tunnel down. The pure helpers (`far_name`, `provider`, `pick_server`, `far_ports`, `stale`, `line_sick`, `users_down`, `decide`) carry the decisions and are tested."""
+tunnel down. The pure helpers (`far_name`, `provider`, `pick_server`, `far_ports`, `stale`, `line_sick`, `users_down`, `far_dead`, `users_cut`, `decide`) carry the decisions and are tested."""
 from __future__ import annotations
 
 import re
@@ -63,6 +69,10 @@ TAKE_RETRY = 60               # a takeover that could not be put is tried again 
 NET_FRESH = 420               # (1.69.377) a look at the Iran server's own line older than this says nothing about now (the round of five minutes, and the quick looks a down tunnel earns)
 NET_DOMESTIC_MAX = 10.0       # ... and a server that loses this % toward the other Iran servers cannot send its users on to one of them either
 USERS_AFTER = 20              # a config tested this long after the warm standby took the users was tested ON the warm standby
+CHECK_DOUBT = 10              # (1.69.448) a far standby whose last look got no data through it is looked at again this soon
+HOME_AFTER = 20               # (1.69.448) the tunnel must have been UP this long before its users leave a far standby that carries nothing (the hold is for a far standby that carries)
+DEAD_AFTER = 30               # (1.69.448) a far standby that carries the users of a tunnel that is still cut and has been not up this long: the standby of the tunnel's own server is what is left
+NOCURE_WAIT = 600             # (1.69.448) no new takeover onto a far standby the users were taken off for carrying nothing, for this long
 MIN_QUALITY, MIN_RESOURCES = 50, 40       # the other Iran server reaches the foreign server at least this well and has this much room (0-100, the rows of `detect.auto_iran`)
 TRIES = 3                     # servers tried for one build
 GUEST_GRACE = 1800            # an Iran server that carried the users of another server's tunnel is not called crowded by the Doctor for this long after they left (its samples of that time are not its own load)
@@ -182,11 +192,37 @@ def hard_cut(p: dict, now: int, after: int = AFTER) -> str:
     return f"nothing passes through it ({err[:120]})"
 
 
+def far_dead(f: dict) -> str:
+    """(1.69.448) Pure: why the last look at a far standby says that it carries nothing ('' = it does not say so): it is not up, or it is still called up but no data came back through it at that look
+    (`doubt`: the checks call a tunnel "degraded" only after two such looks and "down" after four - its users are cut from the first)."""
+    if f.get("state") != "up":
+        return f"its far standby is {f.get('state') or 'unknown'}"
+
+    if f.get("doubt"):
+        return "no data came back through its far standby at the last look"
+
+    return ""
+
+
+def users_cut(configs: list[dict], since: int, after: int = USERS_AFTER) -> str:
+    """(1.69.448) Pure: why the configs that ride a tunnel say that the far standby which carries its users is no cure ('' = they do not): of the configs ([{name, status, checked_at}]) that were tested
+    after the takeover (`since`), EVERY one is down. One config that answers through it proves the way: a config that is down for a reason of its own must not end a takeover that works."""
+    tested = [c for c in configs if int(c.get("checked_at") or 0) >= int(since) + after]
+    bad = sorted(str(c.get("name")) for c in tested if c.get("status") == "down")
+
+    if not tested or len(bad) < len(tested):
+        return ""
+
+    return f"{', '.join(bad[:3])}{' and others' if len(bad) > 3 else ''} {'do' if len(bad) > 1 else 'does'} not answer through it"
+
+
 def decide(p: dict, f: dict | None, *, now: int, on: bool, auto: bool, routed: bool = False, routed_since: int = 0, standby_carries: bool = False, building: bool = False, calm: bool = True,
-           wait_until: int = 0, built_at: float = 0, retry_at: float = 0, after: int = AFTER, every: int = BUILD_EVERY, held_since: int = 0, sick: str = "", hard: str = "", theirs: bool = False) -> tuple[str, str]:
-    """What to do for one tunnel now: (build | takeover | drop | rebuild | hold | wait, why). `p`: the tunnel, `f`: its far standby (None = none); `routed`: its users are carried by the far standby now
+           wait_until: int = 0, built_at: float = 0, retry_at: float = 0, after: int = AFTER, every: int = BUILD_EVERY, held_since: int = 0, sick: str = "", hard: str = "", theirs: bool = False,
+           dead: str = "", warm_up: bool = False) -> tuple[str, str]:
+    """What to do for one tunnel now: (build | takeover | home | drop | rebuild | hold | wait, why). `p`: the tunnel, `f`: its far standby (None = none); `routed`: its users are carried by the far standby now
     (since `routed_since`); `standby_carries`: the warm standby of the same server holds the users and is up; `calm`: no storm, no failover; `wait_until`: the wait after a failed build;
-    `held_since`: when the warm standby took the users (0 = it does not hold them); `sick`: why the warm standby that carries them is no cure ('' = nothing says so)."""
+    `held_since`: when the warm standby took the users (0 = it does not hold them); `sick`: why the warm standby that carries them is no cure ('' = nothing says so); `dead` (1.69.448): why the far standby
+    that carries them is no cure ('' = nothing says so); `warm_up`: the standby of the tunnel's own server is up. "home": the users' ports leave the far standby now."""
     if f is not None and f.get("stale"):
         if routed and now - int(routed_since or now) < STALE_HOLD:
             return "hold", "its far standby no longer fits it but still carries its users"
@@ -194,6 +230,13 @@ def decide(p: dict, f: dict | None, *, now: int, on: bool, auto: bool, routed: b
         return "drop", f["stale"]
 
     if routed:
+        if dead and auto and p.get("iran_online"):          # (1.69.448) it carries nothing: the hold is for a far standby that serves the users, not for one that cuts them
+            if p["state"] == "up" and now - int(p.get("state_since") or now) >= HOME_AFTER:
+                return "home", f"{dead}, and the tunnel itself carries again"
+
+            if p["state"] != "up" and warm_up and f["state"] != "up" and now - max(int(f.get("state_since") or now), int(routed_since or 0)) >= DEAD_AFTER:
+                return "home", f"{dead}, and the standby of the tunnel's own server is up"
+
         return "hold", "its users are carried by its far standby"
 
     if not on:
@@ -249,6 +292,9 @@ def decide(p: dict, f: dict | None, *, now: int, on: bool, auto: bool, routed: b
 
         if f["state"] != "up":
             return "wait", f"its far standby is {f['state']}"
+
+        if f.get("doubt"):          # (1.69.448) still called up, but nothing came back through it a moment ago: the users are not sent into it
+            return "wait", "no data came back through its far standby at the last look"
 
         if now < retry_at:
             return "wait", "the takeover could not be put a moment ago"
@@ -393,7 +439,15 @@ def _fview(t: Tunnel) -> dict:
 
     return {"id": t.id, "name": t.name, "of": str(rec.get("far_of") or ""), "state": t.state, "state_since": int(t.state_since or 0), "last_check_at": int(t.last_check_at or 0), "created_at": int(t.created_at or 0),
             "iran_id": t.iran_server_id, "foreign_id": t.foreign_server_id, "kind": autopilot.kind_of(t.type, t.transport, rec), "map": fmap, "iran_name": t.iran.name, "iran_host": t.iran.host,
-            "off": any(s is not None and s.online is False for s in (t.iran, t.foreign)), "stale": ""}
+            "off": any(s is not None and s.online is False for s in (t.iran, t.foreign)), "stale": "", "doubt": _doubt(t.detail)}
+
+
+def _doubt(detail) -> bool:
+    """(1.69.448) Did the last look at this tunnel get no data through it (`detail.data_fails`, services/tunnels.py)? The row may still say "up": one such look is not enough to call it degraded."""
+    try:
+        return int((detail or {}).get("data_fails") or 0) > 0
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def _views() -> tuple[dict[str, dict], list[dict]]:
@@ -426,7 +480,7 @@ def _refresh(f: dict) -> dict:
         if t is None:
             return f
 
-        return {**f, "state": t.state, "state_since": int(t.state_since or 0), "last_check_at": int(t.last_check_at or 0)}
+        return {**f, "state": t.state, "state_since": int(t.state_since or 0), "last_check_at": int(t.last_check_at or 0), "doubt": _doubt(t.detail)}
 
 
 def _look(f: dict, every: int) -> dict:
@@ -611,15 +665,15 @@ def remove(f: dict, far_now: dict | None = None) -> list[str]:
 
 # ------------------------------------------------------------------ the takeover
 def ready(name: str) -> bool:
-    """(1.69.395) Can the far standby of this tunnel take its users right now - switched on, up, and no takeover that failed a moment ago? The warm standby of the same server asks this before it takes them
-    itself (`standby._step`): the far standby comes first."""
+    """(1.69.395) Can the far standby of this tunnel take its users right now - switched on, up, data came back through it at its last look (1.69.448), and no takeover that failed a moment ago? The warm
+    standby of the same server asks this before it takes them itself (`standby._step`): the far standby comes first."""
     if not enabled() or time.time() < _RETRY.get(name, 0):
         return False
 
     with session() as db:
         for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(False), Tunnel.state == "up")):
             if (t.record or {}).get("far_of") == name:
-                return True
+                return not _doubt(t.detail)
 
     return False
 
@@ -655,9 +709,53 @@ def takeover(name: str, p: dict, f: dict, why: str, conf: dict) -> bool:
     return True
 
 
+def _over(name: str, u: dict) -> int:
+    """The books of a takeover that is over: its note goes, the server that carried the guests keeps its grace, and the tunnel is judged by every look again (unless its warm standby holds the users).
+    Returns the minutes it lasted."""
+    from . import standby, tunnels
+
+    _set_use(name, None)
+
+    if u.get("to_id"):
+        with _LOCK:
+            now = int(time.time())
+            hosted = {k: v for k, v in (_conf().get("hosted") or {}).items() if int(v or 0) > now}
+            st.put("farstandby", {"hosted": {**hosted, str(int(u["to_id"])): now + GUEST_GRACE}})
+
+    try:
+        s = standby._view(name)["s"]
+    except Exception:
+        log.exception("far standby: the warm standby of %s could not be read", name)
+        s = None
+
+    if not (s and s.get("use")):
+        tunnels.HANDED.discard(name)
+
+    return max(1, (int(time.time()) - int(u.get("at") or time.time())) // 60)
+
+
+def go_home(name: str, p: dict, f: dict, why: str, use: dict) -> bool:
+    """(1.69.448) The far standby carries nothing: the users' ports leave it now, the careful way (new connections stay on the tunnel's own server - its tunnel, or the standby there at its next turn; the
+    ones that are open keep running), and no takeover is made onto it for NOCURE_WAIT. True when a port went back. Raises what the server raises: the route stands then and the next turn asks again."""
+    from . import detour
+
+    ports = detour.end_far(p["iran_id"], f["name"])
+    _RETRY[name] = time.time() + NOCURE_WAIT
+
+    if not ports:
+        return False
+
+    mins = _over(name, use or {"at": int(time.time())})
+    _NOTE[name] = f"its far standby carried nothing ({why[:160]})"
+    _tell("warn", f"Far standby: {f['name']} on {f['iran_name']} did not carry the users of {p['label']} ({why}) - their port{'s' if len(ports) > 1 else ''} {', '.join(str(x) for x in ports)} "
+                  f"left it after {mins} minute{'s' if mins != 1 else ''}, without waiting for the hold. No new takeover onto it for {NOCURE_WAIT // 60} minutes; the connections that are open keep "
+                  "running until they end.", name)
+    return True
+
+
 def _ended(conf: dict) -> None:
     """The takeovers that are over (the detour's job let their ports go): told once, and the tunnel is judged by every look again."""
-    from . import detour, standby, tunnels
+    from . import detour, tunnels
 
     far_now = detour.far_all()
 
@@ -666,24 +764,7 @@ def _ended(conf: dict) -> None:
             tunnels.HANDED.add(name)          # (also after a restart of the panel)
             continue
 
-        _set_use(name, None)
-
-        if u.get("to_id"):
-            with _LOCK:
-                now = int(time.time())
-                hosted = {k: v for k, v in (_conf().get("hosted") or {}).items() if int(v or 0) > now}
-                st.put("farstandby", {"hosted": {**hosted, str(int(u["to_id"])): now + GUEST_GRACE}})
-
-        try:
-            s = standby._view(name)["s"]
-        except Exception:
-            log.exception("far standby: the warm standby of %s could not be read", name)
-            s = None
-
-        if not (s and s.get("use")):
-            tunnels.HANDED.discard(name)
-
-        mins = max(1, (int(time.time()) - int(u.get("at") or time.time())) // 60)
+        mins = _over(name, u)
         _tell("ok", f"Far standby: the users of {name} are on their own tunnel again after {mins} minute{'s' if mins != 1 else ''} on {u.get('far')} ({u.get('to')}). "
                     "The connections that are open keep running until they end.", name)
 
@@ -698,13 +779,46 @@ def _no_cure(p: dict, held_since: int, now: int) -> str:
             if why:
                 return why
 
-            from . import userq
-
-            cfgs, placed = userq._placement(db)
-            return users_down([{"name": c.name, "status": c.status, "checked_at": int(c.checked_at or 0)} for c in cfgs if (placed.get(c.name) or {}).get("tunnel") == p["id"]], held_since)
+            return users_down(_riders(db, p), held_since)
     except Exception:
         log.exception("far standby: the look at what the users of %s get", p["name"])
         return ""
+
+
+def _riders(db, p: dict) -> list[dict]:
+    """The configs that ride this tunnel: [{name, status, checked_at}] (`userq._placement`)."""
+    from . import userq
+
+    cfgs, placed = userq._placement(db)
+    return [{"name": c.name, "status": c.status, "checked_at": int(c.checked_at or 0)} for c in cfgs if (placed.get(c.name) or {}).get("tunnel") == p["id"]]
+
+
+def _far_no_cure(p: dict, f: dict, since: int, now: int) -> str:
+    """(1.69.448) Why the far standby that carries the users of this tunnel is no cure ('' = nothing says so): its own look first; then, only when the tunnel itself has been up for HOME_AFTER (the one
+    case in which it matters), the configs that ride the tunnel - every one of them that was tested after the takeover is down."""
+    why = far_dead(f)
+
+    if why or p["state"] != "up" or now - int(p.get("state_since") or now) < HOME_AFTER:
+        return why
+
+    try:
+        with session() as db:
+            return users_cut(_riders(db, p), since)
+    except Exception:
+        log.exception("far standby: the look at what the users of %s get through %s", p["name"], f["name"])
+        return ""
+
+
+def _warm_up(name: str) -> bool:
+    """(1.69.448) Is the standby of the tunnel's own server there and up?"""
+    from . import standby
+
+    try:
+        s = standby._view(name)["s"]
+        return bool(s and s.get("state") == "up" and not s.get("stale"))
+    except Exception:
+        log.exception("far standby: the warm standby of %s could not be read", name)
+        return False
 
 
 # ------------------------------------------------------------------ the job
@@ -741,8 +855,15 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
         if carries and now - held_since >= env["after"] and not f["stale"] and env["on"] and env["auto"] and not held.get("manual") and not held.get("by"):
             sick = _no_cure(p, held_since, now)          # (a handover the owner made by the button, or the swap beside the tunnel, is theirs: nobody takes it from them)
 
+    dead, warm_up = "", False
+
     if f is not None and not f["stale"] and not routed:
-        f = _look(f, FRESH if cut or sick or hard or held_since else CHECK_FAST if p["state"] != "up" else CHECK_EVERY)
+        every = FRESH if cut or sick or hard or held_since else CHECK_FAST if p["state"] != "up" else CHECK_EVERY
+        f = _look(f, min(every, CHECK_DOUBT) if f.get("doubt") else every)
+    elif f is not None and not f["stale"] and env["auto"]:          # (1.69.448) it carries the users: it is looked at all the more - until now nobody asked it anything from the takeover to the way back
+        f = _look(f, CHECK_DOUBT if f.get("doubt") else CHECK_FAST)
+        dead = _far_no_cure(p, f, int(use.get("at") or now), now)
+        warm_up = bool(dead) and p["state"] != "up" and _warm_up(name)
 
     b = _BUILDS.get(name)
 
@@ -755,10 +876,12 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
     wait_until = max(int(fail.get("at") or 0) + standby.retry_wait(int(fail.get("n") or 0)) if fail.get("n") else 0, int(_NOBUILD.get(name, 0)))
     act, why = decide(p, f, now=now, on=env["on"], auto=env["auto"], routed=routed, routed_since=int(use.get("at") or 0), standby_carries=carries, building=name in _BUILDS,
                       calm=env["calm"]() if f is None and p["state"] == "up" else True, wait_until=wait_until, built_at=_STATE["built_at"], retry_at=_RETRY.get(name, 0), after=env["after"],
-                      held_since=held_since, sick=sick, hard=hard, theirs=theirs)
+                      held_since=held_since, sick=sick, hard=hard, theirs=theirs, dead=dead, warm_up=warm_up)
 
     if act == "takeover":
         takeover(name, p, f, why, conf)
+    elif act == "home":
+        go_home(name, p, f, why, use)
     elif act == "build":
         with env["lock"]:          # (the names are worked on by a few threads: one build is started per turn of the job)
             if time.time() - _STATE["built_at"] >= BUILD_EVERY and not _BUILDS:

@@ -620,3 +620,164 @@ def test_the_switch_and_the_times(monkeypatch, client):
     assert w.removed == ["t1-fs"] and len(w.builds) == 1                                   # ... then it goes, and nothing is built
     monkeypatch.setattr(get_settings(), "read_only", True)
     assert client.put("/api/farstandby", json={"on": True}).status_code == 403
+
+
+# ------------------------------------------------------------------ 1.69.448: a far standby that carries nothing
+def test_a_far_standby_that_carries_nothing_does_not_keep_the_users():
+    """1.69.448 - 2027-01-01: a tunnel was cut, its users were put on a far standby through which no data had come back 24 seconds earlier, nobody looked at that far standby again, and the users stayed
+    on it for twenty minutes - ten of them after their own tunnel was rebuilt and healthy, because a port goes back only after the hold."""
+    now = 100_000
+    up = {"state": "up", "state_since": now - 60, "created_at": now - 90_000, "iran_online": True}
+    down = {**up, "state": "down", "state_since": now - 300}
+    f = {"state": "up", "state_since": now - 5000, "stale": ""}
+    gone = {**f, "state": "down", "state_since": now - 40}
+    shaky = {**f, "doubt": True}
+
+    def d(p, f, **kw):
+        return far.decide(p, f, **{"now": now, "on": True, "auto": True, "routed": True, "routed_since": now - 600, **kw})
+
+    assert far.far_dead(f) == "" and far.far_dead(gone) == "its far standby is down" and far.far_dead(shaky) == "no data came back through its far standby at the last look"
+    dead = far.far_dead(gone)
+    assert d(up, f) == ("hold", "its users are carried by its far standby") and d(down, f)[0] == "hold"          # it carries: the hold of ten minutes stays as it was
+    assert d(up, gone, dead=dead) == ("home", "its far standby is down, and the tunnel itself carries again")
+    assert d(up, shaky, dead=far.far_dead(shaky))[0] == "home"                               # home is proven, the far standby is not: home
+    assert d({**up, "state_since": now - 5}, gone, dead=dead)[0] == "hold"                   # the tunnel is up for five seconds only
+    assert d({**up, "state": "degraded"}, gone, dead=dead)[0] == "hold"                      # the tunnel does not carry clean either
+    assert d(down, gone, dead=dead)[0] == "hold"                                             # the tunnel is cut and there is no other way: nothing is better than what stands
+    assert d(down, gone, dead=dead, warm_up=True) == ("home", "its far standby is down, and the standby of the tunnel's own server is up")
+    assert d(down, {**gone, "state_since": now - 10}, dead=dead, warm_up=True)[0] == "hold"  # it fell ten seconds ago
+    assert d(down, gone, dead=dead, warm_up=True, routed_since=now - 10)[0] == "hold"        # the takeover is ten seconds old
+    assert d(down, shaky, dead=far.far_dead(shaky), warm_up=True)[0] == "hold"               # one look without data while the tunnel is cut: not enough to leave it
+    assert d(up, gone, dead=dead, auto=False)[0] == "hold" and d({**up, "iran_online": False}, gone, dead=dead)[0] == "hold"          # the Doctor is off / the server cannot be asked
+
+    cut = {**up, "state": "down", "state_since": now - 25}
+    assert far.decide(cut, f, now=now, on=True, auto=True)[0] == "takeover"
+    assert far.decide(cut, shaky, now=now, on=True, auto=True) == ("wait", "no data came back through its far standby at the last look")          # nobody is sent into it
+
+    cfg = [{"name": "B", "status": "down", "checked_at": now - 10}, {"name": "A", "status": "down", "checked_at": now - 5}, {"name": "C", "status": "up", "checked_at": now - 5}]
+    assert far.users_cut(cfg[:2], now - 60) == "A, B do not answer through it" and far.users_cut(cfg[:1], now - 60) == "B does not answer through it"
+    assert far.users_cut(cfg, now - 60) == ""                                                # one config answers through it: the way works, the others have a reason of their own
+    assert far.users_cut(cfg[:2], now - 20) == "" and far.users_cut([], now - 60) == ""      # tested before the takeover (or in its first seconds) / nothing rides it
+    assert far.users_cut([cfg[0], {"name": "D", "status": "up", "checked_at": now - 500}], now - 60) == "B does not answer through it"          # an old test says nothing about the far standby
+
+
+def _taken(w):
+    """t1 is cut and its users are on t1-fs; returns the id of t1-fs."""
+    assert w.built() is not None
+    w.set(state="down", state_since=int(time.time()) - 25)
+    far.run()
+    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on" and "t1" in tun.HANDED and len(w.told) == 1
+    return w.t("t1-fs")["id"]
+
+
+def _age_use(seconds):
+    u = dict(st.get("farstandby")["use"])
+    u["t1"] = {**u["t1"], "at": int(u["t1"]["at"]) - seconds}
+    st.put("farstandby", {"use": u})
+
+
+def test_the_users_leave_a_far_standby_that_fell_as_soon_as_their_own_tunnel_carries(monkeypatch):
+    w = World(monkeypatch)
+    fid = _taken(w)
+    now = int(time.time())
+    w.set("t1-fs", state="down", state_since=now - 5)                                      # the far standby fell while it carried the users
+    far.run()
+    detour.run()
+    assert len(w.calls) == 1 and far.state()["in_use"] == 1                                # the tunnel is still cut and no standby of its own server is there: nothing better
+    w.set(state="up", state_since=now - 5)
+    far.run()
+    assert len(w.calls) == 1                                                               # the tunnel is up for five seconds only
+    w.set(state="up", state_since=now - 30)
+    far._CHECKED[fid] -= 20
+    far.run()
+    assert w.checked == [fid, fid]                                                         # a far standby that carries users is looked at too
+    assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "8075,11433", "PARK": "1"}) and w.route()["ports"] == {}          # ... and the ports went home, ten minutes were not waited
+    assert "t1" not in tun.HANDED and st.get("farstandby")["use"] == {} and far.state()["in_use"] == 0
+    assert len(w.told) == 2 and "Far standby: t1-fs on xyz01 did not carry the users of t1 (abc01 ⇄ fo1) (its far standby is down, and the tunnel itself carries again)" in w.told[1]
+    assert "ports 8075, 11433 left it after 1 minute, without waiting for the hold" in w.told[1] and far.hosts_now() == {w.ids["xyz01"]}
+    far.run()
+    detour.run()
+    assert len(w.told) == 2 and len(w.calls) == 2                                          # said once, done once
+
+    w.set("t1-fs", state="up", state_since=now)                                            # the tunnel falls again a minute later: no takeover onto the far standby that had carried nothing
+    w.set(state="down", state_since=now - 25)
+    assert far.ready("t1") is False                                                        # (the standby of its own server is what is left)
+    far.run()
+    assert len(w.calls) == 2 and "could not be put a moment ago" in far._NOTE["t1"]
+    far._RETRY.clear()                                                                     # ... ten minutes later it may
+    far.run()
+    assert len(w.calls) == 3 and w.calls[-1][1] == "detour_on"
+
+
+def test_the_users_leave_a_far_standby_through_which_no_config_answers(monkeypatch):
+    """The far standby says it is fine, but nothing reaches the users through it (the real case: both configs of the tunnel were down for twenty minutes)."""
+    w = World(monkeypatch)
+    _taken(w)
+    _age_use(120)
+    now = int(time.time())
+
+    with session() as db:
+        db.add(Config(name="C1", tunnel="t1", status="down", status_since=now - 300, checked_at=now - 10))
+        db.add(Config(name="C2", tunnel="t1", status="down", status_since=now - 300, checked_at=now - 400))          # not tested since the takeover
+
+    far.run()
+    assert len(w.calls) == 1                                                               # the tunnel is still cut: the far standby is all there is
+    w.set(state="up", state_since=now - 30)
+
+    with session() as db:
+        c = db.query(Config).filter_by(name="C2").one()
+        c.status, c.checked_at = "up", now - 10
+
+    far.run()
+    assert len(w.calls) == 1 and "t1" in tun.HANDED                                        # one config answers through it: it carries, the hold stays
+
+    with session() as db:
+        db.query(Config).filter_by(name="C2").one().status = "down"
+
+    far.run()
+    assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "8075,11433", "PARK": "1"}) and w.route()["ports"] == {} and "t1" not in tun.HANDED
+    assert len(w.told) == 2 and "did not carry the users of t1 (abc01 ⇄ fo1) (C1, C2 do not answer through it, and the tunnel itself carries again)" in w.told[1]
+
+
+def test_no_takeover_onto_a_far_standby_that_got_no_data_at_its_last_look(monkeypatch):
+    w = World(monkeypatch)
+    w.built()
+    fid = w.t("t1-fs")["id"]
+    now = int(time.time())
+    w.set("t1-fs", detail={"data_fails": 1, "data_code": "000", "streak": {"state": "degraded", "n": 1}})          # still "up" in the books: one look is not enough to call it degraded
+    assert far.ready("t1") is False                                                        # the standby of the tunnel's own server does not wait for it
+    w.set(state="down", state_since=now - 25)
+    far.run()
+    assert w.calls == [] and "no data came back through its far standby" in far._NOTE["t1"] and w.checked == [fid]
+    far.run()
+    assert w.checked == [fid]
+    far._CHECKED[fid] -= far.CHECK_DOUBT + 1                                               # looked at again after ten seconds, not thirty
+    far.run()
+    assert w.checked == [fid, fid] and w.calls == []
+    w.set("t1-fs", detail={"data_fails": 0, "data_code": "404"})                           # data comes back through it again
+    far.run()
+    assert len(w.calls) == 1 and w.calls[0][1] == "detour_on" and far.ready("t1") is True
+
+
+def test_a_far_standby_that_fell_under_a_cut_tunnel_leaves_the_users_to_the_standby_of_their_own_server(monkeypatch):
+    w = World(monkeypatch)
+    _taken(w)
+    _age_use(60)
+    now = int(time.time())
+    w.set("t1-fs", state="down", state_since=now - 40)
+    far.run()
+    assert len(w.calls) == 1                                                               # no standby on the tunnel's own server: it stays
+
+    with session() as db:
+        db.add(Tunnel(name="t1-sb", enabled=False, type="backhaul", transport="tcp", iran_server_id=w.ids["abc01"], foreign_server_id=w.ids["fo1"], state="down", state_since=now - 900,
+                      forwarded_ports=[28075, 31433], record={"port_mapping": "28075:8075,31433:8680", "standby_of": "t1"}))
+
+    far.run()
+    assert len(w.calls) == 1                                                               # ... or one that is not up
+    w.set("t1-sb", state="up", state_since=now - 300)
+    far.run()
+    assert w.calls[-1] == ("203.0.113.5", "detour_off", {"PORTS": "8075,11433", "PARK": "1"}) and w.route()["ports"] == {} and st.get("farstandby")["use"] == {}
+    assert len(w.told) == 2 and "(its far standby is down, and the standby of the tunnel's own server is up)" in w.told[1]
+    assert far.ready("t1") is False                                                        # so the standby of the same server takes the users at its next turn
+    far.run()
+    assert len(w.calls) == 2 and len(w.told) == 2
