@@ -24,7 +24,7 @@ log = get_logger("logcapture")
 # the logger of the code -> the category the operator sees; what is not here is "system"
 DOMAINS = {
     "tunnels": "tunnels", "tunnel-test": "tunnels", "tunnel-speed": "tunnels", "builder": "tunnels", "build-other": "tunnels", "standby": "tunnels", "comeback": "tunnels", "bandwidth": "tunnels",
-    "linkprobe": "tunnels", "pathscan": "tunnels", "retune": "tunnels", "create": "tunnels", "userq": "tunnels", "knowledge": "tunnels",
+    "linkprobe": "tunnels", "pathscan": "tunnels", "retune": "tunnels", "create": "tunnels", "userq": "tunnels", "usercut": "tunnels", "knowledge": "tunnels",
     "servers": "servers", "ssh": "servers", "onboard": "servers", "detect": "servers", "dcs": "servers", "underuse": "servers", "balance": "servers", "livebw": "servers",
     "nodes": "nodes", "configs": "configs", "probe": "probe", "probe-install": "probe", "besttoday": "configs",
     "actions": "actions", "autopilot": "actions", "doctor": "actions", "failover": "actions", "analyst": "actions", "checkall": "actions", "sentinel": "actions", "extras": "actions",

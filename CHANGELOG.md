@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.449 - A config that is cut while its tunnel looks healthy gets the ready standby within minutes
+
+> به زبان ساده: اگر همه کانفیگ‌های یک tunnel سه دقیقه قطع باشند ولی خود tunnel «سالم» دیده شود، دکتر دیگر ۲۰ یا ۶۰ دقیقه صبر نمی‌کند. همان موقع standby آماده را جای آن می‌گذارد، بدون قطعی. یک خطای panel هم که جلوی این کار را می‌گرفت رفع شد.
+> In short: job `usercut` (30 s), `userq.users_cut_off` + `userq.cut_lane`; `swap._work` removes every old standby row; a swap that could not start is no "try".
+
+The owner, 2027-01-01: "ببین حتما اون چیزا رو اصلاح بکن که مشتری ها ... قطع نمونن ... اولویت اینه که مشتری همیشه وصل باشن" and, on the look at that day's cuts, "بله، اصلاح کن".
+
+What happened: the config UnitedKingdom was down from 17:32 to 19:17. Its tunnel passed every check and speed test, so the Doctor said "the problem is beyond the tunnel" and waited. The first change of type (after 20 minutes) stopped on "this tunnel already has a standby": three old standby rows of earlier moves stood under its name. That stop counted as a try, so the next one waited. When the change finally ran, the config was up within seconds.
+
+- `usercut`, every 30 seconds: a tunnel that has been up for a minute while EVERY config riding it has been down for three minutes (tests not older than five) and that has a ready standby of another type gets that type at once, through the usual change without a cut. It is judged by what it carries, not by a speed gain.
+- Rails: fix / move only, not read-only, nothing in a storm or failover, never a protected tunnel, never while its users stand on a standby or a repair / swap works on it, two swaps at once at most, once an hour per tunnel, and not when more than a third of all configs are down at once (the probe's fault or a wide trouble).
+- `swap._work`: after the standby of another type is removed, older standby rows of the same tunnel are removed too (never one that holds users).
+- A swap that could not even start (nothing built, nobody moved) no longer makes the next swap wait.
+- A tunnel whose users get through is not touched: the rule "a good tunnel stays" is unchanged. Not changed here: the repair of a flapping line still compares the speed of the new type.
+- Tested: `tests/test_users_fast.py`, `tests/test_swap_beside.py`.
+
 ## 1.69.448 - A far standby that carries nothing no longer keeps the users
 
 > به زبان ساده: وقتی tunnel قطع می‌شود، دکتر مشتری‌ها را به مسیر کمکی روی یک server دیگر ایران می‌فرستد. اگر آن مسیر کمکی خودش کار نکند، مشتری‌ها دیگر ده دقیقه رویش نمی‌مانند: همین که tunnel خودشان سالم شد، برمی‌گردند. دکتر هم دیگر کسی را به مسیر کمکی‌ای که در آخرین نگاه داده رد نکرده نمی‌فرستد.

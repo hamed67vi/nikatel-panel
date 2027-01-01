@@ -331,7 +331,13 @@ def beside(aid: int, snap: dict, kind: str, why: str, before: float, revert: boo
     _RUNNING.add(name)
 
     try:
-        return _work(aid, snap, cur, kind, why, before, say, revert, pre, lossy)
+        res = _work(aid, snap, cur, kind, why, before, say, revert, pre, lossy)
+
+        if res == CANNOT and _TRIED.get(name) == now:          # (1.69.449) it could not even start: nothing was built or moved, so it is no "try" the next one has to wait twenty minutes for
+            _TRIED.pop(name, None)
+            _TRIES[name] = [x for x in _TRIES.get(name, []) if x != now]
+
+        return res
     finally:
         _RUNNING.discard(name)
         standby.unwant(name)
@@ -367,6 +373,22 @@ def _work(aid: int, snap: dict, cur: str, kind: str, why: str, before: float, sa
             return CANNOT
 
         s = None
+
+        for _ in range(4):          # (1.69.449: 2027-01-01, a tunnel that was moved three times had three old standby rows under its name - the build then said "this tunnel already has a standby" and its users stayed cut for an hour more)
+            more = standby._view(name)["s"]
+
+            if more is None:
+                break
+
+            if more["use"]:
+                say(f"Another standby of {name} ({more['name']}) holds its users' ports: nothing was changed.", done=True, ok=False)
+                return CANNOT
+
+            try:
+                standby.remove_standby(name)
+            except (ValueError, RuntimeError, SSHError) as e:
+                say(f"An older standby of {name} could not be removed ({str(e)[:140]}): nothing was changed.", done=True, ok=False)
+                return CANNOT
 
     if s is None:
         standby.want(name, kind)

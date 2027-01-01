@@ -216,3 +216,91 @@ def test_a_tunnel_that_carries_nobody_keeps_the_old_way_even_with_a_ready_standb
     _with_standby(monkeypatch)
     r = repair(monkeypatch, cause="lossy_route", candidates=(CLEAN,), replace=True)
     assert r.healed and r.calls[-2:] == ["quiet?", "replace:tcp"] and not any(c.startswith("beside:") for c in r.calls)
+
+
+# ------------------------------------------------------------------ 1.69.449: nobody gets through a tunnel that looks healthy
+def test_a_tunnel_nobody_gets_through_is_told_from_one_that_only_has_a_bad_config():
+    """1.69.449 - 2027-01-01: a config was down for 105 minutes while its tunnel passed every check; the Doctor waited for the grade, then 20 minutes, then an hour."""
+    f, now = userq.users_cut_off, NOW
+    t = {"state": "up", "state_since": now - 5000}
+    c = {"name": "C1", "status": "down", "status_since": now - 200, "checked_at": now - 20}
+    assert f(t, [c], 1, 20, now) == "" and f(t, [c, {**c, "name": "C2"}], 2, 20, now) == ""
+    assert "answers" in f(t, [c, {**c, "name": "C2", "status": "up"}], 1, 20, now)                 # one config gets through: the tunnel carries, that config has a reason of its own
+    assert "under three minutes" in f(t, [{**c, "status_since": now - 100}], 1, 20, now)
+    assert "not tested lately" in f(t, [{**c, "checked_at": now - 900}], 1, 20, now)               # the probe itself is silent
+    assert "not up" in f({"state": "down", "state_since": now - 500}, [c], 1, 20, now) and "not up" in f({"state": "degraded", "state_since": now - 500}, [c], 1, 20, now)
+    assert "not up" in f({"state": "up", "state_since": now - 20}, [c], 1, 20, now)                # it only just came back
+    assert "no config" in f(t, [], 0, 20, now)
+    assert "many configs" in f(t, [c], 8, 20, now) and f(t, [c], 6, 20, now) == "" and f(t, [c], 2, 2, now) == ""          # a wide trouble is not the type of one tunnel; under three configs no share is judged
+
+
+def _cut_world(monkeypatch, status="down", since=NOW - 240, others=6):
+    from nikatel.db import session
+    from nikatel.models import Config, Tunnel
+
+    ids = _world(grade="good")
+
+    with session() as db:
+        db.get(Tunnel, ids["t1"]).state_since = NOW - 5000
+        db.add(Config(name="C1", tunnel="t1", status=status, status_since=since, checked_at=NOW - 20))
+
+        for i in range(others):
+            db.add(Config(name=f"O{i}", tunnel="", status="up", status_since=NOW - 9000, checked_at=NOW - 20))
+
+    monkeypatch.setattr(userq.jobs, "stopping", lambda: False)
+    monkeypatch.setattr(userq, "_CUT_TRIED", {})
+    monkeypatch.setattr(autopilot, "repairing_names", list)
+    monkeypatch.setattr(swap, "_RUNNING", set())
+    return ids
+
+
+def test_a_cut_config_on_a_healthy_looking_tunnel_gets_the_ready_standby_after_three_minutes(ready, monkeypatch):
+    started = ready
+    _cut_world(monkeypatch)
+    assert userq.cut_lane(NOW) == ["t1"]
+    (label, fn, args, kw), = started
+    assert label == "t1" and fn == "_run_retype" and args[1:3] == ("bpd:pck", "tcpmux") and args[4] is True and args[5] is False
+    assert args[6] == 0.0 and args[7] is None and kw == {"action": "autopilot", "source": "auto"}          # judged by what it carries, not by a speed gain
+    assert "Nobody gets through t1" in args[3] and "(C1) has been down for 4 minutes" in args[3] and "standby (bpd:pck) is already built" in args[3]
+    assert userq.cut_lane(NOW + 600) == [] and len(started) == 1                                   # once an hour per tunnel
+    assert userq.cut_lane(NOW + userq.CUT_GAP + 1) == [] and len(started) == 1                      # (by then the config's tests are old: the probe must say it again)
+
+
+@pytest.mark.parametrize("case", ["young", "answers", "no_standby", "same_kind", "standby_used", "handed", "repairing", "swapping", "protected", "off", "read_only", "storm", "wide"])
+def test_the_cut_lane_leaves_everything_else_alone(ready, monkeypatch, case):
+    from nikatel.config import get_settings
+    from nikatel.db import session
+    from nikatel.models import Config, Tunnel
+    from nikatel.services import actions
+    from nikatel.services import tunnels as tun
+
+    started = ready
+    ids = _cut_world(monkeypatch, since=NOW - (60 if case == "young" else 240), status="up" if case == "answers" else "down")
+    monkeypatch.setattr(tun, "HANDED", {"t1"} if case == "handed" else set())
+
+    if case == "no_standby":
+        monkeypatch.setattr(userq, "_ready_standby", lambda name: None)
+    elif case == "same_kind":
+        monkeypatch.setattr(userq, "_ready_standby", lambda name: {**SB, "kind": "tcpmux"})
+    elif case == "standby_used":
+        monkeypatch.setattr(userq, "_ready_standby", lambda name: {**SB, "use": {"since": 1}})
+    elif case == "repairing":
+        monkeypatch.setattr(autopilot, "repairing_names", lambda: ["t1"])
+    elif case == "swapping":
+        monkeypatch.setattr(swap, "_RUNNING", {"t1"})
+    elif case == "protected":
+        with session() as db:
+            t = db.get(Tunnel, ids["t1"])
+            t.record = {**(t.record or {}), "protected": True}
+    elif case == "off":
+        monkeypatch.setattr(actions, "doctor_mode", lambda: "off")
+    elif case == "read_only":
+        monkeypatch.setattr(get_settings(), "read_only", True)
+    elif case == "storm":
+        monkeypatch.setattr(autopilot, "quiet_now", lambda: True)
+    elif case == "wide":
+        with session() as db:
+            for c in db.query(Config).filter(Config.name.like("O%")).limit(4):
+                c.status = "down"
+
+    assert userq.cut_lane(NOW) == [] and started == []

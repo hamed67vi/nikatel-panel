@@ -69,6 +69,12 @@ _UX_TRIED: dict[str, int] = {}      # tunnel name -> when the Doctor last starte
 UX_TUNNEL_AFTER = 20 * 60    # (1.69.310, the owner, 2026-11-28: «وقتی دکتر تشخیص داد کیفیت بده و نوع بهتری هست جایگزین کنه») the users suffer and the Doctor's own look puts the cause IN the tunnel (loss, delay, slow): another type is tried after this long (the grade needs two looks, ten minutes, to be believed)
 UX_BEYOND_AFTER = 60 * 60    # ... and when the tunnel looks healthy but the users still suffer: another type is tried after this long (it was three hours: three tunnels gave their users 5-9 Mb/s for ten hours)
 UX_TUNNEL_GAP = 20 * 60      # (1.69.347: twenty minutes, it was two hours) a tunnel whose users suffer for a cause in the tunnel is tried again after this long (the swap's own rails stay: once in 24 hours, three hours after a swap that did not finish)
+CUT_AFTER = 180              # (1.69.449) EVERY config of a tunnel has been down this long while the tunnel itself is up: nobody gets through it, and the ready standby is tried at once
+CUT_FRESH = 300              # ... by tests not older than this
+CUT_UP = 60                  # ... and the tunnel has been up this long (a tunnel that is down or just came back is the repair's and the standbys' work)
+CUT_GAP = 3600               # the cut lane starts a change for the same tunnel at most this often (the swap's own growing wait stays)
+CUT_FLEET_SHARE = 1 / 3      # more than this share of all configs down at once: the probe or a wide trouble, not one tunnel
+_CUT_TRIED: dict[str, int] = {}
 TUNNEL_SIDE = ("tunnel_loss", "tunnel_slow", "tunnel_delay")          # the codes of `explain_users` that put the cause in the tunnel itself
 _LOCK = threading.Lock()
 _RUNNING = [False]
@@ -365,6 +371,101 @@ def users_candidate(cur: str, standby: dict | None, standby_steady: int | None, 
             return row, how
 
     return None, ""
+
+
+def users_cut_off(t: dict, riders: list[dict], down_all: int, cfg_all: int, now: int) -> str:
+    """Pure (1.69.449, the owner, 2027-01-01: «اولویت اینه که مشتری همیشه وصل باشن» - a config was down for 105 minutes while its tunnel "looked healthy" and a ready standby stood beside it; the change
+    of type cured it in seconds when it finally ran): '' when NOBODY gets through this tunnel although it is up, else the sentence that says why the cut lane leaves it. `t`: {state, state_since};
+    `riders`: the configs that ride it [{name, status, status_since, checked_at}]; `down_all` / `cfg_all`: the configs that are down / all configs of the panel."""
+    if t.get("state") != "up" or now - int(t.get("state_since") or now) < CUT_UP:
+        return "the tunnel is not up (or only just): the repair and the standbys look after it"
+
+    if not riders:
+        return "no config rides it"
+
+    cut = [c for c in riders if c.get("status") == "down" and now - int(c.get("status_since") or now) >= CUT_AFTER and now - int(c.get("checked_at") or 0) <= CUT_FRESH]
+
+    if len(cut) < len(riders):
+        return "a config of it answers, or has been down for under three minutes, or was not tested lately"
+
+    if cfg_all >= UX_MIN_GRADED and down_all > cfg_all * CUT_FLEET_SHARE:
+        return "many configs are down at once: the probe or a wide trouble, not this tunnel"
+
+    return ""
+
+
+def cut_lane(now: int | None = None) -> list[str]:
+    """(1.69.449) The job `usercut`, every 30 seconds: a tunnel that is up while EVERY config riding it is down (`users_cut_off`) and that has a READY standby of another type gets that type at once - the same
+    change without a cut as every automatic change of type (`doctor._run_retype`: the standby proves itself through itself, takes the users' new connections, the old tunnel is replaced last), judged by what it
+    carries and not by a speed gain. It does not wait for the grade of the tunnel (two looks of five minutes), nor for the 20 or 60 minutes of `swap_after`. The rails: the modes fix and move, not read-only,
+    nothing in a storm or a failover, never a protected tunnel, never while the users stand on a standby, a repair or a swap works on it, two swaps at once at the most, once an hour per tunnel.
+    Returns the names of the tunnels a change was started for."""
+    if jobs.stopping():
+        return []
+
+    from ..config import get_settings
+    from . import actions, autopilot, doctor, license, swap
+    from . import tunnels as tun
+
+    now = int(now or time.time())
+
+    if get_settings().read_only or actions.doctor_mode() not in ("fix", "move") or autopilot.quiet_now():
+        return []
+
+    with session() as db:
+        cfgs, placed = _placement(db)
+        rows = [{"name": c.name, "status": c.status, "status_since": int(c.status_since or 0), "checked_at": int(c.checked_at or 0), "tunnel": (placed.get(c.name) or {}).get("tunnel")} for c in cfgs]
+        ts = [{"id": t.id, "name": t.name, "state": t.state, "state_since": int(t.state_since or 0), "protected": is_protected(t)}
+              for t in db.scalars(select(Tunnel).where(Tunnel.enabled.is_(True))) if not is_temp(t.name) and not is_standby(t)]
+
+    down_all = sum(1 for r in rows if r["status"] == "down")
+    started: list[str] = []
+    busy: set | None = None
+
+    for t in ts:
+        name = t["name"]
+        riders = [r for r in rows if r["tunnel"] == t["id"]]
+
+        if t["protected"] or now - _CUT_TRIED.get(name, 0) < CUT_GAP or users_cut_off(t, riders, down_all, len(rows), now):
+            continue
+
+        if name in tun.HANDED or name in swap._RUNNING or swap.at_once() >= swap.MAX_AT_ONCE:
+            continue
+
+        if busy is None:
+            busy = set(autopilot.repairing_names())
+
+        if name in busy:
+            continue
+
+        sv = _ready_standby(name)
+
+        try:
+            snap = autopilot._snapshot(t["id"])
+            cur = autopilot.kind_of(snap["type"], snap["transport"], snap["record"])
+        except ValueError:
+            continue
+
+        if not (sv and sv.get("state") == "up" and not sv.get("stale") and not sv.get("use") and sv.get("kind") and sv["kind"] != cur and license.tunnel_kind_allowed(sv["kind"])):
+            continue
+
+        mins = max(1, (now - max(int(r["status_since"]) for r in riders)) // 60)
+        who = ", ".join(sorted(r["name"] for r in riders)[:3])
+        why = (f"Nobody gets through {name}: {'every config' if len(riders) > 1 else 'the config'} that rides it ({who}) has been down for {mins} minutes while the tunnel itself looks healthy. "
+               f"Its standby ({sv['kind']}) is already built and up, so it is tried at once: the users' new connections go over to it after it has proved itself through itself, and the old tunnel is "
+               "replaced last, without a cut. It is judged by what it carries, not by a speed gain.")
+
+        try:
+            autopilot._start(name, doctor._run_retype, t["id"], sv["kind"], cur, why, True, False, 0.0, None, action="autopilot", source="auto")
+        except ValueError as e:
+            log.info("the cut lane of tunnel %s not started: %s", name, str(e)[:100])
+            continue
+
+        _CUT_TRIED[name] = now
+        _UX_TRIED[name] = now
+        started.append(name)
+
+    return started
 
 
 def next_step(code: str, ux: dict, now: int) -> str:

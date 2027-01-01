@@ -499,3 +499,29 @@ def test_a_speed_that_is_not_clearly_better_leaves_the_users_where_they_are(monk
     s.run()
     assert "replace" not in s.names() and "give_back" not in s.names() and "handover" not in s.names()
     assert any("the users stay where they are" in line for line, _, _ in s.said)
+
+
+# ------------------------------------------------------------------ 1.69.449
+def test_older_standby_rows_of_the_tunnel_go_too_and_a_swap_that_could_not_start_is_no_try(monkeypatch):
+    """1.69.449 - 2027-01-01: a tunnel that had been moved three times carried three old standby rows; the build said "this tunnel already has a standby", the swap ended, and the next one waited 20 minutes."""
+    tid = _world()
+    s = Stage(monkeypatch, tid, standby_kind="wsmux")
+    left = [{"id": 901, "name": "old-1-sb", "kind": "tcp", "state": "up", "stale": "the tunnel runs on another Iran server", "use": None}, {"id": 902, "name": "old-2-sb", "kind": "tcp", "state": "down", "stale": "x", "use": None}]
+
+    def remove(name):
+        s.events.append(("remove_standby",))
+        s.s = left.pop(0) if left else None
+        return []
+
+    monkeypatch.setattr(standby, "remove_standby", remove)
+    s.run()
+    assert s.names()[:5] == ["remove_standby", "remove_standby", "remove_standby", "want", "build"] and ("replace", KIND) in s.events          # all three went, then the new type was built and took over
+
+    tid2 = _world("sw-b")
+    s2 = Stage(monkeypatch, tid2, standby_kind="wsmux")
+    held = {"id": 903, "name": "old-3-sb", "kind": "tcp", "state": "up", "stale": "x", "use": {"since": 1}}
+    monkeypatch.setattr(standby, "remove_standby", lambda name: s2.events.append(("remove_standby",)) or setattr(s2, "s", held) or [])
+    snap = autopilot._snapshot(tid2)
+    assert swap.beside(7, snap, KIND, "why", 14.0) == swap.CANNOT                                   # an older standby that holds users is never removed
+    assert "holds its users' ports" in s2.said[-1][0] and "build" not in s2.names()
+    assert "sw-b" not in swap._TRIED                                                               # nothing was built or moved: the next swap does not wait for it
