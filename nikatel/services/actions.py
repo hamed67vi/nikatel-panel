@@ -36,6 +36,8 @@ from .tunnels import (
     external_probe_one,
     in_move,
     judge,
+    own_link,
+    pinged_before,
     plan_for,
     servers_off,
 )
@@ -244,6 +246,7 @@ def _fix(tunnel_id: int, aid: int, dry_run: bool, source: str) -> None:
         name, label = t.name, f"{t.name} ({t.iran.name} ⇄ {t.foreign.name})"
         plan = plan_for(t)
         prev = dict(t.detail or {})
+        pinged = bool(plan.ping_iface) and pinged_before(db, t.id, t.created_at)
         bw = dict((t.record or {}).get("bw") or {})
         iran_node = Node(t.iran.host, t.iran.ssh_user, t.iran.ssh_port)
         foreign_node = Node(t.foreign.host, t.foreign.ssh_user, t.foreign.ssh_port)
@@ -277,7 +280,8 @@ def _fix(tunnel_id: int, aid: int, dry_run: bool, source: str) -> None:
     data_fails = int(prev.get("data_fails", 0)) + 1 if iran.data_code == "000" else 0
     from . import bandwidth
 
-    state, reason = judge(plan, iran, foreign, data_seen, data_fails, stalled=bandwidth.stalled(bw, int(time.time())))
+    link_seen, link_fails = own_link(plan, iran, prev, pinged)          # (the same eyes as the monitor: without them a repair of a dead link said "the tunnel is healthy")
+    state, reason = judge(plan, iran, foreign, data_seen, data_fails, stalled=bandwidth.stalled(bw, int(time.time())), link_seen=link_seen, link_fails=link_fails)
     _say(aid, f"Found: {reason or 'everything looks fine on both servers'} (state {state})")
 
     if iran.error or foreign.error:

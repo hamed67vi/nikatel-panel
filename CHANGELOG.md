@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.441 - A tunnel whose own link is silent is cut, not "up"
+
+> به زبان ساده: بعضی tunnelها از داخل می‌مردند ولی panel آن‌ها را وصل نشان می‌داد، پس دکتر سراغشان نمی‌رفت. حالا در کمتر از یک دقیقه قطع حساب می‌شوند و دکتر درستشان می‌کند.
+> In short: `tunnels.own_link`; a BackPack Direct tunnel whose inner link answered before and now loses every ping, with no answer over the users' path, is degraded and after four looks down - for the monitor and for the repair.
+
+The owner, 2027-01-01: "the Doctor must solve Azerbaijan, why has he not?". Its link had died two hours before. The port behind it does not speak HTTP, so there had never been an answer whose absence could be noticed, and the
+pings over the inner link were only a number. The users were carried by the far standby and sent back to the dead tunnel every ten minutes, because it was "up". A far standby of another tunnel was dead in the same way and stood as ready.
+
+- **The proof**: a ping over the tunnel's own card that was answered once since it was built, or a card that sends and never received a byte. Pings between the two public addresses are not taken for this: a provider may drop them.
+- **The users' path still decides**: an HTTP answer through the port keeps the tunnel up whatever the pings say.
+- **The status page is not touched by it**: a service is cut there only when its own test from inside Iran fails; a tunnel that is cut while a standby carries its users leaves the service connected.
+
 ## 1.69.440
 
 - A server that carries an emergency DNS tunnel says **DNS** on its card, and **DNS ✕** / **DNS blocked in Iran** when the tunnel stops answering (looked at every 5 minutes, also from inside Iran; one Telegram line).

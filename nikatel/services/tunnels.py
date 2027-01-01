@@ -352,13 +352,32 @@ def hard_fault(plan: Plan, iran: Side, foreign: Side) -> str:
     return ""
 
 
+def own_link(plan: Plan, iran: Side, prev: dict, pinged: bool = False) -> tuple[bool, int]:
+    """Pure: (has the other end of the tunnel's OWN inner link proved that it answers, how many looks in a row it has been silent) for a tunnel that is pinged over a link of its own (BackPack Direct: the
+    card bp<N>). The owner, 2027-01-01: "the Doctor must solve Azerbaijan, why has he not?" - its link had died, every ping over it was lost for two hours, its users were carried by the far standby, and the
+    tunnel stood in the list as "up": the port behind it does not speak HTTP, so there was never an answer whose absence could be noticed, and the pings were only a number. A ping that crosses the inside of
+    the tunnel meets no provider that could drop it, so silence there is the tunnel's own.
+    The proof: a ping that was answered once (`pinged`: in the stored checks of this build; `link_seen` of the last look), or a card that has sent and never received one byte. `prev`: the detail of the last look."""
+    if not plan.ping_iface:
+        return False, 0
+
+    silent = iran.loss_pct is not None and iran.loss_pct >= 100
+    seen = bool(prev.get("link_seen")) or pinged or iran.rtt_ms is not None or (silent and iran.rx_bytes == 0 and bool(iran.tx_bytes))
+    return seen, int(prev.get("link_fails") or 0) + 1 if silent else 0
+
+
+def pinged_before(db, tunnel_id: int, created_at: int) -> bool:
+    """Did a stored check of this build of the tunnel ever have a ping that was answered?"""
+    return db.scalar(select(TunnelCheck.id).where(TunnelCheck.tunnel_id == tunnel_id, TunnelCheck.ts >= int(created_at or 0), TunnelCheck.rtt_ms.is_not(None)).limit(1)) is not None
+
+
 def judge(plan: Plan, iran: Side, foreign: Side, data_seen: bool = False, data_fails: int = 0,
-          ext: tuple | None = None, ext_seen: bool = False, ext_fails: int = 0, stalled: str = "") -> tuple[str, str]:
+          ext: tuple | None = None, ext_seen: bool = False, ext_fails: int = 0, stalled: str = "", link_seen: bool = False, link_fails: int = 0) -> tuple[str, str]:
     """(state, reason). Pure, so the rules are testable. `data_seen`: this tunnel has answered an HTTP request before (so silence now
     is a fault, not a port that speaks another protocol); `data_fails`: consecutive probes without an answer, this one included.
     `ext`: (http code, ms, vantage name) of the same request made from ANOTHER Iran server - the path the users take; `ext_seen` /
     `ext_fails` like data_seen / data_fails for it. `stalled`: the sentence of a CONFIRMED stall (the last tests of the bandwidth carried no data, services/bandwidth.py): a tunnel that answers every
-    check and moves nothing under load is degraded, not up."""
+    check and moves nothing under load is degraded, not up. `link_seen` / `link_fails`: see `own_link`."""
     off = [w for w, side in (("Iran", iran), ("foreign", foreign)) if side.error == OFF_ERROR]
 
     if off:          # a server that is OFF carries nothing: its tunnel is down at once (it was "unknown", which must repeat twice before it replaces "up" - the tunnel stayed "connected" while Telegram said the server was down)
@@ -403,6 +422,9 @@ def judge(plan: Plan, iran: Side, foreign: Side, data_seen: bool = False, data_f
 
     if lossy:
         return "degraded", f"{iran.loss_pct:.0f}% loss on the GRE link{wg_note(iran)}"
+
+    if link_seen and link_fails:          # (1.69.441: the tunnel's own inner link is silent and no answer came over the users' path either)
+        return ("down" if link_fails >= DATA_DOWN_AFTER else "degraded"), "the other end of the tunnel answers no ping inside it: no data comes back through the tunnel"
 
     closed = [p for p, ok in iran.listen.items() if not ok]
 
@@ -804,6 +826,7 @@ def _check_tunnel(tunnel_id: int, fresh_ext: bool = False, quick: bool = False) 
         prev = dict(t.detail or {})
         bw = dict((t.record or {}).get("bw") or {})
         iran_host, iran_id, foreign_host = t.iran.host, t.iran_server_id, t.foreign.host
+        pinged = bool(plan.ping_iface) and not prev.get("link_seen") and pinged_before(db, t.id, t.created_at)
         iran_off, foreign_off = t.iran.enabled and t.iran.online is False, t.foreign.enabled and t.foreign.online is False
         tcp = tcp_target(autopilot.kind_of(t.type, t.transport, t.record or {}), int(t.port or 0), iran_host, foreign_host)
 
@@ -853,7 +876,8 @@ def _check_tunnel(tunnel_id: int, fresh_ext: bool = False, quick: bool = False) 
     # (the bandwidth watch imports this module: so this one is imported here, not at the top)
     from . import bandwidth
 
-    state, reason = judge(plan, iran, foreign, data_seen, data_fails, ext, ext_seen, ext_fails, stalled=bandwidth.stalled(bw, int(time.time())))
+    link_seen, link_fails = own_link(plan, iran, prev, pinged)
+    state, reason = judge(plan, iran, foreign, data_seen, data_fails, ext, ext_seen, ext_fails, stalled=bandwidth.stalled(bw, int(time.time())), link_seen=link_seen, link_fails=link_fails)
     loss, ping_blocked = ping_verdict(iran.loss_pct, iran.data_code, ext)
     ping_over = "link" if plan.iface else "iface" if plan.ping_iface else "servers" if plan.ping else ""      # what the pings crossed: the GRE link, another L3 link, or the open internet between the two servers
     udp = bw.get("loss") or {}
@@ -926,7 +950,7 @@ def _check_tunnel(tunnel_id: int, fresh_ext: bool = False, quick: bool = False) 
                     "rx_bytes": iran.rx_bytes, "tx_bytes": iran.tx_bytes, "now": iran.now,
                     "iran_error": iran.error, "foreign_error": foreign.error, "streak": streak,
                     "data_seen": data_seen, "data_fails": data_fails, "data_code": iran.data_code, "data_ms": iran.data_ms,
-                    "ext": ({"code": ext[0], "ms": ext[1], "from": ext[2]} if ext is not None else None), "ext_seen": ext_seen, "ext_fails": ext_fails, "tcpi": tcpi}
+                    "ext": ({"code": ext[0], "ms": ext[1], "from": ext[2]} if ext is not None else None), "ext_seen": ext_seen, "ext_fails": ext_fails, "link_seen": link_seen, "link_fails": link_fails, "tcpi": tcpi}
         if not sb:          # (a standby is looked at every few seconds: its history is not kept, it would only fill the table)
             db.add(TunnelCheck(tunnel_id=t.id, ts=now, ok=raw == "up", rtt_ms=iran.rtt_ms, rx_mbps=rx, tx_mbps=tx, error=reason[:300]))
 
