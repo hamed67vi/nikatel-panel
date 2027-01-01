@@ -371,7 +371,7 @@ def test_the_usage_tab_is_round_stats_in_sections_with_a_nodes_only_view():
     assert "pgUsageFit" not in js and "pg-ukpi" not in js and "pg-usage-pair" not in js and "#pg-usage-cards" not in js
     assert ".main:has(.pg-usage) { overflow-y: auto; }" in css and ".pg-rcs {" in css and ".pg-ns {" in css and ".pg-useg button.on {" in css
     lab, labcss = _web("lab.js"), _web("lab.css")          # (the same day: the lamp of a server ignores a filtered address and the faults of the way to it)
-    assert "const labLampTone = s =>" in lab and "labIssues(s).some(i => !i.path)" in lab and lab.count(", false, true);") == 9 and "true, true);" in lab and lab.count('data-lamp="') == 3
+    assert "const labLampTone = s =>" in lab and "labIssues(s).some(i => !i.path)" in lab and lab.count(", false, true);") == 8 and "gre: false, path: true, act: true});" in lab and "true, true);" in lab and lab.count('data-lamp="') == 3
     assert 'tr[data-lamp="bad"] { --lamp: #ff6b8b; }' in labcss and 'tr[data-lamp="warn"] { --lamp: #ffc44d; }' in labcss
 
 
@@ -650,7 +650,7 @@ def test_the_problems_of_a_server_are_tags_after_its_name_and_the_search_finds_t
     """The owner, 2026-10-15: "when a server has a problem, put it as a tag in front of it: GRE x, Filtered ..." (the lamp ignores the way to the server, so the tags say it)."""
     lab, css = _web("lab.js"), _web("lab.css")
     assert "const labIssueChips = s =>" in lab and "list.slice(0, 3)" in lab and '<td class="lab-pb">${labIssueChips(s)}</td>' in lab and "${labTagChip(p.tag, 1)}</b>" in lab and "...labIssues(s).map(i => i.txt)" in lab
-    assert 'class="pill lab-iss ${i.sev}"' in lab and "LAB_ISS_IC.bad" in lab and '"GRE ✕"' in lab and 'add("bad", "Filtered"' in lab
+    assert 'class="pill lab-iss ${i.act ? "act" : i.sev}"' in lab and "LAB_ISS_IC.bad" in lab and '"GRE ✕"' in lab and 'add("bad", "Filtered"' in lab
     assert ".lab-tbl td.lab-pb .lab-iss.bad { color: #ff8a9b;" in css and ".lab-iss.warn { color: #f5b94a;" in css and "height: 18px; margin: 2px 4px 2px 0; padding: 0 7px;" in css and "font-size: 10.5px;" in css
 
 

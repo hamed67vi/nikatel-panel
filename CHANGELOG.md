@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.69.437 - The tag «Change IP» has its own colour and icon
+
+> به زبان ساده: tag «Change IP» دیگر شبیه tag های قرمز خطا نیست. بنفش پررنگ است با icon دو فلش، تا در یک نگاه معلوم شود IP کدام سرور باید عوض شود.
+> In short: «Change IP» on the card of a server is a full violet tag with two arrows; the faults beside it stay red and yellow.
+
+The owner, 2027-01-01: "make this Change tag more different, with a different colour."
+
+- `lab.js`: an issue can carry `act` (what to do, not what is wrong); it is drawn with the class `act` instead of its severity. The order, the lamp and the search of the list are as before.
+- `lab.css`: `.lab-iss.act`, the same in the dark and the light look, and it does not fade like the others.
+
 ## 1.69.436 - "Change IP…" in the menu of a server: give the new IP, and everything follows
 
 > به زبان ساده: وقتی provider آی‌پی یک سرور را عوض می‌کند، از منوی سه‌نقطه‌ی همان سرور «Change IP…» را بزنید و IP جدید را بدهید. panel اول چک می‌کند که IP جدید جواب می‌دهد و همان سرور است، نشان می‌دهد چه چیزهایی عوض می‌شود، و بعد از تایید شما DNS و node و tunnel ها را خودش روی IP جدید می‌برد.

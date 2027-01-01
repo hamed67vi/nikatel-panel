@@ -1516,3 +1516,5 @@ html body #modal .tunwin .tw-end .td-ports { display: flex; flex-wrap: wrap; jus
 /* (1.69.430) the list of the replacements in hand: a row that is not running has a Remove button at its end */
 .rp-tr.rp-pick { grid-template-columns: minmax(0, 1.1fr) minmax(0, .8fr) minmax(0, 1.8fr) 44px 76px; } .rp-tr.rp-pick > .rp-drop { overflow: visible; justify-self: end; padding: 3px 10px; }
 @media (max-width: 560px) { .rp-tr.rp-pick { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 40px 72px; } }
+/* 1.69.437 (the owner, 2027-01-01: "make the Change IP tag more different, with a different colour"): it says what to do, the red and yellow tags say what is wrong - a full violet tag, never faded */
+html body #page .lab-tbl td.lab-pb .lab-iss.act, html[data-mode="light"] body #page .lab-tbl td.lab-pb .lab-iss.act { color: #fff; background: #7c4dff; border-color: #a98bff; font-weight: 700; opacity: 1; }

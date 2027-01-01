@@ -332,6 +332,7 @@ def test_the_card_names_the_networks_and_a_bad_address_says_change_ip():
     assert out.returncode == 0, out.stderr
     r = json.loads(out.stdout)
     assert r["weak"] == [["warn", "Bad from Iran 1/4", True]] and r["bad"] == [["bad", "Bad from Iran 2/4", True], ["bad", "Change IP", True]] and r["ok"] == []
+    assert "act: true" in lab and 'i.act ? "act" : i.sev' in lab and ".lab-iss.act" in (WEB / "lab.css").read_text(encoding="utf-8")          # (1.69.437: the tag that says what to do has its own colour)
     assert "abc (no answer: abc01, abc02)" in r["tip"] and "xyz (slow: xyz01)" in r["tip"] and "needs a new IP" in r["tip"] and "bad from several Iranian networks" in r["tip2"]
     assert "klm (it stalls: klm01)" in r["tipw"] and "it is watched" in r["tipw"]
     assert r["tunnels"] == [] and [t[1] for t in r["filtered"]] == ["Filtered", "Change IP"]          # (1.69.421: a server that only tunnels use says neither)
