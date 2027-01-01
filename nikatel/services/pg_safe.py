@@ -171,6 +171,8 @@ def plan(resolver=None, force: bool = False, scope: str = "all") -> dict:
             skipped.append({"name": n["name"], "why": f"it is {n['status'] or 'not connected'}: connect it first (an update of a node that does not answer would not tell what it did)"})
         elif not n["server"]:
             skipped.append({"name": n["name"], "why": "no server of ours has its address, so it cannot be updated over SSH"})
+        elif n.get("second"):          # (1.69.452)
+            skipped.append({"name": n["name"], "why": "it is a second node on its server: the pg-node command there belongs to the other node, update this one by hand"})
         else:
             todo.append(n)
 

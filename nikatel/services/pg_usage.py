@@ -642,7 +642,7 @@ def _fetch_usage(c: dict, typ: str, scope: str, name: str, span: Span) -> dict:
 
         return _result(typ, scope, name, span, by_node_rows(totals, names, traffic), series, granularity, notes)
 
-    path = "/api/users/usage?" + _query(span, typ, {"admin": name}) if scope == "admin" else f"/api/user/{quote(name, safe='')}/usage?" + _query(span, typ)
+    path = "/api/users/usage?" + _query(span, typ, {"admin": name}) if scope == "admin" else f"/api/user/{'' if typ == 'marzban' else 'by-username/'}{quote(name, safe='')}/usage?" + _query(span, typ)
 
     try:
         with _heavy_lock(c):

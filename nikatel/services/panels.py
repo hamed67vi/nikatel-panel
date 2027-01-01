@@ -1027,15 +1027,16 @@ def users(c: dict, search: str = "", offset: int = 0, limit: int = 40, status: s
     return {"users": rows, "total": total if total is not None else len(rows)}
 
 
-def _upath(username: str) -> str:
+def _upath(c: dict, username: str) -> str:
+    """The path of a user by name. (1.69.452) PasarGuard 6 reads what stands after /api/user/ as an id: a name has its own route there, and Marzban knows only the plain one."""
     if not _USERNAME.match(str(username or "")):
         raise ValueError("bad username")
 
-    return "/api/user/" + httpx.QueryParams({"u": username})["u"]
+    return ("/api/user/" if c.get("type") == "marzban" else "/api/user/by-username/") + httpx.QueryParams({"u": username})["u"]
 
 
 def user_get(c: dict, username: str) -> dict:
-    u = call(c, "GET", _upath(username)) or {}
+    u = call(c, "GET", _upath(c, username)) or {}
     out = user_row(u)
     out.update({"lifetime": u.get("lifetime_used_traffic"), "reset": u.get("data_limit_reset_strategy") or "no_reset", "note": u.get("note") or "",
                 "inbounds": u.get("inbounds") if isinstance(u.get("inbounds"), dict) else None,
@@ -1164,13 +1165,13 @@ def keep_next_plan(body: dict, cur: dict, typ: str) -> dict:
 
 
 def user_update(c: dict, username: str, ch: dict) -> dict:
-    cur = call(c, "GET", _upath(username)) or {}
+    cur = call(c, "GET", _upath(c, username)) or {}
     body = user_body(ch, cur.get("expire"), c.get("type", ""))
 
     if "inbounds" in body and c.get("type", "") != "pasarguard":
         body["proxies"] = proxies_for(cur.get("proxies") or {}, body["inbounds"])
 
-    call(c, "PUT", _upath(username), body=keep_next_plan(body, cur, c.get("type", "")))
+    call(c, "PUT", _upath(c, username), body=keep_next_plan(body, cur, c.get("type", "")))
     return user_get(c, username)
 
 
@@ -1188,7 +1189,7 @@ def _number(value, what: str, kind):
 
 
 def user_action(c: dict, username: str, action: str, value=None) -> None:
-    path = _upath(username)
+    path = _upath(c, username)
 
     if action in ("enable", "disable"):
         cur = call(c, "GET", path) or {} if c.get("type") == "pasarguard" else {}
@@ -1297,7 +1298,7 @@ def user_create(c: dict, username: str, limit_gb=0, days=0, note: str = "", inbo
     body = create_body(c.get("type", ""), username, limit_gb, days, note, opts["inbounds"], opts["groups"], inbounds, group_ids)
 
     try:
-        call(c, "GET", _upath(body["username"]))
+        call(c, "GET", _upath(c, body["username"]))
         raise ValueError("this username already exists on the panel")
     except PanelError as e:
         if e.code != 404:
@@ -1350,7 +1351,7 @@ def test_user(c: dict, panel_name: str, gb: int = 0, days: int = 365, uname: str
     u = None
 
     try:
-        u = call(c, "GET", _upath(uname))
+        u = call(c, "GET", _upath(c, uname))
     except PanelError as e:
         if e.code != 404:
             raise
@@ -1374,8 +1375,8 @@ def test_user(c: dict, panel_name: str, gb: int = 0, days: int = 365, uname: str
         exp = u.get("expire")
 
         if test_user_needs(u):
-            call(c, "PUT", _upath(uname), body={"status": "active", "data_limit": 0, "expire": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expire)) if isinstance(exp, str) else expire})
-            u = call(c, "GET", _upath(uname)) or u
+            call(c, "PUT", _upath(c, uname), body={"status": "active", "data_limit": 0, "expire": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(expire)) if isinstance(exp, str) else expire})
+            u = call(c, "GET", _upath(c, uname)) or u
 
     sub = str(u.get("subscription_url") or "")
 
@@ -1408,7 +1409,7 @@ def keep_test_users() -> None:
             if c is None:
                 continue
 
-            why = test_user_needs(call(c, "GET", _upath(uname)) or {})
+            why = test_user_needs(call(c, "GET", _upath(c, uname)) or {})
 
             if not why:
                 continue

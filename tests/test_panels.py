@@ -55,6 +55,7 @@ class Fake:
         if path.startswith("/api/users"):
             return {"users": list(self.users.values()), "total": len(self.users)}
         if path.startswith("/api/user/"):
+            path = path.replace("/by-username/", "/")          # (the route of a name in PasarGuard)
             name = path.split("/")[3].split("?")[0]
             if name not in self.users:
                 raise PanelError("HTTP 404: User not found", 404)

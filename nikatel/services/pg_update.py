@@ -32,6 +32,7 @@ log = get_logger("pg_update")
 REPOS = {"panel": "PasarGuard/panel", "node": "PasarGuard/node", "xray": "XTLS/Xray-core"}
 CACHE_TTL = 3600.0
 NODE_LIMIT = 300.0                    # seconds a node gets to come back after its update
+NODE_PORT = 62050                     # the port of a node installed by the official script
 PANEL_LIMIT = 420.0                   # seconds the panel gets to answer again after `pasarguard update`
 MAX_NODES = 40
 POLL = 5.0
@@ -148,6 +149,25 @@ def _panels() -> list[dict]:
                 for p in db.scalars(select(Panel).where(Panel.type == "pasarguard").order_by(Panel.id))]
 
 
+def is_xray(version) -> bool:
+    """(1.69.452) Is this the version of an Xray? Xray is numbered 1.x or by its year (24 and up). A node of PasarGuard 6 can run another program (MTProxy: telemt 3.x) and reports that version in the same field.
+    Nothing readable counts as Xray, as before."""
+    m = re.match(r"v?(\d+)\.", str(version or "").strip())
+    return not m or int(m.group(1)) == 1 or int(m.group(1)) >= 24
+
+
+def second_nodes(joined: list[dict]) -> set:
+    """(1.69.452) The ids of the nodes that share their server with another node and do not listen on the port of the official install: the pg-node command of that server belongs to the other one and would update
+    (and restart) the wrong node."""
+    by: dict = {}
+
+    for j in joined:
+        if j.get("server"):
+            by.setdefault(j["server"]["id"], []).append(j)
+
+    return {j["id"] for lst in by.values() if len(lst) > 1 for j in lst if int(j.get("port") or 0) != NODE_PORT}
+
+
 def overview(force: bool = False, resolver=None) -> dict:
     """What Settings shows: the newest versions, every PasarGuard panel (installed version, the server that runs it) and every node of them (software and Xray, behind or not). A panel that does not
     answer is listed with the reason, the others still are."""
@@ -175,10 +195,12 @@ def overview(force: bool = False, resolver=None) -> dict:
             row["error"] = str(e)[:160]
             continue
 
+        second = second_nodes([{**n, "server": j.get("server")} for n, j in zip(rows, joined)])
+
         for n, j in zip(rows, joined):
             s = j.get("server")
             out_nodes.append({"panel_id": p["id"], "panel": p["name"], "node_id": n["id"], "name": n["name"], "address": n["address"], "status": n["status"], "version": n["version"], "xray": n["xray"],
-                              "keep_alive": n["keep_alive"], "behind": newer(tag("node"), n["version"]), "xray_behind": newer(tag("xray"), n["xray"]), "server": {"id": s["id"], "name": s["name"]} if s else None})
+                              "keep_alive": n["keep_alive"], "behind": newer(tag("node"), n["version"]), "xray_behind": newer(tag("xray"), n["xray"]) if is_xray(n["xray"]) else None, "second": n["id"] in second, "server": {"id": s["id"], "name": s["name"]} if s else None})
 
     return {"latest": tags, "panels": out_panels, "nodes": out_nodes, "read_only": get_settings().read_only, "checked_at": int(time.time())}
 

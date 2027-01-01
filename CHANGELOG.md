@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.69.452 - The nightly PasarGuard update leaves alone the nodes it cannot update
+
+> به زبان ساده: یک node که MTProxy دارد Xray ندارد، ولی پنل نسخهٔ برنامه‌اش را با Xray اشتباه می‌گرفت. روی serverی که دو node دارد هم دستور آپدیت سراغ node اشتباهی می‌رفت. حالا آپدیت شبانه به این دو دست نمی‌زند و دلیلش را می‌گوید.
+
+- `pg_update.is_xray`: a core version that is not 1.x or 24 and up (telemt 3.x of the MTProxy core) is not compared with the newest Xray.
+- `pg_update.second_nodes`: nodes that share a server and do not listen on the port of the official install are skipped by the Safe and the nightly update, with the reason.
+- PasarGuard 6 reads what stands after `/api/user/` as an id: a user by name is asked at `/api/user/by-username/<name>` (details of a user, his usage, the test users of the probe). Marzban keeps the plain route.
+
 ## 1.69.451 - A server that slows all its own connections is cured by the Doctor
 
 > به زبان ساده: گاهی برنامهٔ یک tunnel اتصال‌های بسته‌شده را رها نمی‌کند، حافظهٔ اتصال‌های server پر می‌شود و همهٔ اتصال‌های آن کند می‌شوند، در حالی که خط سالم است. حالا دکتر هر پنج دقیقه این را نگاه می‌کند، سقف را بدون restart بالا می‌برد و اگر جا نماند tunnel را بدون قطعی از نو می‌سازد تا حافظه آزاد شود.
