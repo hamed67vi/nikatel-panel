@@ -520,6 +520,15 @@ def _nodes_on(server_id: int) -> list[dict]:
     return pg_nodes.by_server().get(int(server_id)) or []
 
 
+# (1.69.445) A small extra node next to the server's own one, named "UPD-...": the emergency config that only lets a subscription update (2027-01-01). Its files are a service of the
+# server's own (/etc/nikatel-carry.conf) and the panel reaches it by a DNS name, so it moves with the server and is not a second node to replace.
+HELPER_PREFIX = "UPD-"
+
+
+def _is_helper(node: dict) -> bool:
+    return str(node.get("name") or "").startswith(HELPER_PREFIX)
+
+
 def _hosts_naming(ip: str) -> tuple[list[dict], list[str]]:
     """The hosts of the PasarGuard panels that name this address itself (not a DNS name): ([{panel_id, panel, id, remark, address}], [what could not be read])."""
     from . import panels, pg_hosts
@@ -648,8 +657,13 @@ def plan(old_id: int, host: str, ssh_user: str = "root", ssh_port: int = 22) -> 
     if off:
         warnings.append(f"Switched-off tunnels are not moved; they go to the trash with the old server: {', '.join(off)}.")
 
-    nodes_on = _nodes_on(old["id"])
+    every = _nodes_on(old["id"])
+    helpers = [{"panel_id": n["panel_id"], "id": n["node_id"], "name": n["name"]} for n in every if _is_helper(n)]
+    nodes_on = [n for n in every if not _is_helper(n)]
     node = None
+
+    if helpers:
+        warnings.append(f"{old['name']} also runs {', '.join(h['name'] for h in helpers)}, a small extra node: it is copied with the server's own services and the panel finds it again by its DNS name.")
 
     if len(nodes_on) > 1 or any(n["type"] != "pasarguard" for n in nodes_on):
         problems.append(f"{old['name']} carries {', '.join(n['name'] + ' (' + n['type'] + ')' for n in nodes_on)}: only a server with one PasarGuard node can be replaced by this.")
@@ -706,7 +720,7 @@ def plan(old_id: int, host: str, ssh_user: str = "root", ssh_port: int = 22) -> 
 
     return {"ok": not problems, "problems": problems, "warnings": warnings, "old": {k: old[k] for k in ("id", "name", "host", "role", "online")},
             "new": {"host": host, "id": there["id"] if there else None, "name": there["name"] if there else "", "needs_password": login != "ok", "country": where.get("country") or ""},
-            "tunnels": [{"id": t["id"], "name": t["name"], "iran": t["iran"], "foreign": t["foreign"], "kind": t["kind"], "state": t["state"], "conns": conns.get(t["id"])} for t in on], "off": off, "node": node,
+            "tunnels": [{"id": t["id"], "name": t["name"], "iran": t["iran"], "foreign": t["foreign"], "kind": t["kind"], "state": t["state"], "conns": conns.get(t["id"])} for t in on], "off": off, "node": node, "helpers": helpers,
             "dns": [{"fqdn": r["fqdn"], "account": r.get("account_name") or ""} for r in recs], "hosts": [{"panel": h["panel"], "remark": h["remark"]} for h in hosts], "keys": len(look.get("keys") or []),
             "steps": [LABELS[k] for k in STEPS[old["role"]]]}
 
@@ -769,7 +783,7 @@ def start(old_id: int, host: str, password: str = "", ssh_user: str = "root", ss
             _forget(r["id"])
 
         _save({"id": run_id, "status": "running", "why": "", "role": old["role"], "old": {k: old[k] for k in ("id", "name", "host")}, "new": {"id": new_id, "name": new["name"], "host": host},
-               "remove_old": bool(remove_old), "quick": bool(quick), "step": "prepare", "items": [], "node": p["node"], "started": int(time.time()), "updated": int(time.time()), "stop": False, "aid": 0})
+               "remove_old": bool(remove_old), "quick": bool(quick), "step": "prepare", "items": [], "node": p["node"], "helpers": p.get("helpers") or [], "started": int(time.time()), "updated": int(time.time()), "stop": False, "aid": 0})
 
     with _as(run_id):
         if old["role"] == "foreign":
@@ -2017,6 +2031,15 @@ def _carry(aid: int) -> None:
     run_action(_node_of(old), "carry_off", {"UNITS": " ".join(u for u in got["unit"] if "guard" not in u)}, timeout=120)
     _patch(carried=got["unit"])
     _say(aid, f"{names} run on the new server; on the old one they are switched off.")
+
+    for h in run.get("helpers") or []:
+        from . import panels
+
+        try:
+            pg_nodes.node_reconnect(panels.cred_for(h["panel_id"]), h["id"])
+            _say(aid, f"The node {h['name']} is asked to connect to the new server.")
+        except (RuntimeError, ValueError, KeyError) as e:
+            _say(aid, f"The node {h['name']} could not be told to reconnect ({str(e)[:100]}): press Reconnect on the Panel page.")
 
 
 # ---- check

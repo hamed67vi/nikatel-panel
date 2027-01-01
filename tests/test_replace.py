@@ -877,6 +877,18 @@ def test_the_node_goes_with_its_server_and_gets_its_name_back_at_night(world, mo
     assert ("dnsprep", NEW) in world.log
 
 
+def test_a_small_extra_node_does_not_stand_in_the_way_of_a_replacement(world, monkeypatch):
+    ids = _rows()
+    main = {"panel_id": 1, "panel": "Main", "type": "pasarguard", "node_id": 5, "name": "DE1", "status": "connected"}
+    extra = {**main, "node_id": 6, "name": "UPD-DE1"}
+    monkeypatch.setattr(pg_nodes, "by_server", lambda: {ids["de1"]: [main, extra]})
+    p = replace.plan(ids["de1"], NEW)
+    assert p["node"]["id"] == 5 and p["helpers"] == [{"panel_id": 1, "id": 6, "name": "UPD-DE1"}]
+    assert not [x for x in p["problems"] if "only a server with one" in x] and [w for w in p["warnings"] if "UPD-DE1" in w]
+    monkeypatch.setattr(pg_nodes, "by_server", lambda: {ids["de1"]: [main, {**extra, "name": "DE1-b"}]})
+    assert [x for x in replace.plan(ids["de1"], NEW)["problems"] if "only a server with one" in x]
+
+
 def test_an_iran_server_is_replaced_by_the_doctors_own_move(world, monkeypatch):
     ids = _rows()
     moved = []
@@ -917,6 +929,22 @@ def test_the_servers_own_services_go_with_it(world, monkeypatch):
     assert world.go()["status"] == "done"
     steps = [(e[0], e[1]) for e in world.log if str(e[0]).startswith("carry_")]
     assert moved == [(OLD, NEW)] and steps == [("carry_pack", OLD), ("carry_unpack", NEW), ("carry_off", OLD)]
+
+
+def test_the_small_extra_node_is_asked_to_connect_after_the_copy(world, monkeypatch):
+    from nikatel.services import panels
+
+    asked = []
+    monkeypatch.setattr(replace, "_carry_transfer", lambda old, new: None)
+    monkeypatch.setattr(panels, "cred_for", lambda pid: {"id": pid})
+    monkeypatch.setattr(pg_nodes, "node_reconnect", lambda c, nid: asked.append((c["id"], nid)))
+    world.carry = {OLD: OWN}
+    ids = _rows()
+    extra = {"panel_id": 1, "panel": "Main", "type": "pasarguard", "node_id": 6, "name": "UPD-DE1", "status": "connected"}
+    monkeypatch.setattr(pg_nodes, "by_server", lambda: {ids["de1"]: [extra]})
+    replace.start(ids["de1"], NEW)
+    assert world.go()["status"] == "done", replace._load()["why"]
+    assert asked == [(1, 6)]
 
 
 def test_own_services_that_do_not_start_there_run_on_the_old_server_again(world, monkeypatch):

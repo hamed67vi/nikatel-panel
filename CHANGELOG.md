@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.69.445 - Replace server works with the small extra node
+
+The Italy server now carries a second, small PasarGuard node (UPD-IT): the emergency config that only lets a customer's subscription update. Replace server refused a server with two nodes.
+
+- A node whose name starts with "UPD-" is an extra node: it does not count in the one-node rule, is copied with the server's own services (/etc/nikatel-carry.conf) and is asked to reconnect after the copy (its address is a DNS name, which follows the server).
+
 ## 1.69.444 - The Doctor measures what a route does to a new connection
 
 The owner, 2027-01-01: "دکترم آگاه کن از این چیزا ... برای تانل زدن به دردش میخوره، بفهمه چه محدودیتایی هستش الان" and "داده‌های خودمون بیشتر مهمه، از روی داده‌های خودمون اول بررسی کن". Measured that morning between our own servers: from some Iran servers a TCP connection that starts with random bytes stopped at the first packet while web and TLS openings went on; from others every new connection stopped after three exchanges; controls abroad-abroad and Iran-Iran passed everything.
