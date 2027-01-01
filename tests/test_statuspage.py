@@ -92,6 +92,7 @@ def test_the_job_writes_the_page_once_and_the_document_every_minute_and_nothing_
     text = w["wrote"][-1][2].decode()
     doc = json.loads(text[len("window.NK_STATUS="):-2])
     assert [c["name"] for c in doc["configs"]] == ["Germany-1"] and doc["configs"][0]["up24"] == round(100 * 112 / 120, 2)
+    assert doc["tested"] == NOW and "eta" not in doc and "eta" not in doc["configs"][0]          # (1.69.438) the newest test; no time for a config the panel does not call down
     assert doc["rev"] == sp.page_rev() and len(doc["rev"]) == 16          # (a page that carries another revision loads itself again)
     assert doc["configs"][0]["cells"][-1] == round(100 * 23 / 31, 1) and doc["configs"][0]["cells"][-2] == 100.0 and doc["configs"][0]["cells"][0] is None
     assert doc["incidents"] == [{"name": "Germany-1", "from": NOW - 420, "to": NOW + 60, "min": 8}]
@@ -320,3 +321,54 @@ def test_an_open_or_cached_page_moves_to_the_page_that_is_current():
     assert html.count("__PAGE_REV__") == 1 and 'DATA.rev !== PAGE_REV' in html and 'location.replace(location.pathname + "?r=" + DATA.rev)' in html
     assert "location.search.indexOf(DATA.rev) < 0" in html          # once: the page it lands on carries the revision in its address and does not jump again
     assert len(sp.page_rev()) == 16 and sp.page_bytes().count(sp.page_rev().encode()) == 1
+
+
+def test_the_time_until_it_is_back_comes_from_cuts_that_are_over_and_is_not_made_up():
+    past = [200, 240, 300, 360, 400, 500, 600, 700, 900, 1500]
+    assert sp.rest(past, 180) == 700 - 180                                               # seven of the ten were over by then
+    assert sp.rest(past, 240) == 700 - 240 and sp.rest(past, 300) is None                # fewer than eight lasted longer: not known
+    assert sp.rest([5000] * 20, sp.ETA_LATEST) == 4100 and sp.rest([5000] * 20, sp.ETA_LATEST + 1) is None
+    assert sp.rest([], 180) is None
+    assert [sp.rounded(x) for x in (1, 300, 301, 1800, 1801, 2400)] == [300, 300, 600, 1800, 2400, 2400]
+    memo: dict = {}
+    to = sp.expect(memo, 1, NOW - 180, NOW, past)
+    assert to == NOW + 600 and sp.expect(memo, 1, NOW - 180, NOW + 120, past) == to      # it stands still
+    assert sp.expect({}, 1, NOW - 180, NOW, past, rounds=3) == NOW + 1800 and sp.expect({}, 1, NOW - 180, NOW, past, rounds=9) is None          # (above an hour: no promise)
+    long = [3000] * 20
+    first = sp.expect(memo := {}, 1, NOW, NOW, [300] * 20)
+    second = sp.expect(memo, 1, NOW, first, long)
+    assert first == NOW + 300 and second > first and sp.expect(memo, 1, NOW, second, long) is None          # renewed once, then "being looked at"
+
+
+def test_a_cut_service_says_when_and_a_cut_of_all_only_while_the_doctor_repairs(monkeypatch):
+    from nikatel.models import RepairCase, Tunnel
+    from nikatel.services import autopilot, userq
+
+    _world(monkeypatch)
+    monkeypatch.setattr(sp, "_ETA", {})
+
+    with session() as db:
+        db.add(Tunnel(name="de-ir1", type="backhaul", iran_server_id=db.query(Server).filter(Server.name == "ir1").one().id, foreign_server_id=db.query(Server).filter(Server.name == "WEB").one().id))
+        db.flush()
+        tid = db.query(Tunnel).filter(Tunnel.name == "de-ir1").one().id
+
+        for c in db.query(Config).filter(Config.enabled.is_(True)):
+            c.status = "down"
+
+            if c.name != "Germany-1":
+                db.query(ConfigSample).filter(ConfigSample.config_id == c.id, ConfigSample.ts >= NOW - 420).update({"up": False})
+
+        for i in range(12):
+            db.add(RepairCase(tunnel="de-ir1", healed=True, secs=600 + i * 20))
+
+        db.add(RepairCase(tunnel="de-ir1", healed=False, secs=9000))
+
+    monkeypatch.setattr(userq, "_placement", lambda db: (list(db.query(Config).filter(Config.enabled.is_(True))), {"Germany-1": {"tunnel": tid}}))
+    monkeypatch.setattr(autopilot, "repairing_names", list)
+    doc = sp.collect(NOW, hide=[])
+    assert [c["eta"] for c in doc["configs"]] == [NOW + 600, NOW + 600] and "eta" not in doc          # 760 s by the record, 420 s gone: 340, rounded up
+    monkeypatch.setattr(autopilot, "repairing_names", lambda: ["de-ir1"])
+    assert sp.collect(NOW, hide=[])["eta"] == NOW + 600
+    monkeypatch.setattr(autopilot, "repairing_names", list)
+    assert sp.collect(NOW + 60, hide=[])["eta"] == NOW + 600                             # once said it stands until it has passed
+    assert "de-ir1" not in sp.text_of(doc)

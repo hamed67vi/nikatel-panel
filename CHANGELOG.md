@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.438 - The status page: when it will be back, by the Doctor's record, and a full cut of Iran is seen
+
+> به زبان ساده: برای صفحه‌ی وضعیت دو چیز اضافه شد. یک: وقتی سرویسی قطع است، زمان حدودی وصل شدن از روی سابقه‌ی تعمیرهای دکتر و قطعی‌های قبلی حساب می‌شود؛ اگر معلوم نباشد، زمانی داده نمی‌شود. دو: اگر اینترنت ایران با خارج کامل قطع شود و هیچ تستی نرسد، صفحه این را می‌فهمد و دیگر «سالم» نمی‌گوید.
+> In short: the document of the status page carries `eta` (of a cut service, and of the whole when half of them are cut) and `tested` (the newest test).
+
+The owner, 2027-01-01, asked for an emergency state of the page, and: "can it be agreed with the Doctor, so that it shows the time until it is back, and when he does not know, say: being looked at".
+
+- **`eta`** (`statuspage.rest` / `expect`): how long a cut that has lasted N minutes will still last = the time by which 70 % of those that lasted longer were over, from the Doctor's healed repairs
+  (`repair_cases`) and the cuts of the last three days. Rounded up to five minutes; once given it stands still, a passed one is renewed once. No time after the 15th minute, with fewer than eight
+  cases to go by, or above an hour. Tried on 51 real cuts: a time given in minutes 3 to 10 held in eight of ten. For a cut of half of the services or more only while the Doctor is repairing one of
+  their tunnels, times the rounds he needs (`MAX_AUTO_REPAIRS` at a time).
+- **`tested`**: a config keeps its last state while nobody can test it, so a full cut of Iran from abroad looked healthy.
+- Nothing else of the document changed, and still no address, server, tunnel or port leaves the panel.
+
 ## 1.69.437 - The tag «Change IP» has its own colour and icon
 
 > به زبان ساده: tag «Change IP» دیگر شبیه tag های قرمز خطا نیست. بنفش پررنگ است با icon دو فلش، تا در یک نگاه معلوم شود IP کدام سرور باید عوض شود.

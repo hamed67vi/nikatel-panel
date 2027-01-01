@@ -6,7 +6,7 @@ A customer who says "it keeps cutting" cannot be shown the panel. What the panel
 witness on another network confirms a failure, and the answers are in `config_samples`. This module turns them into one small document and puts it on a web server of the owner's, beside a page that
 draws it:
 
-  data.js      window.NK_STATUS = {at, hours, start, rev, configs: [{name, up, up24, up72, cells, marks, ms}], incidents: [{name, from, to, min}]}   - written every minute
+  data.js      window.NK_STATUS = {at, tested, eta, hours, start, rev, configs: [{name, up, up24, up72, cells, marks, ms}], incidents: [{name, from, to, min}]}   - written every minute
   index.html   nikatel/statuspage.html as it is                                                                                      - written when it changed (a new version of the panel)
   vazirmatn-arabic.woff2, vazirmatn-latin.woff2   the font of the page (the two files the panel's own pages use)                   - written with the page; the page loads nothing from anywhere else
 
@@ -21,6 +21,7 @@ import base64
 import fnmatch
 import hashlib
 import json
+import math
 import re
 import time
 from pathlib import Path
@@ -31,7 +32,7 @@ from .. import jobs
 from ..config import get_settings
 from ..db import session
 from ..log import get_logger
-from ..models import Config, ConfigSample, Server, TunnelCheck
+from ..models import Config, ConfigSample, RepairCase, Server, Tunnel, TunnelCheck
 from ..ssh import Node, SSHError, run_action
 from . import settings as st
 from .events import emit
@@ -52,10 +53,17 @@ LOW_PCT = 85.0               # ... unless fewer than this share of the tests of 
 OPEN_SLACK = 180             # (1.69.374; the owner, 2026-12-22: "once its problem is solved do not show this red any more - yellow when its server is connected again; red only when the whole of that hour
                              # was cut, or when it is cut right now") a cut that is over colours its hours amber, one that still lasts red. It still lasts when no test passed after its last failed one;
                              # when the newest test of a config is not known, a last failed test this near to now is taken as "still failing".
+ETA_LATEST = 900             # (1.69.438; the owner, 2027-01-01: "can it be agreed with the Doctor, so that it shows the time until it is back - and when he does not know, say: being looked at") a cut older than
+                             # this gets no time: tried on the 51 cuts of seven days, the time given between the 3rd and the 10th minute held for eight of ten, after the 15th minute for one of two.
+ETA_FEW = 8                  # fewer cuts that lasted longer than this one has by now: no time either
+ETA_SHARE = 0.7              # the time by which this share of them was over
+ETA_TIMES = 2                # a time that has passed is renewed once; after that the page says "being looked at"
+ETA_MOST = 3600              # never a longer promise than this
 PAGE = Path(__file__).resolve().parent.parent / "statuspage.html"
 FONTS = {"vazirmatn-arabic.woff2": PAGE.parent / "web" / "fonts" / "vazirmatn-arabic-400-700.woff2", "vazirmatn-latin.woff2": PAGE.parent / "web" / "fonts" / "vazirmatn-latin-400-700.woff2"}          # the name beside the page -> the file of the panel
 DIR_RE = r"/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}"
 HIDE_RE = r"[A-Za-z0-9*?_. -]{1,40}"
+_ETA: dict = {}              # the times given for the cuts that last: config id (or "all") -> {"to": epoch, "n": how many were given}. A time once given stands still: counted anew every minute it would run away
 _MEM: dict = {"ok_at": 0, "error": "", "bytes": 0, "configs": 0, "failing": False, "said": False}
 
 
@@ -76,6 +84,35 @@ def felt(first: int, last: int, step: int = EVERY) -> int:
     failed test to a minute after its last one (the next test passed)."""
     secs = int(last) - int(first) + step
     return 2 if secs >= CUT_SECONDS else 1 if secs >= SHORT_SECONDS else 0
+
+
+def rest(past: list[int], gone: int) -> int | None:
+    """Pure: how many seconds a cut that has lasted `gone` seconds will still last, by the lengths of those that are over (`past`); None when too few of them lasted longer than this one has."""
+    longer = sorted(d for d in past if d > gone)
+    return longer[int(len(longer) * ETA_SHARE)] - gone if len(longer) >= ETA_FEW and gone <= ETA_LATEST else None
+
+
+def rounded(secs: float) -> int:
+    """Pure: up to the next five minutes, above half an hour to the next ten."""
+    step = 300 if secs <= 1800 else 600
+    return max(1, math.ceil(secs / step)) * step
+
+
+def expect(memo: dict, key, start: int, now: int, past: list[int], rounds: int = 1) -> int | None:
+    """When the cut `key` that began at `start` is expected to be over (epoch), None = not known. `rounds`: how many times the Doctor has to begin anew until all cut tunnels had their turn."""
+    had = memo.get(key) or {"to": 0, "n": 0}
+
+    if now < had["to"]:
+        return had["to"]
+
+    left = rest(past, now - start) if had["n"] < ETA_TIMES else None
+
+    if left is None or rounded(left * rounds) > ETA_MOST:
+        memo[key] = {"to": 0, "n": had["n"]}
+        return None
+
+    memo[key] = {"to": now + rounded(left * rounds), "n": had["n"] + 1}
+    return memo[key]["to"]
 
 
 def _pct(n: int, up: int) -> float | None:
@@ -161,6 +198,7 @@ def _now() -> int:
 def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
     """The document as it would be written now (three grouped reads of the samples; nothing is asked of a server)."""
     now = int(now or _now())
+    hide = conf(st.get("statuspage"))["hide"] if hide is None else hide
     start = (now // 3600 - HOURS + 1) * 3600
     passed = func.sum(case((ConfigSample.up.is_(True), 1), else_=0))
     hour = (ConfigSample.ts - ConfigSample.ts % 3600).label("h")
@@ -190,10 +228,51 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
         rtt = {tid: float(v) for tid, v in db.execute(select(TunnelCheck.tunnel_id, func.avg(TunnelCheck.rtt_ms)).where(TunnelCheck.ts > now - PING_OVER, TunnelCheck.ts <= now, TunnelCheck.ok.is_(True),
                                                                                                                  TunnelCheck.rtt_ms.is_not(None)).group_by(TunnelCheck.tunnel_id)) if v}
         ms = {c.id: rtt.get(place[c.name]["tunnel"]) for c in cfgs if c.name in place}
+        past = [int(s) for s in db.scalars(select(RepairCase.secs).where(RepairCase.healed.is_(True), RepairCase.secs >= SHORT_SECONDS))]          # the Doctor's own record: how long his repairs took that healed
+        tunnel_names = {tid: name for tid, name in db.execute(select(Tunnel.id, Tunnel.name))}
 
-    doc = build(now, configs, hourly, day, runs, conf(st.get("statuspage"))["hide"] if hide is None else hide, ms=ms, latest=latest)
+    doc = build(now, configs, hourly, day, runs, hide, ms=ms, latest=latest)
     doc["rev"] = page_rev()
+    shown = [(cid, name, status) for cid, name, status in configs if not hidden(name, hide)]
+    tested = max((latest[cid] for cid, _, _ in shown if cid in latest), default=0)
+
+    if tested:          # (1.69.438) the newest test of any service shown: when Iran is cut from abroad no test comes back, every config keeps the state it had, and the page must not go on saying "healthy"
+        doc["tested"] = tested
+
+    _times(doc, now, shown, runs, latest, past, {c.name: (place.get(c.name) or {}).get("tunnel") for c in cfgs}, tunnel_names)
     return doc
+
+
+def _times(doc: dict, now: int, shown: list, runs: dict, latest: dict, past: list[int], rides: dict, tunnel_names: dict) -> None:
+    """(1.69.438) The expected end of every cut that lasts (`eta` of its config), and of the whole when half of the services or more are cut (`eta` of the document) - the latter only while the Doctor is
+    repairing one of their tunnels. What is not known is not in the document."""
+    ended = [b - a + EVERY for cid, _, _ in shown for a, b in runs.get(cid) or [] if b < latest.get(cid, 0) and b - a + EVERY >= SHORT_SECONDS]
+    past = past + ended
+    began = {cid: a for cid, _, status in shown if status == "down" for a, b in (runs.get(cid) or []) if b >= latest.get(cid, 0)}
+    items = {c["name"]: c for c in doc["configs"]}
+
+    for cid, name, _ in shown:
+        to = expect(_ETA, cid, began[cid], now, past) if cid in began else None
+
+        if to:
+            items[name]["eta"] = to
+
+    for key in [k for k in _ETA if k != "all" and k not in began]:
+        del _ETA[key]
+
+    if len(began) < 2 or len(began) * 2 < len(shown):
+        _ETA.pop("all", None)
+        return
+
+    from . import autopilot  # (here, not at the top: autopilot reads most of the panel)
+
+    cut = {tunnel_names.get(rides.get(name)) for cid, name, _ in shown if cid in began} - {None}
+
+    if cut & set(autopilot.repairing_names()) or (_ETA.get("all") or {}).get("to", 0) > now:
+        to = expect(_ETA, "all", sorted(began.values())[len(began) // 2], now, past, math.ceil(max(1, len(cut)) / autopilot.MAX_AUTO_REPAIRS))
+
+        if to:
+            doc["eta"] = to
 
 
 def _server(server_id: int) -> dict | None:
