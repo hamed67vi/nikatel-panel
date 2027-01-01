@@ -138,6 +138,7 @@ def parse_facts(out: str) -> dict:
     except (ValueError, IndexError, OverflowError):                 # ("Unknown!", an empty file, "inf")
         link = -1
 
+    tcpm = kv.get("TCPM", "").split()
     return {
         "ts": int(time.time()),
         "cpu": round(cpu, 1),
@@ -165,6 +166,7 @@ def parse_facts(out: str) -> dict:
         "pwauth": pw if pw in ("yes", "no") else None,                          # (1.69.341) does sshd take a password? (None = this reading did not say): services/hardening.py turns it off on an exit
         "dnsenc": dns_enc if dns_enc in ("on", "open", "down", "blocked", "none") else None,               # (1.69.346) encrypted DNS on an exit: on / open (the guard took the redirect off) / down / blocked / none (services/dnsenc.py)
         "ipv6_addrs": int(v6) if v6.isdigit() else None,                       # (1.69.340) global IPv6 addresses the server holds (None = this reading did not say): services/noipv6.py turns them off on an exit
+        "tcp_mem": dict(zip(("used", "low", "press", "max"), map(int, tcpm), strict=True)) if len(tcpm) == 4 and all(x.isdigit() for x in tcpm) else None,      # (1.69.451) pages the kernel counts as TCP memory, and its limits: services/tcpmem.py
         "mz_node": int(mz) if mz.isdigit() else (0 if "MZNODE" in kv else None),      # Marzban node containers that are up (0 = none / no docker; None = this reading did not say)
     }
 

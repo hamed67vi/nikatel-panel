@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.69.451 - A server that slows all its own connections is cured by the Doctor
+
+> به زبان ساده: گاهی برنامهٔ یک tunnel اتصال‌های بسته‌شده را رها نمی‌کند، حافظهٔ اتصال‌های server پر می‌شود و همهٔ اتصال‌های آن کند می‌شوند، در حالی که خط سالم است. حالا دکتر هر پنج دقیقه این را نگاه می‌کند، سقف را بدون restart بالا می‌برد و اگر جا نماند tunnel را بدون قطعی از نو می‌سازد تا حافظه آزاد شود.
+> In short: `services/tcpmem.py`, facts `tcp_mem`, actions `tcpmem_read` / `tcpmem_raise`, `userq.retype_for_users` waits for the cure.
+
+The owner, 2027-01-02: "الان مشکل کانادا چیه دقیقا حلش کن دیگه و به دکتر بگو چه جوری حلش کنه دفعه بعد".
+
+What happened: a config was slow on three Iran servers, one after the other. On its foreign server the program of the tunnel kept 117 closed connections and 200 MB of TCP memory; the connections in use held 2 MB. Over the pressure mark the kernel keeps every receive window tiny: one connection got 0.3 MB/s, and 60 MB/s a second after the limit was raised. CPU, RAM and loss looked healthy, so the Doctor looked for the cause in the line.
+
+- Every server sample now carries the TCP memory and its limits. Near the mark (80 %) the server is asked what its connections in use hold, and which service keeps closed ones.
+- Closed ones hold most of it: the limits are raised by what they hold and half of it again, on the running kernel only. No restart, no connection is touched.
+- No RAM for more: the tunnel whose program keeps them is built again on another Iran server without a cut, and the old program ends; when nothing may be moved, a notice names the service that needs a restart.
+- Really used: nothing is changed.
+- While a server waits for this cure, and for twenty minutes after it, the tunnels on it are not changed or moved for their users.
+- Tested: `tests/test_tcpmem.py`.
+
 ## 1.69.450 - When the spare is bad too, the Doctor changes the Iran server
 
 > به زبان ساده: وقتی مشتری‌های یک tunnel کند هستند و زاپاس آن هم خوب نیست، دکتر دیگر همان زاپاس را بارها امتحان نمی‌کند. نوع دیگری را امتحان می‌کند و اگر آن هم خوب نبود، tunnel را بدون قطعی به یک server دیگر ایران می‌برد. زاپاسی هم که روی server دیگر است ولی packet گم می‌کند، به server بهتری منتقل می‌شود.

@@ -235,6 +235,7 @@ echo "TOP=$(ps -eo comm=,pcpu= --sort=-pcpu 2>/dev/null | head -1)"
 echo "ABUSE=$(iptables -S abuse-defender 2>/dev/null | grep -c DROP)"
 echo "PWAUTH=$(sshd -T 2>/dev/null | awk '/^passwordauthentication /{print $2}')"
 echo "V6=$(ip -6 addr show scope global 2>/dev/null | grep -c inet6)"
+echo "TCPM=$(awk '/^TCP:/{print $NF}' /proc/net/sockstat 2>/dev/null) $(cat /proc/sys/net/ipv4/tcp_mem 2>/dev/null | tr '\t' ' ')"
 if [ -f /etc/unbound/unbound.conf.d/nikatel-dnsenc.conf ]; then
   if systemctl is-active --quiet unbound && systemctl is-active --quiet nikatel-dnsenc-guard; then
     if iptables -w 5 -t nat -C OUTPUT -j NK_DNSENC 2>/dev/null; then echo DNSENC=on
@@ -2499,6 +2500,53 @@ EOF
 if [ "$now" = "$cur" ] && [ "$(cat "$t")" = "$(cat "$f" 2>/dev/null || true)" ]; then echo "RESERVED same $now"; else cat "$t" > "$f"; echo "RESERVED changed $now"; fi
 rm -f "$t"
 """, {"PORTS": r"^[0-9]{1,5}([,-][0-9]{1,5}){0,400}$"}),
+
+    # (1.69.451) what the kernel counts as TCP memory against what the sockets of every network namespace really hold (services/tcpmem.py), in pages. Changes nothing.
+    # Prints "TCPMEM used=<n> real=<n> sockets=<n> now=<low,press,max> base=<the limits before the first raise since the boot> ram=<n> avail=<n> holder=<the service that keeps the most closed connections>:<how many>".
+    "tcpmem_read": (r"""U=$(awk '/^TCP:/{print $NF}' /proc/net/sockstat)
+N=$(tr -s ' \t' ',' < /proc/sys/net/ipv4/tcp_mem); B=$(cat /run/nikatel-tcpmem-before 2>/dev/null || true); [ -n "$B" ] || B=$N
+S=$( { ss -tanmH 2>/dev/null; seen=" $(readlink /proc/self/ns/net) "
+for p in /proc/[0-9]*; do n=$(readlink "$p/ns/net" 2>/dev/null) || continue; case "$seen" in *" $n "*) ;; *) seen="$seen$n "; nsenter -t "${p#/proc/}" -n ss -tanmH 2>/dev/null ;; esac; done; } \
+  | grep -o 'skmem:([^)]*)' | awk -F'[(,)]' -v pg="$(getconf PAGESIZE)" 'function n(x){x=substr(x,2)+0; return x>=2147483648 ? x-4294967296 : x} {b+=n($2)+n($6)+n($7); c++} END{printf "real=%d sockets=%d", b/pg, c}')
+H=$(python3 - 2>/dev/null <<'EOP'
+import os, re
+me = os.readlink("/proc/1/ns/net")
+known = set()
+for f, c in (("tcp", 9), ("tcp6", 9), ("udp", 9), ("udp6", 9), ("raw", 9), ("raw6", 9), ("icmp", 9), ("unix", 6), ("packet", 8), ("netlink", 9)):
+    try:
+        known |= {x.split()[c] for x in open("/proc/1/net/" + f).read().splitlines()[1:] if len(x.split()) > c}
+    except OSError:
+        pass
+best = ("", 0)
+for p in os.listdir("/proc"):
+    if not p.isdigit():
+        continue
+    try:
+        if os.readlink(f"/proc/{p}/ns/net") != me:
+            continue
+        n = 0
+        for d in os.listdir(f"/proc/{p}/fd"):
+            try:
+                t = os.readlink(f"/proc/{p}/fd/{d}")
+            except OSError:
+                continue
+            n += t.startswith("socket:[") and t[8:-1] not in known
+        if n > max(best[1], 19):
+            g = re.findall(r"([A-Za-z0-9@_.-]+\.service)", open(f"/proc/{p}/cgroup").read())
+            best = (g[-1] if g else open(f"/proc/{p}/comm").read().strip().replace(" ", "_"), n)
+    except OSError:
+        continue
+print(f"{best[0]}:{best[1]}" if best[0] else "")
+EOP
+)
+echo "TCPMEM used=$U $S now=$N base=$B ram=$(getconf _PHYS_PAGES) avail=$(awk -v pg="$(getconf PAGESIZE)" '/^MemAvailable/{printf "%d", $2*1024/pg}' /proc/meminfo) holder=$H"
+""", {}),
+
+    # (1.69.451) the limits of the TCP memory raised on the running kernel only (services/tcpmem.py: closed connections fill it, no restart is needed); the limits of before are kept in /run, which a reboot empties.
+    # Undo: sysctl -w net.ipv4.tcp_mem="$(tr , ' ' < /run/nikatel-tcpmem-before)". Prints "TCPMEM raised <low press max>" or "TCPMEM failed".
+    "tcpmem_raise": (r"""[ -s /run/nikatel-tcpmem-before ] || tr -s ' \t' ',' < /proc/sys/net/ipv4/tcp_mem > /run/nikatel-tcpmem-before
+if sysctl -q -w net.ipv4.tcp_mem='@LOW@ @PRESS@ @MAX@' >/dev/null 2>&1; then echo "TCPMEM raised $(tr -s ' \t' ' ' < /proc/sys/net/ipv4/tcp_mem)"; else echo "TCPMEM failed"; fi
+""", {"LOW": r"^[0-9]{1,9}$", "PRESS": r"^[0-9]{1,9}$", "MAX": r"^[0-9]{1,9}$"}),
 
     # the kernel tuning put back as it was before sysctl_tune (the values it saved once), and its file removed
     "sysctl_untune": (r"""set -e

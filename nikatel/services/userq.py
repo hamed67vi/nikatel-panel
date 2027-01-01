@@ -858,16 +858,17 @@ def after_refusals(refused: dict[str, int], can_move: bool) -> tuple[set[str], b
     return (set(refused) if can_move else set()), can_move and sum(refused.values()) >= MOVE_AFTER_REFUSALS
 
 
-def _move_for_users(aid: int, tunnel_id: int, why: str, now_mbps: float, rtt: float | None) -> None:
+def _move_for_users(aid: int, tunnel_id: int, why: str, now_mbps: float, rtt: float | None, even_if_fine: bool = False) -> None:
     """The story of the move to another Iran server for suffering users (`failover.quality_move`: a real speed test there first, the new tunnel is built first, the DNS follows, the old one goes last). The server
-    must give at least MOVE_KEEP of what the tunnel gives in its speed test, on a clean line: the users suffer from the line, not from a lack of speed. Nothing moves when they are fine again meanwhile."""
+    must give at least MOVE_KEEP of what the tunnel gives in its speed test, on a clean line: the users suffer from the line, not from a lack of speed. Nothing moves when they are fine again meanwhile
+    (`even_if_fine`, 1.69.451: the reason is not the users' tests but the program of the tunnel, see services/tcpmem.py)."""
     from . import autopilot, bandwidth, failover
 
     say = lambda line, **kw: autopilot._say(aid, line, **kw)
     say(why)
 
     try:
-        moved = failover.quality_move(aid, tunnel_id, "quality", MOVE_KEEP * float(now_mbps or 0) / bandwidth.DROP_GAIN, rtt, say, recheck=lambda: bool(users_fine(tunnel_id)))
+        moved = failover.quality_move(aid, tunnel_id, "quality", MOVE_KEEP * float(now_mbps or 0) / bandwidth.DROP_GAIN, rtt, say, recheck=lambda: not even_if_fine and bool(users_fine(tunnel_id)))
     except failover.Recovered:
         say("The users are fine again: the tunnel stays where it is.", done=True, ok=True)
         return
@@ -896,6 +897,7 @@ def retype_for_users(now: int | None = None) -> list[str]:
         knowledge,
         license,
         swap,
+        tcpmem,
         testbudget,
     )
 
@@ -932,6 +934,12 @@ def retype_for_users(now: int | None = None) -> list[str]:
             continue
 
         if code == "beyond" and now - _UX_TRIED.get(name, 0) < UX_SWAP_GAP:
+            continue
+
+        sick = tcpmem.hold([snap["iran_id"], snap["foreign_id"]], now)          # (1.69.451) the server itself slows every connection: it is cured first
+
+        if sick:
+            log.info("the users of %s suffer, but the TCP memory of %s is the cause or was cured a moment ago: the tunnel is left alone now", name, sick)
             continue
 
         _best, faster = bandwidth._faster_row(snap, cur, f, now)

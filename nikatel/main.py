@@ -90,6 +90,7 @@ from .services import (
     standby,
     standin,
     statuspage,
+    tcpmem,
     trident,
     tunnel_test,
     tunnels,
@@ -343,6 +344,7 @@ def _register_jobs() -> None:
     jobs.register("hardening", hardening.EVERY, hardening.run)         # (1.69.341) Abuse rules and key-only SSH on every exit server by the Doctor itself, a new server too: one step on one server per run, checked, put back if a check fails (key-only: with a ten-minute revert timer on the server)
     jobs.register("dnsenc", dnsenc.EVERY, dnsenc.run)                   # (1.69.346) DNS is encrypted on every exit server by the Doctor itself, a new server too, and it heals / takes out what fails: one server per run, checked, fail-open on the server (services/dnsenc.py)
     jobs.register("noipv6", noipv6.EVERY, noipv6.run)                   # (1.69.340) IPv6 is turned off on every exit server by the Doctor itself, a new server too: an address left on a foreign server that carries a node (or is new) -> the reviewed action, checked, put back if a check fails
+    jobs.register("tcpmem", tcpmem.EVERY, tcpmem.run)                   # (1.69.451) closed connections that fill the TCP memory of a server slow every connection: its limit is raised by the Doctor, no restart
     jobs.register("reserveports", reserveports.EVERY, reserveports.run)   # the ports xray and pg-node listen on are kept out of the kernel's pool for outgoing connections on every foreign server that has a PasarGuard node, so an xray restart cannot fail with "address already in use" (1.69.321, services/reserveports.py)
     jobs.register("chronic", chronic.EVERY, chronic.run)           # the chronic look (1.69.269): a tunnel cut eight times in a week - three of them in the last day - is moved to a steadier Iran server by the Doctor's own move (mode move), and told; a server with two chronic tunnels says so
     jobs.register("bandwidth", 60, bandwidth.run)               # the bandwidth of every tunnel: one light measurement per minute at most (two connections, 120 MB at most; through the door for BackPack / Paqet / Chisel), each tunnel about every 4 hours (1.69.226; was 90 minutes) and not at all while its own users carry 60 % of its usual level; a drop is looked at by the Doctor (services/bandwidth.py)
