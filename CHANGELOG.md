@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.444 - The Doctor measures what a route does to a new connection
+
+The owner, 2027-01-01: "دکترم آگاه کن از این چیزا ... برای تانل زدن به دردش میخوره، بفهمه چه محدودیتایی هستش الان" and "داده‌های خودمون بیشتر مهمه، از روی داده‌های خودمون اول بررسی کن". Measured that morning between our own servers: from some Iran servers a TCP connection that starts with random bytes stopped at the first packet while web and TLS openings went on; from others every new connection stopped after three exchanges; controls abroad-abroad and Iran-Iran passed everything.
+
+- `services/firstpacket.py` (new) and the scripts `first_listen` / `first_connect`: when the diagnosis looks at a tunnel that is not up, it also opens short connections between its two servers with three openings and keeps the verdict for the pair (6 hours).
+- `knowledge.plan_for`: on such a route the types that it would stop (TCP streams across the border; only the random-opening ones when web and TLS pass) are tried LAST. Nothing is removed, every type is still built and checked for data, and healthy tunnels are not touched.
+- the diagnosis lists what it saw.
+
+## 1.69.443 - The repair does not build a ping tunnel while ping is shut
+
+The owner, 2027-01-01 (the Azerbaijan tunnel, BackPack Direct xDi): "وقتی ping بین دو server بسته است، Doctor دیگر xDi را دوباره نسازد" - yes, fix it. Ping from its Iran server stopped passing while TCP still did; the smart repair restarted it, built the same xDi tunnel again, and after that failed built it once more as "the old tunnel", minutes lost on two builds that could not work.
+
+- `services/autopilot.py`: when the diagnosis finds 90 % or more of the pings between the two public addresses lost, a type that travels inside ping (`over_ping`: xDi) gets no "rebuild" or "relink" step, is left out of the candidate types, and is not "put back" after the other types failed (the tunnel stays in the list as down, as before). Other types and pairs where ping passes behave as before.
+
 ## 1.69.442 - An update keeps the panel open until the last seconds, and checks a copy first
 
 > به زبان ساده: موقع Update، panel دیگر از اول بسته نمی‌شود: تا وقتی کارهای نیمه‌کاره تمام شوند صفحه‌ها باز می‌مانند و refresh هم جواب می‌دهد. نسخه‌ی تازه اول در یک پوشه‌ی جدا چک می‌شود و فقط لحظه‌ی آخر جای نسخه‌ی قبلی می‌نشیند. tag بی‌فایده‌ی «Bad route» هم برداشته شد.

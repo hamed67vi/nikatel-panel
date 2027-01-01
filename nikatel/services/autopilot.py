@@ -41,6 +41,7 @@ from . import (
     build_other,
     builder,
     detect,
+    firstpacket,
     folders,
     freshlook,
     knowledge,
@@ -174,7 +175,31 @@ def scenario_of(d: dict) -> tuple[str, str]:
     return "", ""
 
 
-def ladder_for(cause: str, kind: str, level: str = "switch", ext_blocked: bool = False) -> list[str]:
+NO_PING = 90          # % of the pings between the two public addresses that are lost, in one direction or the other, from which nothing that travels inside ping can work
+
+
+def over_ping(kind: str) -> bool:
+    """The tunnel types that travel inside ping (ICMP echo): BackPack xDi, whoever dials."""
+    return str(kind or "").endswith(":xdi")
+
+
+def ping_dead(d: dict) -> bool:
+    """Pure: ping between the two public addresses does not pass (the measurement of the diagnosis; no measurement is not a verdict)."""
+    return any(v is not None and v >= NO_PING for v in (d.get("under_loss_i"), d.get("under_loss_f")))
+
+
+def _without_ping(aid: int, kinds: list[str], no_ping: bool) -> list[str]:
+    """The candidates of a repair without the types that ride ping, when ping does not pass."""
+    left = [k for k in kinds if over_ping(k)] if no_ping else []
+
+    if not left:
+        return kinds
+
+    _say(aid, f"Ping between the two servers does not pass: {', '.join(left)} (inside ping) left out.")
+    return [k for k in kinds if k not in left]
+
+
+def ladder_for(cause: str, kind: str, level: str = "switch", ext_blocked: bool = False, no_ping: bool = False) -> list[str]:
     """The steps that make sense, in order, limited by `level`. A tunnel that is cut climbs until SOMETHING connects: a restart, a rebuild, then another tunnel type - whichever connects, the type does not matter
     (the owner, 2026-10-16). `ext_blocked`: the port is cut in front of the Iran server itself (another tunnel type cannot help, only another Iran server)."""
     rank = LEVELS.index(level) if level in LEVELS else 0
@@ -211,6 +236,9 @@ def ladder_for(cause: str, kind: str, level: str = "switch", ext_blocked: bool =
             steps.append("switch")  # the foreign address is filtered from Iran: a tunnel the foreign server dials in (the connections that start in Iran are the ones that are cut), or another type, may still connect
 
         steps.append("move")        # the move goes through the failover: approval first, or automatic (Tunnels → DNS · IP switch)
+
+    if no_ping and over_ping(kind):          # (the owner, 2027-01-01: the Azerbaijan xDi tunnel was built twice more while ping between its servers was shut - it could never come up)
+        steps = [s for s in steps if s not in ("rebuild", "relink")]
 
     return steps
 
@@ -313,6 +341,10 @@ def diagnose(tunnel_id: int, max_age: int = 20) -> dict:
 
             scan_res = fs.result() if fs is not None else None
 
+            if di is not None and not get_settings().read_only:          # (1.69.444: what the route does to a NEW connection - after the pings, so the two do not disturb each other)
+                facts["first"] = firstpacket.measure(iran, foreign, info["foreign_host"], run_script)
+                knowledge.note_first(info["iran_id"], info["foreign_id"], facts["first"])
+
     facts["scenario"], facts["scenario_text"] = scenario_of(facts)
     facts["where"] = (scan_res or {}).get("where")
     facts["where_text"] = (scan_res or {}).get("text", "")
@@ -340,6 +372,9 @@ def diagnose(tunnel_id: int, max_age: int = 20) -> dict:
 
     if facts["scenario"]:
         findings.append({"ok": False, "text": facts["scenario_text"]})
+
+    if facts.get("first"):
+        findings.append({"ok": facts["first"] == firstpacket.OPEN, "text": "Iran → foreign: " + firstpacket.TEXT[facts["first"]]})
 
     if gre:
         findings.append({"ok": facts["gre_loss"] is not None and facts["gre_loss"] < 50, "text": linkmodels.NAMES.get(facts["link"], "GRE") + " link: " + ("no answer" if facts["gre_loss"] is None else f"{facts['gre_loss']}% loss over the inner addresses")})
@@ -384,7 +419,7 @@ def diagnose(tunnel_id: int, max_age: int = 20) -> dict:
     advice = ai.advise(json.dumps({"tunnel": info["name"], "type": kind, "cause": cause, "summary": why, "facts": {k: v for k, v in facts.items() if k != "last_error"}, "last_error": str(info["last_error"] or "")[:200]}, ensure_ascii=False)) if cause != "healthy" else None
 
     return {**info, "where": facts.get("where"), "scenario": facts["scenario"], "scenario_text": facts["scenario_text"], "kind": kind, "cause": cause, "summary": why, "findings": findings, "ai": (advice or {}).get("diagnosis", ""),
-            "ladder": ladder_for(cause, kind, "switch", facts["ext_blocked"]), "can_switch": cause in ("gre_blocked", "port_blocked", "unknown", "lossy_route", "units_down") or (cause == "route_cut" and not facts["ext_blocked"]),
+            "ladder": ladder_for(cause, kind, "switch", facts["ext_blocked"], ping_dead(facts)), "no_ping": ping_dead(facts), "can_switch": cause in ("gre_blocked", "port_blocked", "unknown", "lossy_route", "units_down") or (cause == "route_cut" and not facts["ext_blocked"]),
             "can_move": cause in ("route_cut", "server_unreachable", "lossy_route") or cause == "unknown", "ext_blocked": facts["ext_blocked"], "dial_i": facts.get("dial_i"), "dial_f": facts.get("dial_f")}
 
 
@@ -613,6 +648,9 @@ def _try_build(snap: dict, iran_id: int, foreign_id: int, kind: str, opts: dict 
         _remember_rebuild(snap, iran_id, foreign_id, only_if_gone=True)          # (the next version: every build of a story that removed the tunnel is covered, not only the first)
     except Exception:
         log.exception("the rebuild note of %s could not be written", snap.get("name"))
+
+    if snap.get("no_ping") and over_ping(kind) and (iran_id, foreign_id) == (snap.get("iran_id"), snap.get("foreign_id")):          # (measured for this pair only)
+        return False, [f"Stopped: ping between the two servers does not pass and {kind} travels inside ping - it is not built"]
 
     try:
         return _wait(_build_kind(snap, iran_id, foreign_id, kind, opts))
@@ -1294,7 +1332,12 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
             _say(aid, f"{snap['name']}: {fine}. The Doctor does not restart, rebuild or change a tunnel whose users are fine; it looks again when they are not.", done=finish, ok=True)
             return True
 
-    steps = ladder_for(d["cause"], d["kind"], level, d.get("ext_blocked", False))
+    snap["no_ping"] = bool(d.get("no_ping"))          # (`_try_build` reads it: also the old type is not "put back" as a ping tunnel while ping is shut)
+    steps = ladder_for(d["cause"], d["kind"], level, d.get("ext_blocked", False), snap["no_ping"])
+
+    if snap["no_ping"] and over_ping(d["kind"]):
+        _say(aid, f"{snap['name']}: ping between the two servers does not pass and {d['kind']} travels inside ping - it is not built again, only another type can help.")
+
     protected = is_protected(snap["record"])
 
     if protected:          # (1.69.271: a protected tunnel is repaired in place only - a candidate test beside it, a swap, a move, a rebuild would each end at "it is protected" after minutes of load on the pair)
@@ -1430,6 +1473,7 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
                 for note in notes:
                     _say(aid, note)
 
+                kinds = _without_ping(aid, kinds, snap["no_ping"])
                 results = _recommend_now(aid, snap["iran_id"], snap["foreign_id"], kinds)
                 best = choose_better(current, results)
 
@@ -1465,7 +1509,7 @@ def smart_fix(aid: int, tunnel_id: int, level: str, source: str = "manual", fini
                     _say(aid, note)
 
                 try:
-                    step_kind = _switch_cut(aid, snap, kinds)
+                    step_kind = _switch_cut(aid, snap, _without_ping(aid, kinds, snap["no_ping"]))
                 except ServerOff as e:          # (it said so and put the row back; the repair ends here)
                     stopped = str(e)
                     break

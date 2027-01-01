@@ -94,7 +94,7 @@ def test_a_repair_that_rebuilt_the_tunnel_goes_on_with_its_new_row(monkeypatch):
         return True, ["Plan: rb1", "Tunnel rb1 is ready."]
 
     monkeypatch.setattr(autopilot, "diagnose", lambda tid: {"cause": "units_down", "summary": "its services are stopped", "kind": "tcpmux", "state": "down", "where": None, "ext_blocked": False})
-    monkeypatch.setattr(autopilot, "ladder_for", lambda cause, kind, level="switch", ext_blocked=False: ["rebuild"])
+    monkeypatch.setattr(autopilot, "ladder_for", lambda cause, kind, level="switch", ext_blocked=False, no_ping=False: ["rebuild"])
     monkeypatch.setattr(autopilot, "_rebuild_safe", rebuild)
     monkeypatch.setattr(autopilot, "_holds", lambda aid, tunnel_id, seconds=25: held.append(tunnel_id) or True)
     monkeypatch.setattr(autopilot, "_say", lambda aid, line, done=None, ok=None: said.append(line))

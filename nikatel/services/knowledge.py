@@ -26,7 +26,7 @@ from ..config import get_settings
 from ..db import session
 from ..log import get_logger
 from ..models import Server, ServerSample, Tunnel, is_temp
-from . import linkmodels, overhead, testbudget
+from . import firstpacket, linkmodels, overhead, testbudget
 from . import settings as st
 from .events import emit
 from .userscore import has_speed, user_score
@@ -866,6 +866,20 @@ def pair(iran_id: int, foreign_id: int) -> dict:
     return copy.deepcopy(_pairs().get(pair_key(iran_id, foreign_id)) or {})
 
 
+def note_first(iran_id: int, foreign_id: int, found: str, now: int | None = None) -> None:
+    """Keep what `firstpacket.measure` saw on the route of a pair ("" = not measured: the older answer is kept)."""
+    if not found:
+        return
+
+    now = now or int(time.time())
+
+    with _LOCK:
+        d = _doc()
+        k = pair_key(iran_id, foreign_id)
+        d["pairs"][k] = {**dict(d["pairs"].get(k) or {}), "first": {"v": found, "at": now}}
+        st.put("knowledge", {"pairs": d["pairs"]})
+
+
 def record(iran_id: int, foreign_id: int, r: dict, measure: str, now: int | None = None) -> None:
     """Keep one result of a pair test (a row of a compare job). Every kind the panel can build is kept (1.69.125: the variants of the third tier of the survey are not in the standard list; they were thrown away here)."""
     from . import tunnel_test
@@ -1091,6 +1105,11 @@ def plan_for(iran_id: int, foreign_id: int, current: str, no_gre: bool, lossy: b
 
     if told:
         lines.append("Not tried, you told the Doctor not to (Reviewer lessons you approved): " + ", ".join(f"{k} (until {time.strftime('%Y-%m-%d', time.localtime(int(v['until'])))})" for k, v in sorted(told.items())) + ".")
+
+    kinds, said = firstpacket.reorder(kinds, firstpacket.fresh(p, now))          # (what the route does to a new connection, measured by the diagnosis)
+
+    if said:
+        lines.append(said)
 
     return kinds, lines
 

@@ -543,6 +543,59 @@ echo "PAQET_IN=$IN PAQET_OUT=$OUT"
     "tcp_probe": (r"""if timeout 4 bash -c "exec 3<>/dev/tcp/@HOST@/@PORT@" 2>/dev/null; then echo OPEN; else echo CLOSED; fi
 """, {"HOST": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,120}$", "PORT": r"^\d{1,5}$"}),
 
+    # services/firstpacket: a listener on PORT that answers every packet it receives and stops by itself after 40 s; its file is removed as it starts
+    "first_listen": (r"""command -v python3 >/dev/null 2>&1 || { echo NOPYTHON; exit 0; }
+F=/tmp/nikatel-first-@PORT@.py
+cat > $F <<'PY'
+import os,socket,sys,threading,time
+os.remove(sys.argv[0])
+s=socket.socket();s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind(("0.0.0.0",int(sys.argv[1])));s.listen(30);s.settimeout(2)
+def serve(c):
+    c.settimeout(15)
+    try:
+        while c.recv(4096): c.sendall(b"ok")
+    except Exception: pass
+    c.close()
+end=time.time()+40
+while time.time()<end:
+    try: c,_=s.accept()
+    except socket.timeout: continue
+    threading.Thread(target=serve,args=(c,),daemon=True).start()
+PY
+nohup timeout 45 python3 $F @PORT@ >/dev/null 2>&1 </dev/null &
+for i in 1 2 3 4 5 6; do sleep 0.5; ss -ltn 2>/dev/null | grep -q ':@PORT@ ' && { echo LISTENING; exit 0; }; done
+echo FAILED
+""", {"PORT": r"^\d{4,5}$"}),
+
+    # services/firstpacket: 3 connections per opening (web, TLS, random bytes), 10 exchanges each; prints how many exchanges every connection got ("x" = it did not connect)
+    "first_connect": (r"""command -v python3 >/dev/null 2>&1 || { echo NOPYTHON; exit 0; }
+timeout 40 python3 - <<'PY'
+import os,socket,ssl,threading,time
+def hello():
+    i,o=ssl.MemoryBIO(),ssl.MemoryBIO();t=ssl.create_default_context().wrap_bio(i,o,server_hostname="www.microsoft.com")
+    try: t.do_handshake()
+    except ssl.SSLWantReadError: pass
+    return o.read()
+first={"web":lambda:b"GET / HTTP/1.1\\r\\nHost: www.example.com\\r\\nUser-Agent: Mozilla/5.0\\r\\nAccept: */*\\r\\n\\r\\n","tls":hello,"random":lambda:os.urandom(220)}
+res={k:["x"]*3 for k in first}
+def one(k,j):
+    try: s=socket.create_connection(("@HOST@",@PORT@),timeout=6)
+    except Exception: return
+    s.settimeout(6);got=0
+    try:
+        for data in (first[k](),)+tuple(os.urandom(500) for _ in range(9)):
+            s.sendall(data)
+            if not s.recv(64): break
+            got+=1;time.sleep(0.25)
+    except Exception: pass
+    s.close();res[k][j]=got
+ts=[threading.Thread(target=one,args=(k,j)) for k in first for j in range(3)]
+for t in ts: t.start();time.sleep(0.15)
+for t in ts: t.join()
+print("RES "+" ".join("%s=%s"%(k,",".join(map(str,v))) for k,v in res.items()))
+PY
+""", {"HOST": r"^[A-Za-z0-9][A-Za-z0-9.\-]{0,120}$", "PORT": r"^\d{4,5}$"}),
+
     # 4 pings to a host (used from the Iran servers: is a foreign address reachable / filtered?)
     # the text of one Backhaul config file, base64 (the re-tune reads the real file, changes two lines and can put the original back). Read-only.
     "read_cfg": (r"""base64 -w0 '@PATH@'

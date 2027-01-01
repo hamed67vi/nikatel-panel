@@ -1,4 +1,6 @@
 """Smart repair: the diagnosis rules, the ladder, kind names, the API guards."""
+import pytest
+
 from nikatel.services import autopilot as ap
 from nikatel.services import tunnel_test as tt
 
@@ -35,6 +37,76 @@ def test_ladder_is_limited_by_the_level():
     assert ap.ladder_for("unknown", "tcpmux", "switch") == ["restart", "rebuild", "switch"] and ap.ladder_for("units_down", "tcpmux", "switch") == ["restart", "rebuild", "switch"]      # still cut after both: whichever type connects
     assert ap.ladder_for("lossy_route", "tcpmux", "switch") == ["switch", "move"] and ap.ladder_for("lossy_route", "tcpmux", "restart") == ["move"]      # a lossy tunnel is never cut for a relink
     assert ap.ladder_for("healthy", "tcpmux") == [] and ap.ladder_for("server_unreachable", "tcpmux") == []
+
+
+def test_a_ping_tunnel_is_not_built_again_while_ping_is_shut(monkeypatch):
+    # the case of 2027-01-01: ping from the Iran server was 100 % lost, TCP passed, and the xDi tunnel was built twice more
+    assert ap.ping_dead({"under_loss_i": 100, "under_loss_f": 0}) and ap.ping_dead({"under_loss_i": None, "under_loss_f": 95})
+    assert not ap.ping_dead({"under_loss_i": 40, "under_loss_f": None}) and not ap.ping_dead({})
+    assert ap.ladder_for("unknown", "bpd:xdi", "switch", no_ping=True) == ["restart", "switch"]
+    assert ap.ladder_for("units_down", "bp:xdi", "rebuild", no_ping=True) == ["restart"]
+    assert ap.ladder_for("unknown", "tcpmux", "switch", no_ping=True) == ["restart", "rebuild", "switch"]          # other types are not touched
+    assert ap.ladder_for("unknown", "bpd:xdi", "switch") == ["restart", "rebuild", "switch"]          # ping passes: as before
+
+    built: list[str] = []
+    monkeypatch.setattr(ap, "_remember_rebuild", lambda *a, **k: None)
+    monkeypatch.setattr(ap, "_build_kind", lambda snap, i, f, kind, opts: built.append(kind))
+    monkeypatch.setattr(ap, "_wait", lambda *a, **k: (True, ["built"]))
+    said: list[str] = []
+    monkeypatch.setattr(ap, "_say", lambda aid, text, **k: said.append(text))
+    snap = {"name": "a", "iran_id": 1, "foreign_id": 2, "no_ping": True}
+    ok, story = ap._try_build(snap, 1, 2, "bpd:xdi")
+    assert not ok and "inside ping" in story[-1] and built == []
+    assert ap._try_build(snap, 3, 2, "bpd:xdi")[0] and ap._try_build(snap, 1, 2, "tcpmux")[0]          # another Iran server, or another type
+    assert built == ["bpd:xdi", "tcpmux"]
+    assert ap._without_ping(1, ["tcpmux", "bpd:xdi", "bp:xdi"], True) == ["tcpmux"] and "bpd:xdi" in said[-1]
+    assert ap._without_ping(1, ["bpd:xdi"], False) == ["bpd:xdi"]
+
+
+def test_the_first_packet_measurement_orders_the_types(client, monkeypatch):
+    # the real answers of 2027-01-01
+    from nikatel.services import firstpacket as fp
+    from nikatel.services import knowledge
+
+    assert fp.verdict("RES web=10,10,8 tls=10,10,10 random=0,0,0") == "random_cut"
+    assert fp.verdict("RES web=3,3,3 tls=3,3,3 random=3,3,3") == "freeze"
+    assert fp.verdict("RES web=10,10,10 tls=10,10,10 random=10,10,10") == "open"
+    assert fp.verdict("RES web=x,x,x tls=x,x,x random=x,x,x") == "" and fp.verdict("NOPYTHON") == ""
+    kinds = ["bp:tcp", "tcpmux", "bp:wss", "chisel", "ipsec:tcp", "bpd:udp"]
+    assert fp.reorder(kinds, "freeze")[0] == ["tcpmux", "ipsec:tcp", "bpd:udp", "bp:tcp", "bp:wss", "chisel"]
+    assert fp.reorder(kinds, "random_cut")[0] == ["tcpmux", "bp:wss", "chisel", "ipsec:tcp", "bpd:udp", "bp:tcp"]
+    assert fp.reorder(kinds, "open") == (kinds, "") and fp.reorder(kinds, "")[0] == kinds
+    assert fp.fresh({"first": {"v": "freeze", "at": 1000}}, 1000 + fp.FRESH) == "freeze" and fp.fresh({"first": {"v": "freeze", "at": 1000}}, 1001 + fp.FRESH) == ""
+
+    calls = []
+    answers = {"first_listen": "LISTENING", "first_connect": "RES web=3,3,3 tls=3,3,3 random=3,3,3"}
+    assert fp.measure("near", "far", "192.0.2.5", lambda node, name, params=None, timeout=0: calls.append((node, name)) or answers[name]) == "freeze"
+    assert calls == [("far", "first_listen"), ("near", "first_connect")]
+
+    before = knowledge.plan_for(11, 12, "tcpmux", False, False)[0]
+    knowledge.note_first(11, 12, "freeze")
+    after, lines = knowledge.plan_for(11, 12, "tcpmux", False, False)
+    assert sorted(after) == sorted(before) and any("are tried last" in x for x in lines)
+    stream = [i for i, k in enumerate(after) if fp._stream(k)]
+    assert stream and stream == list(range(len(after) - len(stream), len(after)))
+
+
+def test_the_first_packet_scripts_are_complete():
+    import subprocess
+
+    from nikatel.ssh import _script_text
+
+    listen = _script_text("first_listen", {"PORT": "23456"})
+    connect = _script_text("first_connect", {"HOST": "192.0.2.5", "PORT": "23456"})
+    assert "@" not in listen and '("192.0.2.5",23456)' in connect
+
+    for script in (listen, connect):
+        body = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        compile(body, "remote", "exec")
+        assert subprocess.run(["bash", "-n"], check=False, input=script, text=True, capture_output=True).returncode == 0
+
+    with pytest.raises(ValueError):
+        _script_text("first_connect", {"HOST": "a;b", "PORT": "23456"})
 
 
 def test_ranking_keeps_only_working_types():
