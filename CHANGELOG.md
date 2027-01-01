@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.69.442 - An update keeps the panel open until the last seconds, and checks a copy first
+
+> به زبان ساده: موقع Update، panel دیگر از اول بسته نمی‌شود: تا وقتی کارهای نیمه‌کاره تمام شوند صفحه‌ها باز می‌مانند و refresh هم جواب می‌دهد. نسخه‌ی تازه اول در یک پوشه‌ی جدا چک می‌شود و فقط لحظه‌ی آخر جای نسخه‌ی قبلی می‌نشیند. tag بی‌فایده‌ی «Bad route» هم برداشته شد.
+> In short: the jobs end before the web server closes its door (`main._server`); `updater.stage` + `LIVE` / `take` in `deploy.sh`; one run at a time; libraries only from `requirements.lock`; «Bad route» is gone.
+
+The owner, 2027-01-01: "check that nothing can go wrong in security while the panel updates; when I refresh until the end of the update, show the panel; and make the update faster."
+
+What was measured: of the 54 s of his last update the checks took 8 s, the start 5 s, and 40 s went into waiting for the running jobs - with the door of the panel already closed (HTTP 502).
+
+- **The door stays open.** At a stop the jobs end first while every page is still served; a request that changes something is refused for those seconds (503, nothing half done). Then the restart: about five seconds.
+- **Shorter.** Jobs that only measure (`cut=True`: netwatch, quality, wiremeter, freesignals, directlook) are not waited for, the time to end is given once and not twice, the health check asks twice a second.
+- **Nothing unchecked runs.** The new version is laid out in a folder of its own, checked there, and the running files move to exactly the commit that was checked, right before the restart. Until now the files were
+  replaced first: a page loaded meanwhile got the new files from the old panel, and a reboot in the middle started a version nobody had checked. A version whose history does not continue the running one is refused.
+- **One run at a time.** A wait for a node or for the Doctor that was longer than seven minutes looked like a dead run, and the button could start a second update over the first. The wait keeps its step fresh, and a lock stops a second run.
+- **Libraries** are installed at the versions of `requirements.lock`, without the tools of the tests: never whatever is newest that day.
+- The page says calmly that the panel is starting again, without the red box and the raw error.
+- «Bad route» is gone (tag, sentence, Log lines, measurement): it came from pings that some servers do not answer; the tunnels of every server that wore it lost 0 %.
+- The first update TO this version still stops the old way; the ones after it do not.
+
+Behind a reverse proxy the last seconds can be hidden too: `docs/operations.md`.
+
 ## 1.69.441 - A tunnel whose own link is silent is cut, not "up"
 
 > به زبان ساده: بعضی tunnelها از داخل می‌مردند ولی panel آن‌ها را وصل نشان می‌داد، پس دکتر سراغشان نمی‌رفت. حالا در کمتر از یک دقیقه قطع حساب می‌شوند و دکتر درستشان می‌کند.

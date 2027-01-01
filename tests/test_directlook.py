@@ -288,7 +288,7 @@ def test_the_api_shows_the_last_look_and_takes_the_switch(client, monkeypatch, w
 
 def test_the_job_is_registered_and_the_real_file_is_named():
     root = Path(__file__).resolve().parents[1] / "nikatel"
-    assert 'jobs.register("directlook", directlook.EVERY, directlook.run)' in (root / "main.py").read_text(encoding="utf-8")
+    assert 'jobs.register("directlook", directlook.EVERY, directlook.run, cut=True)' in (root / "main.py").read_text(encoding="utf-8")
     text = (root / "services" / "settings.py").read_text(encoding="utf-8")
     assert '"directlook": {"on": True, "every": 21600, "sni": "cdn.jsdelivr.net", "path": "/npm/three@0.160.0/build/three.module.js", "size": 1272972, "seen": {}}' in text
 

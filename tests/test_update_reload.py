@@ -31,6 +31,7 @@ def test_the_update_unit_is_told_where_the_state_is(monkeypatch, tmp_path):
     monkeypatch.setattr(updater, "LOG_FILE", tmp_path / "update.log")
     monkeypatch.setattr(updater, "STATE_DIR", tmp_path)
     monkeypatch.setattr(updater, "_tree_version", lambda: "9.9.9")
+    monkeypatch.setattr(updater, "stage", lambda: "")
 
     class Done:
         returncode, stdout, stderr = 0, "", ""

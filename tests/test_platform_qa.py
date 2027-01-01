@@ -307,6 +307,8 @@ def test_two_presses_of_update_at_one_moment_start_one_run(tmp_path, monkeypatch
     (src / "nikatel").mkdir(parents=True)
     (src / "nikatel" / "__init__.py").write_text(f'__version__ = "{__version__}"\n')
     monkeypatch.setattr(updater, "SRC", src)
+    monkeypatch.setattr(updater, "STAGE", src)
+    monkeypatch.setattr(updater, "stage", lambda: "")
     units = []
 
     def fake_run(cmd, **kw):

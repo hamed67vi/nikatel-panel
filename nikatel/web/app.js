@@ -316,7 +316,6 @@ function srvDiagnose(s, tl) {
     const tDown = tl.filter(t => (t.iran_name === s.name || t.foreign_name === s.name) && t.state !== "up");      // a GRE ping can be dropped on a route while the data passes: it is a fault only when a tunnel of this server is not up
     if (x.gre && x.gre.links && !x.gre.ok && tDown.length) { add("bad", `A GRE link of this server does not answer and ${tDown.length === 1 ? "its tunnel " + tDown[0].name + " is" : tDown.length + " of its tunnels are"} not up.`); step("⇄ Test GRE links", `docOpen(${s.id})`); }
     const flt = x.iran_filter; if (flt && ((x.direct || {}).names || []).length && ["filtered", "blocked"].includes(flt.level)) { add("bad", "This address is filtered from Iran: users cannot reach it."); step("🛰 See the details", `docOpen(${s.id})`); }
-    const rch = (x.reach_ir || {}).level || ""; if (rch === "bad") add("warn", "Its route from Iran is bad: most Iran servers lose packets to it.");
   }
   if (finds.length) step("🖥 Open the server", `docOpen(${s.id})`);
   return {s, finds, steps, bad: finds.some(i => i.lvl === "bad")};
@@ -498,7 +497,10 @@ const staleGuard = () => {      // a page or tab was opened: the old one stays (
   clearTimeout(staleT); const seq = navSeq, pg0 = $("#page"), first = pg0 && pg0.firstElementChild;
   staleT = setTimeout(() => { const pg = $("#page"); if (seq !== navSeq || !pg || !first || pg.firstElementChild !== first || pg.querySelector(".loading")) return; pg.classList.remove("busy"); pg.style.minHeight = ""; pg.innerHTML = loadingBox(state.page); }, 900);
 };
-const errorBox = (msg, transient) => `<div class="page-err"><b>${transient ? "The panel does not answer right now" : "This page could not be loaded"}</b><span>${esc(msg)}</span><small class="mut">${transient ? "It is probably restarting after an update; trying again by itself…" : ""}</small><button class="sm" onclick="retries=0;refresh()">Try again</button></div>`;
+/* transient: the panel is starting again (the end of an update) - a quiet box without the raw error, which stays in its tooltip, and no red message (1.69.442) */
+const errorBox = (msg, transient) => transient
+  ? `<div class="page-err page-wait" title="${esc(msg)}"><b>The panel is starting again</b><small class="mut">It takes a few seconds, for example at the end of an update. This page opens by itself.</small><button class="sm" onclick="retries=0;refresh()">Try again</button></div>`
+  : `<div class="page-err"><b>This page could not be loaded</b><span>${esc(msg)}</span><button class="sm" onclick="retries=0;refresh()">Try again</button></div>`;
 /* every tab, sub-tab and range switch of the panel: the content that follows comes in softly (see .soft-in, and the animation of a tab panel in app.css) instead of jumping */
 document.addEventListener("click", e => { if (e.target.closest && e.target.closest(".tabs button, #subnav button, .set-tabs button, .tf-tabs button, .srv-tabs button, .act-cats button, .ap-ttabs button")) state.softSwap = true; }, true);
 async function refresh(quiet) {      // one draw at a time for the page and tab that are open: a second call while that draw runs (the ticker, the Lab's busy timer, a window that closed) asks for ONE more draw after it, with the newest state - never two at once, never out of order (review 2026-10-16)
@@ -543,8 +545,8 @@ async function refreshNow() {
     const transient = /HTTP 50\d|Failed to fetch|NetworkError|Load failed|network|did not answer/i.test(e.message);
     const pg = $("#page");
     if (pg && (!pg.childElementCount || pg.querySelector(".loading, .page-err") || wasBusy)) pg.innerHTML = errorBox(e.message, transient);   // nothing of this page is on screen yet: say so instead of leaving the old page
-    toast("✕ " + e.message, "bad");
-    if (transient) { clearTimeout(retryT); retryT = setTimeout(() => { if (seq === navSeq) refresh(); }, Math.min(8000, 1500 * 2 ** Math.min(retries++, 3))); }
+    if (transient) toast("The panel is starting again…"); else toast("✕ " + e.message, "bad");
+    if (transient) { clearTimeout(retryT); retryT = setTimeout(() => { if (seq === navSeq) refresh(); }, Math.min(8000, 1500 * 1.5 ** Math.min(retries++, 5))); }
   }
 }
 let lastTick = Date.now();

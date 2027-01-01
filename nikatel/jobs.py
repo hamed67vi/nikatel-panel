@@ -23,17 +23,20 @@ class _Spec:
     fn: Callable[[], None]
     thread: threading.Thread | None = None
     wake: threading.Event | None = None
+    cut: bool = False          # a stop does not wait for a run of it (see `register`)
 
 
 _SPECS: dict[str, _Spec] = {}
 _STOP = threading.Event()
+_DRAINED = threading.Event()          # the jobs were already given their time to end (main._Server): the shutdown that follows does not wait for them again
 FAIL_AFTER = 300             # (1.69.426) a job that has failed at EVERY run for this long is said in the Log, once, and again every FAIL_AGAIN
 FAIL_AGAIN = 6 * 3600
 _FAILING: dict[str, dict] = {}          # job -> {"since", "n", "told"}: the failures in a row
 
 
-def register(name: str, interval: int, fn: Callable[[], None]) -> None:
-    _SPECS[name] = _Spec(name, interval, fn)
+def register(name: str, interval: int, fn: Callable[[], None], cut: bool = False) -> None:
+    """`cut`: the job only MEASURES (it changes nothing on a server), so a stop of the panel does not wait for its run: the next run measures again (1.69.442: such a run held an update for up to 40 s)."""
+    _SPECS[name] = _Spec(name, interval, fn, cut=cut)
 
 
 def run_once(name: str) -> None:
@@ -167,6 +170,8 @@ def ensure_alive() -> list[str]:
 
 
 def start_all() -> None:
+    _DRAINED.clear()
+
     with session() as db:
         for gone in [j for j in db.scalars(select(Job)) if j.name not in _SPECS]:       # a job that was merged or switched off must not stay in the list as stale
             db.delete(gone)
@@ -177,7 +182,7 @@ def start_all() -> None:
             if job is None:
                 db.add(Job(name=spec.name, interval=spec.interval))
             else:
-                if job.running:          # it was in the middle of a run when the panel went down: that run never ended, and the log says so
+                if job.running and not spec.cut:          # it was in the middle of a run when the panel went down: that run never ended, and the log says so
                     from .services.events import emit
 
                     emit(db, "warn", "jobs", f"Job {spec.name} was cut off by a restart in the middle of its run", spec.name, outcome="incomplete", detail=f"The run started at {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(job.last_start or 0))}.", actor="panel", op=f"job:{spec.name}")
@@ -214,6 +219,11 @@ def stop_all(wait_seconds: float = 40) -> None:
     checks (the systemd unit uses KillMode=mixed so the ssh children live until the process exits)."""
     _STOP.set()
 
+    if _DRAINED.is_set():
+        return
+
+    _DRAINED.set()
+
     for spec in _SPECS.values():
         if spec.wake is not None:
             spec.wake.set()
@@ -221,10 +231,10 @@ def stop_all(wait_seconds: float = 40) -> None:
     deadline = time.time() + wait_seconds
 
     for spec in _SPECS.values():
-        if spec.thread is not None and spec.thread.is_alive():
+        if spec.thread is not None and not spec.cut and spec.thread.is_alive():
             spec.thread.join(max(0.0, deadline - time.time()))
 
-    still = [s.name for s in _SPECS.values() if s.thread is not None and s.thread.is_alive()]
+    still = [s.name for s in _SPECS.values() if s.thread is not None and not s.cut and s.thread.is_alive()]
 
     if still:
         log.warning("jobs still running at shutdown: %s", ", ".join(still))

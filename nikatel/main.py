@@ -312,16 +312,16 @@ def _register_jobs() -> None:
     jobs.register("lanes", 10, lanes.run)                       # the lanes (services/lanes.py): a tunnel that is nearly full shares its NEW connections with its warm standby (a NAT rule on the Iran server; nobody is cut); OFF until the owner switches it on, nothing happens while no tunnel has a standby
     jobs.register("trident", 5, trident.run)                        # the Trident (services/trident.py): a marked tunnel and its strands (tunnels of other kinds between the same two servers) share the users' NEW connections by live quality - one NAT chain on the Iran server, replaced in one transaction; OFF until the owner marks a tunnel, nothing happens while none is marked
     jobs.register("weather", 60, weather.run)                   # the weather of the routes (services/weather.py): what each family of carriers does on each route now, from the fleet, the probes and the builds - the Trident's weights and choices read it; a light probe of one Trident pair every ten minutes while calm
-    jobs.register("netwatch", 300, netwatch.probe_all)
+    jobs.register("netwatch", 300, netwatch.probe_all, cut=True)
     jobs.register("cpu-balance", 600, balance.run)              # a busy server whose network work sits on one core gets RPS (the Doctor does it by itself; no tunnel is touched)
     jobs.register("underuse", 1800, underuse.run)               # a server that carries little is looked at: its own network may be the reason; what the kernel settings can fix is fixed
-    jobs.register("quality", 1800, besttoday.refresh)           # the latency, jitter and loss of every tunnel are measured again every half hour (read-only, PINGS ONLY since 1.69.226 - no data moved; the speed is the bandwidth job's): the ranking of the best tunnels of the day uses them
+    jobs.register("quality", 1800, besttoday.refresh, cut=True)           # the latency, jitter and loss of every tunnel are measured again every half hour (read-only, PINGS ONLY since 1.69.226 - no data moved; the speed is the bandwidth job's): the ranking of the best tunnels of the day uses them
     jobs.register("userq", 300, userq.run)                      # what the USERS get through every tunnel: the probe's tests of the configs that ride it, each against its own week; the grade of the tunnel, a look by the Doctor when it falls (services/userq.py)
     jobs.register("pathprobe", pathprobe.EVERY, pathprobe.run)   # the LAYERED look (1.69.290): the node from abroad, the tunnel on its Iran server itself, the Iran network to it - light, in parallel, a verdict per tunnel, a restart of a tunnel that resets new connections, a small tag on a foreign server whose node does not answer (services/pathprobe.py)
     jobs.register("comeback", 60, comeback.run)                 # a cut tunnel that was swapped to an emergency type: its old type is tested again with growing waits (5, 10, 20 ... min) and the tunnel goes back when it is clearly better (services/comeback.py)
     jobs.register("reachscout", reachscout.EVERY, reachscout.run)          # (1.69.331) a foreign server that is filtered in Iran: which OTHER Iran servers reach it (ping, then TCP handshakes), and the tunnel types surveyed between them on quiet servers - before its Iran server fails (services/reachscout.py)
     jobs.register("knowledge", 600, knowledge.run)            # what the Doctor KNOWS about every pair of servers: the night survey of the tunnel types, one pair at a time, when nothing else needs the servers (services/knowledge.py)
-    jobs.register("wiremeter", wiremeter.EVERY, wiremeter.run)    # what every tunnel costs on the wire against what its users move: three light reads of an Iran server every 10 minutes, nothing is changed (1.69.266)
+    jobs.register("wiremeter", wiremeter.EVERY, wiremeter.run, cut=True)    # what every tunnel costs on the wire against what its users move: three light reads of an Iran server every 10 minutes, nothing is changed (1.69.266)
     jobs.register("duel", duel.EVERY, duel.run)                    # the duel (1.69.268): a tunnel and its warm standby tested one after the other, round after round; a standby that is clearly faster in every round becomes the tunnel's type, by the Doctor's own no-cut change and its rails
     jobs.register("movefinish", 60, failover.resume_finish)       # the end of a move that a restart of the panel cut short (wait for the users, remove the old tunnel, give the new one its name) is finished (the next version, services/failover.py)
     jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
@@ -334,7 +334,7 @@ def _register_jobs() -> None:
     jobs.register("farstandby", farstandby.EVERY, farstandby.run)             # (1.69.375) the far standby of every tunnel: a second tunnel from ANOTHER Iran server, kept idle; a tunnel that is cut hands its users to it inside Iran (the detour's rules), and they go back when it has held
     jobs.register("twin", twin.EVERY, twin.run)                           # (1.69.392) a foreign server that is OFF: the users of its tunnels are carried on inside Iran to a tunnel of the other server of the same location (the detour's rules), and go back when their own tunnel has held
     jobs.register("standin", standin.EVERY, standin.run)                    # (1.69.418) a foreign server that is OFF or FILTERED in Iran: the names its direct configs dial are pointed at another server of the same core until it is fine again, and its card says so
-    jobs.register("directlook", directlook.EVERY, directlook.run)            # (1.69.419) is the ADDRESS of every foreign server good from every Iranian network? each Iran server pulls a small file through the server's REALITY port, as the user of a direct config does; a fault twice in a row is a tag on the card
+    jobs.register("directlook", directlook.EVERY, directlook.run, cut=True)            # (1.69.419) is the ADDRESS of every foreign server good from every Iranian network? each Iran server pulls a small file through the server's REALITY port, as the user of a direct config does; a fault twice in a row is a tag on the card
     jobs.register("watch", watch.EVERY, watch.run)                        # (1.69.398) the watchdog on the Iran servers the owner chose: their list is kept up to date, their state is read, a takeover they made is adopted
     jobs.register("detour", detour.EVERY, detour.run)                     # (1.69.353) the detours of the Iran servers that are cut from abroad: a port goes back to the server's own tunnel when that carries again, a port that leads nowhere is let go, rules a reboot took away are put again
     jobs.register("replace", replace.EVERY, replace.run)                    # (1.69.355) the replacement of a server that a restart of the panel cut short goes on; a new node gets the old name back at night
@@ -345,7 +345,7 @@ def _register_jobs() -> None:
     jobs.register("reserveports", reserveports.EVERY, reserveports.run)   # the ports xray and pg-node listen on are kept out of the kernel's pool for outgoing connections on every foreign server that has a PasarGuard node, so an xray restart cannot fail with "address already in use" (1.69.321, services/reserveports.py)
     jobs.register("chronic", chronic.EVERY, chronic.run)           # the chronic look (1.69.269): a tunnel cut eight times in a week - three of them in the last day - is moved to a steadier Iran server by the Doctor's own move (mode move), and told; a server with two chronic tunnels says so
     jobs.register("bandwidth", 60, bandwidth.run)               # the bandwidth of every tunnel: one light measurement per minute at most (two connections, 120 MB at most; through the door for BackPack / Paqet / Chisel), each tunnel about every 4 hours (1.69.226; was 90 minutes) and not at all while its own users carry 60 % of its usual level; a drop is looked at by the Doctor (services/bandwidth.py)
-    jobs.register("freesignals", freesignals.EVERY, freesignals.run)     # the free quality signals (1.69.281): the TCP of the tunnels themselves (what the kernel resent) and the users against the same hour of the last days - no byte is sent; a bad one asks the bandwidth job for a speed test (services/freesignals.py)
+    jobs.register("freesignals", freesignals.EVERY, freesignals.run, cut=True)     # the free quality signals (1.69.281): the TCP of the tunnels themselves (what the kernel resent) and the users against the same hour of the last days - no byte is sent; a bad one asks the bandwidth job for a speed test (services/freesignals.py)
     jobs.register("temp-purge", 600, tunnel_test.purge_stale)
     jobs.register("housekeeping", 6 * 3600, housekeeping.run)   # old events and finished repair stories go; the write-ahead log is folded back
     jobs.register("engine-cache", 6 * 3600, _engine_cache)      # the tunnel cores the panel's cache lacks are downloaded (verified), so a server added later gets them at once (the owner, 2026-10-16: "they must install by themselves"); nothing is changed on any server
@@ -483,6 +483,7 @@ def create_app(run_jobs: bool = True) -> FastAPI:
     # (FastAPI's other two documentation pages - /redoc and /docs/oauth2-redirect - are switched off: they were answered to everyone, signed in or not, and nothing links to them)
     app = FastAPI(title="Nikatel panel", version=__version__, lifespan=_lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None, swagger_ui_oauth2_redirect_url=None)
     app.state.run_jobs = run_jobs
+    app.state.draining = False
     app.add_middleware(_BodyLimit)
     app.include_router(api_router)
     app.include_router(sub_api.router)                 # /sub/<token>: outside /api, public, signed
@@ -532,6 +533,10 @@ def create_app(run_jobs: bool = True) -> FastAPI:
 
             if declared.isdigit() and int(declared) > (backup.MAX_RESTORE + 1_000_000 if p == "/api/backup/restore-upload" else MAX_BODY):      # refused before one byte is read into memory
                 return error_json(413, "the request is too big", headers={"X-Request-Id": rid})
+
+            if app.state.draining and request.method in MUTATING and p.startswith("/api/") and not p.startswith("/api/auth/"):
+                # the panel is about to restart (_Server): pages are still shown, but nothing new is begun that the restart would cut in the middle
+                return error_json(503, "The panel restarts in a few seconds (an update): nothing was changed - try again in a moment", headers={"X-Request-Id": rid, "Retry-After": "10"})
 
             if p in ("/api/docs", "/api/openapi.json") and not auth.session_user(request):   # the API description is for the signed-in operator only
                 return error_json(401, "not logged in", headers={"X-Request-Id": rid})
@@ -708,6 +713,35 @@ def create_app(run_jobs: bool = True) -> FastAPI:
     return app
 
 
+def _server(config, app: FastAPI):
+    """The web server, with a stop that keeps the pages open (1.69.442; the owner, 2027-01-01: "when I refresh until the end of the update, show the panel"). Uvicorn closes its door at the first SIGTERM and only then
+    ends the application, which gives the running jobs up to 40 s: the panel answered 502 all that time. Here the jobs end FIRST, in a thread, while every page is still served (`app.state.draining`: a request
+    that changes something is refused meanwhile); the door closes after them, so what is left without an answer is the few seconds of the start. A second signal stops at once, as before."""
+    import signal
+    import threading
+
+    import uvicorn
+
+    class _Server(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            if sig != signal.SIGTERM or app.state.draining:
+                super().handle_exit(sig, frame)
+                return
+
+            app.state.draining = True
+            threading.Thread(target=self._drain, args=(sig, frame), name="drain", daemon=True).start()
+
+        def _drain(self, sig, frame) -> None:
+            try:
+                jobs.stop_all()
+            except Exception:
+                log.exception("the jobs could not be stopped")
+            finally:
+                super().handle_exit(sig, frame)
+
+    return _Server(config)
+
+
 def cli(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="nikatel")
     sub = p.add_subparsers(dest="cmd")
@@ -805,8 +839,10 @@ def cli(argv: list[str] | None = None) -> int:
     if not s.demo and s.tls_cert and s.tls_key and s.tls_cert.exists() and s.tls_key.exists():      # the demo is plain HTTP (a self-signed certificate would only scare the people who look)
         kw = {"ssl_certfile": str(s.tls_cert), "ssl_keyfile": str(s.tls_key)}
 
-    uvicorn.run(create_app(), host=s.listen_host, port=s.listen_port, log_config=None, access_log=False, timeout_graceful_shutdown=4, server_header=False, **kw)      # a restart waits 4 s for open connections, not 16 s of 502s
-    return 0
+    app = create_app()
+    server = _server(uvicorn.Config(app, host=s.listen_host, port=s.listen_port, log_config=None, access_log=False, timeout_graceful_shutdown=4, server_header=False, **kw), app)      # a restart waits 4 s for open connections, not 16 s of 502s
+    server.run()
+    return 0 if server.started else 3
 
 
 if __name__ == "__main__":

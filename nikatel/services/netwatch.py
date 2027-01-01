@@ -189,23 +189,6 @@ def probe_one(item) -> dict:
             "foreign_raw": {h: (res.get(h) or {}).get("loss") for h in targets.get("foreign", [])}}
 
 
-REACH_WINDOW = 900       # seconds of samples a foreign server's "route from Iran" verdict is made of
-REACH_KEEP = 8
-
-
-def reach_level(samples: list[dict], now: int) -> dict:
-    """Pure: the route from Iran toward ONE foreign server, out of the pings several Iran servers sent it lately ([{iran, loss, at}]). "bad" when at least two
-    Iran servers looked in the window and most of them lose TARGET_BAD % or more - one lossy Iran server is that server's own trouble, not the foreign one's."""
-    fresh = [s for s in samples if s.get("loss") is not None and now - int(s.get("at", 0)) <= REACH_WINDOW]
-    bad = [s for s in fresh if s["loss"] >= TARGET_BAD]
-
-    if not fresh:
-        return {"level": "unknown", "bad": 0, "total": 0}
-
-    level = "bad" if len(fresh) >= 2 and len(bad) / len(fresh) > 0.5 else "weak" if max(s["loss"] for s in fresh) >= 8 else "ok"
-    return {"level": level, "bad": len(bad), "total": len(fresh), "worst": max(s["loss"] for s in fresh), "from": sorted({s["iran"] for s in bad})}
-
-
 def _store_result(r: dict, now: int) -> None:
     """Keep one look at an Iran server's network in its data (two looks in a row agree before a change is shown; a cut is told at once) and tell the events about a confirmed change."""
     with session() as db:
@@ -266,33 +249,6 @@ def probe_all() -> None:
             continue
 
         _store_result(r, now)
-
-    # the other way round: how every foreign server is reached FROM Iran (the pings the Iran servers just sent it), so a foreign server with a bad route is named as the problem
-    by_host: dict[str, list[dict]] = {}
-
-    for r in results:
-        for host, loss in (r.get("foreign_raw") or {}).items():
-            by_host.setdefault(host, []).append({"iran": r["name"], "loss": loss, "at": now})
-
-    for sid, name, host, _role, _node in foreign:
-        with session() as db:
-            s = db.get(Server, sid)
-
-            if s is None:
-                continue
-
-            extra = dict(s.extra or {})
-            prev = dict(extra.get("reach_ir") or {})
-            samples = ([x for x in prev.get("samples", []) if now - int(x.get("at", 0)) <= REACH_WINDOW] + by_host.get(host, []))[-REACH_KEEP:]
-            verdict = reach_level(samples, now)
-            extra["reach_ir"] = {"at": now, "samples": samples, **verdict}
-            s.extra = extra
-            was, is_ = prev.get("level", "ok"), verdict["level"]
-
-            if is_ == "bad" and was != "bad":
-                emit(db, "warn", "servers", f"Foreign server {name}: the route from Iran is bad - {verdict['bad']} of {verdict['total']} Iran servers lose {TARGET_BAD:g} % or more of their packets toward it (worst {verdict['worst']} %). The tunnels on it suffer; the fault is this server or its provider.", name)
-            elif was == "bad" and is_ in ("ok", "weak"):
-                emit(db, "ok", "servers", f"Foreign server {name}: the route from Iran is fine again.", name)
 
 
 def report() -> dict:

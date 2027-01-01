@@ -5,7 +5,9 @@
              percentage creeps by the clock of the SERVER, so every page, every tab and every refresh shows the same number, and the restart of the panel in the middle of the run loses nothing.
   status     the answer of GET /api/system/update: what runs, what GitHub has (one `ls-remote`, kept for 30 s) and - first of all - whether a run goes: then it is "updating", never "up to date" and never "a new version
              is available" (the page asks only the progress, a file, while it runs).
-  start      downloads the new version (git pull), writes the first step and starts deploy.sh in its own unit, so the panel can restart under it.
+  start      downloads the new version (git fetch: the files of the running panel are NOT touched), lays it out in a folder of its own (`stage`), writes the first step and starts the deploy.sh of the new version in
+             its own unit. That script checks the copy and moves the running panel to exactly the commit it checked, only at the moment of the restart (1.69.442: until then a page that was loaded during the update
+             got the new files from the old panel, and a reboot in the middle started a version nobody had checked).
 
 The pure helpers (`percent_of`, `progress`, `version_key`) carry the decisions and are tested."""
 from __future__ import annotations
@@ -15,6 +17,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 import time
@@ -29,6 +32,7 @@ STATE_DIR = get_settings().data_dir.parent          # next to the data directory
                                                     # progress and the log of the LIVE panel (2026-10-20: a robustness run called the update route and the live About page said "the last update did not finish")
 PROGRESS_FILE = STATE_DIR / "update-progress.json"
 LOG_FILE = STATE_DIR / "update.log"
+STAGE = STATE_DIR / "update-stage"          # the new version while it is checked (root only, like the whole directory)
 SRC = Path(__file__).resolve().parent.parent.parent
 STALE_AFTER = 420            # seconds a step may stay the last one written: a restart waits up to 60 s and the health check 90 s, and every step writes its own time
 REMOTE_KEEP = 30             # seconds the answer of GitHub is kept
@@ -196,20 +200,20 @@ def status() -> dict:
 _NET_FAULT = re.compile(r"permission denied|could not read from remote|connection (?:timed out|refused|reset|closed)|could not resolve|unable to access|hung up|repository exists|timed out", re.IGNORECASE)
 
 
-def _pull(target: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(SRC), "pull", "-q", "--ff-only", target, "main"], check=False, capture_output=True, text=True, timeout=90, env=_env())
+def _fetch(target: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(SRC), "fetch", "-q", target, "main"], check=False, capture_output=True, text=True, timeout=90, env=_env())
 
 
 def download() -> subprocess.CompletedProcess:
-    """git pull of the new version. An origin written as an SSH address is pulled over https first (see `https_of`); when that fails the way a connection fails (not a real conflict) the origin itself is tried, and when
+    """git fetch of the new version. An origin written as an SSH address is read over https first (see `https_of`); when that fails the way a connection fails (not a real conflict) the origin itself is tried, and when
     both fail the answer of the origin is the one told."""
     alt = https_of(_origin_url())
-    first = _pull(alt or "origin")
+    first = _fetch(alt or "origin")
 
     if first.returncode == 0 or not alt or not _NET_FAULT.search(f"{first.stderr or ''}\n{first.stdout or ''}"):
         return first
 
-    second = _pull("origin")
+    second = _fetch("origin")
     return second
 
 
@@ -218,10 +222,29 @@ def _failed(rec: dict, why: str) -> dict:
     return {"ok": False, "error": why, "code": "upstream_failed"}
 
 
+def stage() -> str:
+    """Lay the downloaded commit out in STAGE, a folder of its own; returns "" or what went wrong. A version that does not continue the one that runs (its history was rewritten) is refused here."""
+    def run(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(SRC), *args], check=False, capture_output=True, text=True, timeout=60, env=_env())
+
+    sha = (run("rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout or "").strip()
+
+    if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+        return "git did not say which commit it downloaded"
+
+    if run("merge-base", "--is-ancestor", "HEAD", sha).returncode != 0:
+        return "the new version does not continue the one that runs here (Not possible to fast-forward)"
+
+    shutil.rmtree(STAGE, ignore_errors=True)
+    run("worktree", "prune")
+    made = run("worktree", "add", "--force", "--detach", str(STAGE), sha)
+    return "" if made.returncode == 0 else ((made.stderr or "").strip().splitlines() or ["git worktree failed"])[-1][:200]
+
+
 def _tree_version() -> str:
-    """The version the files on the disk carry ("" when they cannot be read): what the update goes to."""
+    """The version the downloaded files carry ("" when they cannot be read): what the update goes to."""
     try:
-        m = re.search(r'^__version__\s*=\s*"([^"]+)"', (SRC / "nikatel" / "__init__.py").read_text(), re.MULTILINE)
+        m = re.search(r'^__version__\s*=\s*"([^"]+)"', (STAGE / "nikatel" / "__init__.py").read_text(), re.MULTILINE)
     except OSError:
         return ""
 
@@ -245,14 +268,22 @@ def start() -> dict:
 
     if pull.returncode != 0:
         said = [x.strip() for x in (pull.stderr or pull.stdout).splitlines() if x.strip()]
-        return _failed(rec, "could not download the new version: " + (said[-1][:200] if said else "git pull failed"))
+        return _failed(rec, "could not download the new version: " + (said[-1][:200] if said else "git fetch failed"))
+
+    try:
+        bad = stage()
+    except (OSError, subprocess.SubprocessError) as e:
+        bad = str(e)[:160]
+
+    if bad:
+        return _failed(rec, "could not prepare the new version: " + bad)
 
     to = _tree_version()
     write_progress({**rec, "to": to})
-    cmd = f"cd {shlex.quote(str(SRC))} && echo '== update started' && bash scripts/deploy.sh"
+    cmd = f"cd {shlex.quote(str(STAGE))} && echo '== update started' && bash scripts/deploy.sh"
 
     try:
-        subprocess.run(["systemd-run", "--no-block", "--unit", f"nikatel-update-{run}", f"--setenv=UPDATE_RUN={run}", f"--setenv=UPDATE_FROM={__version__}", f"--setenv=STATE_DIR={STATE_DIR}",
+        subprocess.run(["systemd-run", "--no-block", "--unit", f"nikatel-update-{run}", f"--setenv=UPDATE_RUN={run}", f"--setenv=UPDATE_FROM={__version__}", f"--setenv=STATE_DIR={STATE_DIR}", f"--setenv=LIVE={SRC}",
                         f"--property=StandardOutput=append:{LOG_FILE}", f"--property=StandardError=append:{LOG_FILE}", "bash", "-c", cmd], check=True, capture_output=True, timeout=20)
     except (OSError, subprocess.SubprocessError) as e:
         return _failed({**rec, "to": to}, "could not start the update: " + str(e)[:160])

@@ -42,13 +42,11 @@ def test_temporary_test_tunnels_are_hidden(client):
     assert client.get("/api/netwatch").json()["items"] == []
 
 
-def test_a_foreign_server_is_called_bad_only_when_most_iran_servers_lose_packets_toward_it():
-    from nikatel.services.netwatch import reach_level
+def test_no_tag_for_the_pings_toward_a_foreign_server():
+    """(1.69.442) «Bad route» is gone: a server that does not answer pings wore it while its tunnels lost nothing. The quality of a tunnel is what its own checks measure."""
+    from pathlib import Path
 
-    now = 1_000_000
-    s = [{"iran": "ir1", "loss": 85.0, "at": now - 60}, {"iran": "ir2", "loss": 90.0, "at": now - 300}, {"iran": "ir3", "loss": 0.0, "at": now - 200}]
-    v = reach_level(s, now)
-    assert v["level"] == "bad" and v["bad"] == 2 and v["total"] == 3 and v["from"] == ["ir1", "ir2"] and v["worst"] == 90.0
-    assert reach_level([{"iran": "ir1", "loss": 85.0, "at": now}], now)["level"] != "bad"                # one Iran server alone: its own trouble, never "bad"
-    assert reach_level([{"iran": "ir1", "loss": 85.0, "at": now - 2000}, {"iran": "ir2", "loss": 85.0, "at": now - 2000}], now)["level"] == "unknown"   # stale
-    assert reach_level([{"iran": "ir1", "loss": 10.0, "at": now}, {"iran": "ir2", "loss": 0.0, "at": now}], now)["level"] == "weak"
+    from nikatel.services import netwatch
+
+    web = Path(__file__).resolve().parents[1] / "nikatel" / "web"
+    assert not hasattr(netwatch, "reach_level") and all("reach_ir" not in (web / f).read_text(encoding="utf-8") for f in ("lab.js", "app.js"))

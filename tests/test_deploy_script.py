@@ -236,3 +236,59 @@ def test_the_restart_waits_while_the_doctor_builds_or_removes_a_tunnel(box):
     db.close()
     r = box.deploy(DOCTOR_DB=str(box.tmp / "no-such.db"), DOCTOR_POLL="1", DOCTOR_WAIT="5")                                              # a database that cannot be asked holds no Update
     assert r.returncode == 0 and "the Doctor is in the middle" not in r.stdout and "DEPLOY OK" in r.stdout
+
+
+def staged(box, **env):
+    """The run of the Update button: the script of a copy of the new version, told where the running panel's tree is."""
+    new = box.head()
+    box.git("reset", "-q", "--hard", box.good)
+    copy = box.state / "update-stage"
+    box.git("worktree", "prune")
+    box.git("worktree", "add", "-q", "--force", "--detach", str(copy), new)
+    r = subprocess.run(["bash", "scripts/deploy.sh"], cwd=copy, env=box.env(LIVE=str(box.src), **env), capture_output=True, text=True, timeout=240, check=False)
+    return r, new, copy
+
+
+def test_the_update_button_checks_a_copy_and_moves_the_panel_to_the_commit_that_was_checked(box):
+    box.commit({"nikatel/__init__.py": VERSION_FILE.format(note="")})
+    r, new, copy = staged(box)
+    assert r.returncode == 0 and "DEPLOY OK" in r.stdout, r.stdout + r.stderr
+    assert box.head() == new and box.git("symbolic-ref", "HEAD") == "refs/heads/main" and "9.9.9" in (box.src / "nikatel/__init__.py").read_text()
+    assert box.called().count("systemctl restart nikatel") == 1 and (box.state / "last-good-commit").read_text().strip() == new and box.progress()["step"] == "done"
+    assert not copy.exists() and len(box.git("worktree", "list").splitlines()) == 1
+
+
+def test_a_copy_that_fails_its_checks_never_touches_the_running_files(box):
+    box.commit({"nikatel/services/broken_probe.py": "def x(:\n"})
+    (box.src / "notes.txt").write_text("somebody's work\n")
+    new = box.head()
+    r, new, copy = staged(box)
+    assert r.returncode != 0 and box.progress()["step"] == "failed" and "compile" in box.progress()["reason"]
+    assert box.head() == box.good != new and "systemctl restart" not in box.called() and not copy.exists()
+    assert (box.src / "notes.txt").exists() and "put aside" not in r.stdout          # (nothing had to be put back)
+
+
+def test_a_staged_version_that_does_not_answer_is_rolled_back(box):
+    box.commit({"nikatel/__init__.py": VERSION_FILE.format(note="  # BROKEN")})
+    r, _new, copy = staged(box)
+    assert r.returncode == 1 and "rolled back: the panel runs" in r.stdout, r.stdout + r.stderr
+    assert box.head() == box.good and "BROKEN" not in (box.src / "nikatel/__init__.py").read_text() and not copy.exists()
+    assert "old version runs again" in box.progress()["reason"]
+
+
+def test_changed_libraries_come_from_the_versions_that_were_tested(box):
+    box.commit({"pyproject.toml": (ROOT / "pyproject.toml").read_text() + "\n# a library changed\n", "requirements.lock": "example==1.0\n"})
+    r, _new, _copy = staged(box)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert f"pip install -q -e {box.src} -c {box.src}/requirements.lock" in box.called()
+
+
+@pytest.mark.skipif(not shutil.which("flock"), reason="needs flock")
+def test_a_second_update_stops_at_once_and_leaves_the_progress_of_the_first(box):
+    import fcntl
+
+    with open(box.state / "update.lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        r = box.deploy()
+
+    assert r.returncode == 1 and "another update is running" in r.stdout and not (box.state / "update-progress.json").exists() and "systemctl" not in box.called()

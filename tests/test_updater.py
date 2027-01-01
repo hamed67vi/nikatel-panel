@@ -227,9 +227,11 @@ def test_a_second_run_is_refused_and_a_failed_download_is_told_at_once(files, mo
 
 
 def test_a_run_downloads_writes_its_first_step_and_starts_deploy_in_its_own_unit(files, monkeypatch, tmp_path):
-    src = tmp_path / "src"
-    (src / "nikatel").mkdir(parents=True)
-    (src / "nikatel" / "__init__.py").write_text('"""Nikatel panel."""\n\n__version__ = "7.7.7"\n')
+    src, staged = tmp_path / "src", tmp_path / "stage"
+    (staged / "nikatel").mkdir(parents=True)
+    monkeypatch.setattr(updater, "STAGE", staged)
+    monkeypatch.setattr(updater, "stage", lambda: "")
+    (staged / "nikatel" / "__init__.py").write_text('"""Nikatel panel."""\n\n__version__ = "7.7.7"\n')
     monkeypatch.setattr(updater, "SRC", src)
     ran = []
 
@@ -239,8 +241,9 @@ def test_a_run_downloads_writes_its_first_step_and_starts_deploy_in_its_own_unit
 
     monkeypatch.setattr(updater.subprocess, "run", fake_run)
     assert updater.start() == {"ok": True, "started": True, "to": "7.7.7"}
-    pull, unit = ran
-    assert pull[:3] == ["git", "-C", str(src)] and "--ff-only" in pull and unit[0] == "systemd-run"
+    fetch, unit = ran
+    assert fetch[:4] == ["git", "-C", str(src), "fetch"] and unit[0] == "systemd-run" and not any("pull" in c or "merge" in c for c in ran)      # (the running files are not touched here)
+    assert f"--setenv=LIVE={src}" in unit and f"cd {tmp_path / 'stage'} " in unit[-1]
     assert any(a.startswith("--setenv=UPDATE_RUN=") for a in unit) and f"--setenv=UPDATE_FROM={__version__}" in unit and unit[-1].endswith("bash scripts/deploy.sh")
     p = updater.read_progress()
     assert p["state"] == "running" and p["step"] == "download" and p["to"] == "7.7.7" and p["from"] == __version__      # (the card has a run to show before the script wrote anything)
@@ -249,7 +252,8 @@ def test_a_run_downloads_writes_its_first_step_and_starts_deploy_in_its_own_unit
 def test_an_update_that_cannot_start_its_unit_says_so(files, monkeypatch, tmp_path):
     (tmp_path / "nikatel").mkdir()
     (tmp_path / "nikatel" / "__init__.py").write_text('__version__ = "7.7.7"\n')
-    monkeypatch.setattr(updater, "SRC", tmp_path)
+    monkeypatch.setattr(updater, "STAGE", tmp_path)
+    monkeypatch.setattr(updater, "stage", lambda: "")
 
     def fake_run(cmd, **_kw):
         if cmd[0] == "systemd-run":
@@ -260,3 +264,37 @@ def test_an_update_that_cannot_start_its_unit_says_so(files, monkeypatch, tmp_pa
     monkeypatch.setattr(updater.subprocess, "run", fake_run)
     out = updater.start()
     assert out["ok"] is False and "could not start the update" in out["error"] and updater.read_progress()["state"] == "failed"
+
+
+def test_the_new_version_is_laid_out_beside_the_running_one_and_a_rewritten_history_is_refused(files, monkeypatch, tmp_path):
+    """(1.69.442) The download touches nothing of the running panel: the commit goes to a folder of its own. One that does not continue the running version is refused before any of it runs."""
+    far, src = tmp_path / "far", tmp_path / "src"
+
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(where), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(version):
+        (far / "nikatel").mkdir(exist_ok=True)
+        (far / "nikatel" / "__init__.py").write_text(f'__version__ = "{version}"\n')
+        git(far, "add", "-A")
+        git(far, "commit", "-q", "-m", version)
+
+    far.mkdir()
+    git(far, "init", "-q", "-b", "main")
+    commit("1.0.0")
+    subprocess.run(["git", "clone", "-q", str(far), str(src)], check=True, capture_output=True)
+    commit("2.0.0")
+    monkeypatch.setattr(updater, "SRC", src)
+    monkeypatch.setattr(updater, "STAGE", tmp_path / "stage")
+    monkeypatch.setattr(updater, "_origin_url", lambda: str(far))
+
+    for _ in range(2):          # (the second time the folder of the first run is still there)
+        assert updater.download().returncode == 0 and updater.stage() == ""
+        assert updater._tree_version() == "2.0.0" and "1.0.0" in (src / "nikatel" / "__init__.py").read_text()
+        assert git(tmp_path / "stage", "rev-parse", "HEAD") == git(far, "rev-parse", "HEAD") != git(src, "rev-parse", "HEAD")
+
+    git(far, "checkout", "-q", "--orphan", "other")
+    commit("3.0.0")
+    git(far, "branch", "-M", "other", "main")
+    git(src, "fetch", "-q", "origin", "+main")
+    assert "does not continue" in updater.stage()

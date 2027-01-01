@@ -4858,3 +4858,4 @@ nav#nav a[hidden] { display: none !important; }      /* a section that is hidden
 .tun-tbl th .srt-a:hover { opacity: .95; color: var(--text); }
 .tun-tbl th .srt-a.on { opacity: 1; color: var(--acc); }
 .tun-tbl th .srt-a:focus-visible { opacity: 1; box-shadow: 0 0 0 2px var(--acc); }
+.page-err.page-wait { border-color: rgba(122,167,240,.35); background: rgba(122,167,240,.06); }      /* 1.69.442: the panel starts again after an update - no fault, no red */

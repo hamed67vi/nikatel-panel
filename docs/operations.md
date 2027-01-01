@@ -63,10 +63,22 @@ scripts/deploy.sh` runs it here too. On failure the files **and the branch** go 
 commit by itself, so the next update is a plain fast-forward again. Manual: `bash scripts/deploy.sh --rollback`.
 
 The panel's **Update** button runs the same script in its own systemd unit (so the panel can restart under
-it) after `git pull --ff-only`. The script writes where it is to `/var/lib/nikatel/update-progress.json`
+it). It fetches the new version into `/var/lib/nikatel/update-stage`, a folder of its own, and everything is checked
+there; the running files move to exactly the commit that was checked right before the restart, so a version that
+fails its checks never touches them. The pages stay open until the running jobs have ended (a request that changes
+something is refused for those seconds); then the panel is away for about five seconds while it starts. A lock
+(`update.lock`) allows one run at a time. The script writes where it is to `/var/lib/nikatel/update-progress.json`
 at every step (`GET /api/system/update/progress` reads it): the percentage on the card is counted by the
 server's clock, so a refreshed page or a second tab shows the same number, and a run whose last step is
 older than seven minutes counts as stopped. The log of the runs is `/var/lib/nikatel/update.log`.
+
+**No error page in those five seconds.** A reverse proxy can hold a request until the panel is back instead of answering
+502. With Caddy, in the `reverse_proxy` block of the panel:
+
+```
+lb_try_duration 30s
+lb_try_interval 250ms
+```
 
 ## Backup
 
