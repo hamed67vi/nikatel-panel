@@ -75,6 +75,11 @@ DEAD_AFTER = 30               # (1.69.448) a far standby that carries the users 
 NOCURE_WAIT = 600             # (1.69.448) no new takeover onto a far standby the users were taken off for carrying nothing, for this long
 MIN_QUALITY, MIN_RESOURCES = 50, 40       # the other Iran server reaches the foreign server at least this well and has this much room (0-100, the rows of `detect.auto_iran`)
 TRIES = 3                     # servers tried for one build
+WEAK_SPAN = 1200              # (1.69.450) the loss of an idle far standby is judged over this long ...
+WEAK_LOOKS = 10               # ... by at least this many looks ...
+WEAK_LOSS = 8.0               # ... and from this average (%) on it is weak: the users would go from one bad line to another
+WEAK_ASK = 1800               # a better server for a weak one is looked for at most this often
+WEAK_CLEAN = 1.0              # the other server must lose at most this % toward the foreign server
 GUEST_GRACE = 1800            # an Iran server that carried the users of another server's tunnel is not called crowded by the Doctor for this long after they left (its samples of that time are not its own load)
 NOBUILD_WAIT = 1800           # a tunnel no other Iran server could take a far standby of is asked again after this long
 _LOCK = threading.Lock()
@@ -88,6 +93,18 @@ _STATE = {"built_at": 0.0}
 
 
 # ------------------------------------------------------------------ pure
+_LOSS: dict[int, list[tuple[float, float]]] = {}      # far standby id -> (when, the loss of that look)
+_WEAK_ASKED: dict[str, float] = {}
+
+
+def weak(looks: list[tuple[float, float]], now: float) -> float | None:
+    """Pure (1.69.450, the owner, 2027-01-02: «زاپاسش ... مشکل داره، خب سرور عوض شه» - a far standby lost 15-30 % of its packets for a whole evening and was "up" all the time): the average loss of a far standby
+    that is weak, None for one that is not (or that was not looked at often enough)."""
+    last = [x for at, x in looks if now - at <= WEAK_SPAN]
+    avg = sum(last) / len(last) if last else 0.0
+    return round(avg, 1) if len(last) >= WEAK_LOOKS and avg >= WEAK_LOSS else None
+
+
 def far_name(base: str, taken: set[str]) -> str:
     """`<base>-fs` in at most 15 characters (a tunnel name may be the name of a network card), unique among `taken`."""
     stem = str(base)[:12].rstrip("-") or "t"
@@ -480,7 +497,7 @@ def _refresh(f: dict) -> dict:
         if t is None:
             return f
 
-        return {**f, "state": t.state, "state_since": int(t.state_since or 0), "last_check_at": int(t.last_check_at or 0), "doubt": _doubt(t.detail)}
+        return {**f, "state": t.state, "state_since": int(t.state_since or 0), "last_check_at": int(t.last_check_at or 0), "doubt": _doubt(t.detail), "loss": (t.detail or {}).get("loss_pct")}
 
 
 def _look(f: dict, every: int) -> dict:
@@ -492,7 +509,25 @@ def _look(f: dict, every: int) -> dict:
 
     _CHECKED[f["id"]] = time.time()
     tunnels.check_tunnel(f["id"])
-    return _refresh(f)
+    f = _refresh(f)
+
+    if f.get("loss") is not None:
+        at = time.time()
+        _LOSS[f["id"]] = [x for x in _LOSS.get(f["id"], []) if at - x[0] <= WEAK_SPAN] + [(at, float(f["loss"]))]
+
+    return f
+
+
+def _better_server(name: str, p: dict, f: dict, now: float) -> str:
+    """The name of an Iran server that could carry the far standby of this tunnel on a CLEAN line while the one it stands on loses packets, '' when there is none. It asks the servers, so at most once in WEAK_ASK."""
+    if now - _WEAK_ASKED.get(name, 0) < WEAK_ASK:
+        return ""
+
+    _WEAK_ASKED[name] = now
+    load, cut = _load()
+    skip = set(cut) | {int(k) for k in _recent(_failed(name).get("servers"), int(now))} | {p["iran_id"], f["iran_id"]}
+    rows = [r for r in _ranking(p) if r.get("loss_pct") is not None and float(r["loss_pct"]) <= WEAK_CLEAN]
+    return str((pick_server(rows, p["iran_name"], load, frozenset(skip)) or {}).get("name") or "")
 
 
 def _tell(level: str, text: str, ref: str) -> None:
@@ -877,6 +912,16 @@ def _step(name: str, v: dict, conf: dict, env: dict) -> None:
     act, why = decide(p, f, now=now, on=env["on"], auto=env["auto"], routed=routed, routed_since=int(use.get("at") or 0), standby_carries=carries, building=name in _BUILDS,
                       calm=env["calm"]() if f is None and p["state"] == "up" else True, wait_until=wait_until, built_at=_STATE["built_at"], retry_at=_RETRY.get(name, 0), after=env["after"],
                       held_since=held_since, sick=sick, hard=hard, theirs=theirs, dead=dead, warm_up=warm_up)
+
+    if act == "wait" and not why and f is not None and not routed and f["state"] == "up" and p["state"] == "up" and env["auto"] and name not in _BUILDS and not _BUILDS:
+        bad = weak(_LOSS.get(f["id"], []), time.time())          # (1.69.450) "up" is not enough for a spare: it must be able to carry the users when it is needed
+        other = _better_server(name, p, f, time.time()) if bad is not None and env["calm"]() else ""
+
+        if other:
+            _LOSS.pop(f["id"], None)
+            _set_failed(name, {**fail, "servers": {**(fail.get("servers") or {}), str(f["iran_id"]): now}})
+            log.info("far standby: %s of %s loses %s %% on %s: built again on another Iran server (%s is clean)", f["name"], name, bad, f["iran_name"], other)
+            act, why = "drop", f"it loses {bad:g} % of its packets on {f['iran_name']} and {other} has a clean line"
 
     if act == "takeover":
         takeover(name, p, f, why, conf)

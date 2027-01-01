@@ -75,6 +75,8 @@ CUT_UP = 60                  # ... and the tunnel has been up this long (a tunne
 CUT_GAP = 3600               # the cut lane starts a change for the same tunnel at most this often (the swap's own growing wait stays)
 CUT_FLEET_SHARE = 1 / 3      # more than this share of all configs down at once: the probe or a wide trouble, not one tunnel
 _CUT_TRIED: dict[str, int] = {}
+MOVE_AFTER_REFUSALS = 2      # (1.69.450) this many types (or tries) refused on one Iran server: another Iran server is the next step
+MOVE_KEEP = 0.5              # ... and it must give at least this share of what the tunnel gives in its speed test now
 TUNNEL_SIDE = ("tunnel_loss", "tunnel_slow", "tunnel_delay")          # the codes of `explain_users` that put the cause in the tunnel itself
 _LOCK = threading.Lock()
 _RUNNING = [False]
@@ -849,6 +851,30 @@ def _ready_standby(name: str) -> dict | None:
         return None
 
 
+def after_refusals(refused: dict[str, int], can_move: bool) -> tuple[set[str], bool]:
+    """Pure (1.69.450, the owner, 2027-01-02: «وقتی زاپاسش با یه سرور دیگه مشکل داره، خب سرور عوض شه دیگه» - the Doctor offered one and the same standby ten times in eight hours, it was refused every time and the
+    users stayed slow): (the types that are not offered again now, is another Iran server the next step). `refused`: {type: how often} on this server lately (`swap.refused`). One refusal: another type goes
+    next. MOVE_AFTER_REFUSALS of them: the line of this server is the suspect, not the type. When no move is allowed a type may come back: a try is better than none."""
+    return (set(refused) if can_move else set()), can_move and sum(refused.values()) >= MOVE_AFTER_REFUSALS
+
+
+def _move_for_users(aid: int, tunnel_id: int, why: str, now_mbps: float, rtt: float | None) -> None:
+    """The story of the move to another Iran server for suffering users (`failover.quality_move`: a real speed test there first, the new tunnel is built first, the DNS follows, the old one goes last). The server
+    must give at least MOVE_KEEP of what the tunnel gives in its speed test, on a clean line: the users suffer from the line, not from a lack of speed. Nothing moves when they are fine again meanwhile."""
+    from . import autopilot, bandwidth, failover
+
+    say = lambda line, **kw: autopilot._say(aid, line, **kw)
+    say(why)
+
+    try:
+        moved = failover.quality_move(aid, tunnel_id, "quality", MOVE_KEEP * float(now_mbps or 0) / bandwidth.DROP_GAIN, rtt, say, recheck=lambda: bool(users_fine(tunnel_id)))
+    except failover.Recovered:
+        say("The users are fine again: the tunnel stays where it is.", done=True, ok=True)
+        return
+
+    say("The move to another Iran server was started." if moved else "No other Iran server is proved better now: the tunnel stays, and the Doctor looks again later.", done=True, ok=moved)
+
+
 def retype_for_users(now: int | None = None) -> list[str]:
     """(1.69.288, the owner, 2026-11-18: «بله، بساز») A tunnel whose users have had a poor or bad connection for a while gets another type built BESIDE it without a cut - `doctor._run_retype` with auto, the same swap as every automatic
     change of type (the speed test through the new tunnel, the users' new connections handed over, the old one removed last; `retypewatch` follows it and puts the old type back when the users leave). The pair test of a type and what a type
@@ -909,17 +935,43 @@ def retype_for_users(now: int | None = None) -> list[str]:
             continue
 
         _best, faster = bandwidth._faster_row(snap, cur, f, now)
-        proven = next((r for r in faster if r.get("steady") is None or knowledge.dependable(r)), None)
+        refused = swap.refused(name, snap["iran_id"], now)          # (1.69.450) what was built beside it on this server and turned out worse: not offered again and again
+        skip, move = after_refusals(refused, bool(refused) and doctor.can_move())
+        proven = next((r for r in faster if r["kind"] not in skip and (r.get("steady") is None or knowledge.dependable(r))), None)
         sv = _ready_standby(name)
+
+        if sv and sv.get("kind") in skip:
+            sv = None
+
         cand, how = users_candidate(cur, sv, autopilot._steady_pct(snap, sv["kind"]) if sv else None, proven, code in TUNNEL_SIDE, knowledge.STEADY_OK, license.tunnel_kind_allowed)
         flaky = None
 
-        if cand is None:
+        if cand is None and not move:
             cand, flaky = _steadier_kind(snap, cur, now)
             how = "steadier"
 
-            if cand is None:
+            if cand is not None and cand["kind"] in skip:
+                cand = None
+
+            move = cand is None and bool(skip)          # (no other type is left for this server)
+
+        if move:
+            tried = ", ".join(f"{k} {n}x" for k, n in sorted(refused.items()))
+            why = (f"The users of {name} have had a {ux['grade']} connection for {_span(now - int(ux['since']))} ({summary(ux)[:160]}), and what was built beside it on {snap.get('iran_name') or 'this Iran server'} was no "
+                   f"better ({tried}): the line of this Iran server is the suspect, so another Iran server is tried.")
+
+            try:
+                autopilot._start(name, _move_for_users, tid, why, float(f.get("now") or 0), f.get("rtt"), action="autopilot", source="auto")
+            except ValueError as e:
+                log.info("the move of tunnel %s for its users not started: %s", name, str(e)[:100])
                 continue
+
+            _UX_TRIED[name] = now
+            started.append(name)
+            continue
+
+        if cand is None:
+            continue
 
         hours = (now - int(ux["since"])) // 3600
         span = f"{hours} hours" if hours >= 1 else f"{max(1, (now - int(ux['since'])) // 60)} minutes"

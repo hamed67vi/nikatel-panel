@@ -61,6 +61,25 @@ def retry_gap(name: str, now: int) -> int:
 
     return doctor.trouble_wait(max(1, len([x for x in _TRIES.get(name, []) if now - x < doctor.TROUBLE_DAY])))
 _RUNNING: set[str] = set()      # the tunnels a swap beside is going on for now
+REFUSED_KEEP = 3 * 3600         # (1.69.450) a type that was built beside a tunnel and refused is remembered this long
+_REFUSED: dict[tuple[str, int], dict[str, list[int]]] = {}   # (tunnel name, Iran server id) -> {type: when a swap to it ended without the users on it}
+
+
+def refused(name: str, iran_id: int, now: int) -> dict[str, int]:
+    """(1.69.450) {type: how often} of the types that were built beside this tunnel on this Iran server in the last REFUSED_KEEP seconds and refused (worse through themselves, or the users had to go back)."""
+    out = {k: len([x for x in at if now - x < REFUSED_KEEP]) for k, at in _REFUSED.get((name, int(iran_id)), {}).items()}
+    return {k: n for k, n in out.items() if n}
+
+
+def _note_result(name: str, iran_id: int, kind: str, res: str, now: int) -> None:
+    """Keep what became of a swap for `refused`: a refused type is counted, a swap that was done clears the list of the tunnel."""
+    key = (name, int(iran_id))
+
+    if res == DONE:
+        _REFUSED.pop(key, None)
+    elif res in (REJECTED, ROLLED_BACK):
+        mine = _REFUSED.setdefault(key, {})
+        mine[kind] = [x for x in mine.get(kind, []) if now - x < REFUSED_KEEP] + [now]
 
 # what became of a swap (`beside` returns one of these; the callers of the drop swap ignore it, the repair of a LOSSY tunnel reads it)
 DONE = "done"                   # the tunnel runs as the new type, nobody was cut
@@ -336,6 +355,9 @@ def beside(aid: int, snap: dict, kind: str, why: str, before: float, revert: boo
         if res == CANNOT and _TRIED.get(name) == now:          # (1.69.449) it could not even start: nothing was built or moved, so it is no "try" the next one has to wait twenty minutes for
             _TRIED.pop(name, None)
             _TRIES[name] = [x for x in _TRIES.get(name, []) if x != now]
+
+        if not revert:
+            _note_result(name, snap["iran_id"], kind, res, int(time.time()))
 
         return res
     finally:

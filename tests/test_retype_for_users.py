@@ -172,3 +172,84 @@ def test_the_grade_job_goes_on_when_the_look_fails(monkeypatch):
     monkeypatch.setattr(dnsheal, "look", lambda grades: None)
     userq.run()                                                                                              # (no exception: a failed look at the type must never stop the grade job)
     assert userq._RUNNING[0] is False
+
+
+# ------------------------------------------------------------------ 1.69.450: a refused standby is not offered again and again (the owner, 2027-01-02: "when its spare has a problem too, the server must change")
+def _slow(monkeypatch, standby="tcpmux2"):
+    """The line of the tunnel loses packets and its ready standby is of the type `standby`; no faster type is known; a move is allowed."""
+    monkeypatch.setattr(doctor, "can_move", lambda: True)
+    monkeypatch.setattr(bandwidth, "_faster_row", lambda snap, cur, f, now: (None, []))
+    monkeypatch.setattr(userq, "_steadier_kind", lambda *a, **k: (None, None))
+    monkeypatch.setattr(userq, "_ready_standby", lambda name: {"kind": standby, "state": "up", "stale": "", "use": {}})
+    monkeypatch.setattr(userq, "explain_users", lambda f: ("tunnel_loss", "The line of the tunnel loses 10 % of its packets: its users feel it."))
+    monkeypatch.setattr(swap, "_REFUSED", {})
+
+
+def test_what_comes_after_a_refusal():
+    f = userq.after_refusals
+    assert f({}, True) == (set(), False)
+    assert f({"tcpmux": 1}, True) == ({"tcpmux"}, False)                         # (one refusal: another type goes next)
+    assert f({"tcpmux": 2}, True) == ({"tcpmux"}, True) and f({"tcpmux": 1, "tcp": 1}, True)[1] is True
+    assert f({"tcpmux": 5}, False) == (set(), False)                             # (no move is allowed: a try is better than none)
+
+
+def test_a_swap_that_was_refused_is_remembered_for_its_tunnel_and_server(monkeypatch):
+    monkeypatch.setattr(swap, "_REFUSED", {})
+    swap._note_result("t1", 1, "tcpmux", swap.REJECTED, NOW)
+    swap._note_result("t1", 1, "tcpmux", swap.ROLLED_BACK, NOW + 60)
+    swap._note_result("t1", 1, "tcp", swap.HOLD, NOW + 60)
+    assert swap.refused("t1", 1, NOW + 100) == {"tcpmux": 2} and swap.refused("t1", 2, NOW + 100) == {}        # (another Iran server starts with a clean list)
+    assert swap.refused("t1", 1, NOW + swap.REFUSED_KEEP + 30) == {"tcpmux": 1}
+    swap._note_result("t1", 1, "tcp", swap.DONE, NOW + 200)
+    assert swap.refused("t1", 1, NOW + 300) == {}
+
+
+def test_a_refused_standby_makes_way_for_another_iran_server(calm, monkeypatch):
+    _world()
+    _slow(monkeypatch)
+    assert userq.retype_for_users(NOW) == ["t1"] and calm[-1][1] == "_run_retype" and calm[-1][2][1] == "tcpmux2"
+    swap._note_result("t1", 1, "tcpmux2", swap.REJECTED, NOW + 30)
+    later = NOW + userq.UX_TUNNEL_GAP + 60
+    assert userq.retype_for_users(later) == ["t1"]                                # (the standby is not offered a second time, and no other type is known: another Iran server)
+    label, fn, args, kw = calm[-1]
+    assert (label, fn) == ("t1", "_move_for_users") and "tcpmux2 1x" in args[1] and "another Iran server" in args[1] and kw == {"action": "autopilot", "source": "auto"}
+    assert userq.retype_for_users(later + 60) == [] and len(calm) == 2
+
+
+def test_another_type_goes_before_another_server_and_two_refusals_end_it(calm, monkeypatch):
+    _world()
+    _slow(monkeypatch)
+    monkeypatch.setattr(bandwidth, "_faster_row", lambda snap, cur, f, now: (None, [{"kind": "tcpmux2", "down_mbps": 300.0, "steady": None}, {"kind": "wssmux", "down_mbps": 120.0, "steady": None}]))
+    swap._note_result("t1", 1, "tcpmux2", swap.REJECTED, NOW - 60)
+    assert userq.retype_for_users(NOW) == ["t1"] and calm[-1][1] == "_run_retype" and calm[-1][2][1] == "wssmux"
+    swap._note_result("t1", 1, "wssmux", swap.REJECTED, NOW + 60)
+    monkeypatch.setattr(userq, "_UX_TRIED", {})
+    assert userq.retype_for_users(NOW + 120) == ["t1"] and calm[-1][1] == "_move_for_users"
+
+
+def test_without_the_mode_move_the_standby_is_offered_again(calm, monkeypatch):
+    _world()
+    _slow(monkeypatch)
+    monkeypatch.setattr(doctor, "can_move", lambda: False)
+    swap._note_result("t1", 1, "tcpmux2", swap.REJECTED, NOW - 60)
+    assert userq.retype_for_users(NOW) == ["t1"] and calm[-1][1] == "_run_retype" and calm[-1][2][1] == "tcpmux2"
+
+
+def test_the_move_for_users_asks_for_half_of_the_speed_and_stops_when_they_are_fine(monkeypatch):
+    from nikatel.services import failover
+
+    said, asked = [], []
+    monkeypatch.setattr(autopilot, "_say", lambda aid, line, **kw: said.append((line, kw)))
+    monkeypatch.setattr(failover, "quality_move", lambda aid, tid, reason, now, rtt, say, recheck=None: asked.append((tid, reason, now, rtt)) or True)
+    userq._move_for_users(1, 7, "why", 80.0, 230.0)
+    assert asked == [(7, "quality", 20.0, 230.0)] and bandwidth.DROP_GAIN * 20.0 == 40.0 and said[-1][1] == {"done": True, "ok": True}
+    monkeypatch.setattr(failover, "quality_move", lambda *a, **k: False)
+    userq._move_for_users(1, 7, "why", 80.0, 230.0)
+    assert "No other Iran server" in said[-1][0] and said[-1][1]["ok"] is False
+
+    def mended(*a, **k):
+        raise failover.Recovered
+
+    monkeypatch.setattr(failover, "quality_move", mended)
+    userq._move_for_users(1, 7, "why", 80.0, 230.0)
+    assert "fine again" in said[-1][0]

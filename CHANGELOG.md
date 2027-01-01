@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.69.450 - When the spare is bad too, the Doctor changes the Iran server
+
+> به زبان ساده: وقتی مشتری‌های یک tunnel کند هستند و زاپاس آن هم خوب نیست، دکتر دیگر همان زاپاس را بارها امتحان نمی‌کند. نوع دیگری را امتحان می‌کند و اگر آن هم خوب نبود، tunnel را بدون قطعی به یک server دیگر ایران می‌برد. زاپاسی هم که روی server دیگر است ولی packet گم می‌کند، به server بهتری منتقل می‌شود.
+> In short: `swap.refused`, `userq.after_refusals` + `_move_for_users` (`failover.quality_move`), `farstandby.weak` + `_better_server`.
+
+The owner, 2027-01-02: "وقتی یه کانفیگی مثلا زاپاسش با یه سرور دیگه مشکل داره، خب سرور عوض شه دیگه ... یه زاپاسمون قطع باشه باید اصلی وصل باشه، اصلی قطع باشه زاپاس باید وصل باشه".
+
+What happened: a config was slow for eight hours (its ping three times the usual, one test in ten lost) because its Iran server lost packets toward abroad. The Doctor saw it and wanted to change the type about ten times. Each time it took the ready standby, which stands on the same Iran server: 3-4 Mb/s or 7-10 % loss, refused. The rule for suffering users knew no other step. The far standby on another Iran server lost 15-30 % for the whole evening and was "up" all the time.
+
+- A type that was built beside a tunnel and refused is remembered for three hours for that tunnel on that Iran server and not offered again meanwhile.
+- After one refusal another type goes next; after two, or when no other type is known, the tunnel goes to another Iran server: a real speed test there first, a clean line, at least half of the speed the tunnel gives now, the new tunnel built first, the DNS after it, the old one last. All the rails of a move for quality stay (the mode move, one in ten minutes for the whole panel, not back to a server it left in the last six hours), and nothing moves when the users are fine again.
+- A far standby that lost 8 % or more on the average of twenty minutes (ten looks at least) is built again on an Iran server with a clean line, when there is one (asked at most every half hour; never while it carries users or the tunnel is not up).
+- Without the mode move the rule is as before.
+- Tested: `tests/test_retype_for_users.py`, `tests/test_farstandby.py`.
+
 ## 1.69.449 - A config that is cut while its tunnel looks healthy gets the ready standby within minutes
 
 > به زبان ساده: اگر همه کانفیگ‌های یک tunnel سه دقیقه قطع باشند ولی خود tunnel «سالم» دیده شود، دکتر دیگر ۲۰ یا ۶۰ دقیقه صبر نمی‌کند. همان موقع standby آماده را جای آن می‌گذارد، بدون قطعی. یک خطای panel هم که جلوی این کار را می‌گرفت رفع شد.

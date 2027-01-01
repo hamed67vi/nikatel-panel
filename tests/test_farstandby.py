@@ -781,3 +781,49 @@ def test_a_far_standby_that_fell_under_a_cut_tunnel_leaves_the_users_to_the_stan
     assert far.ready("t1") is False                                                        # so the standby of the same server takes the users at its next turn
     far.run()
     assert len(w.calls) == 2 and len(w.told) == 2
+
+
+# ------------------------------------------------------------------ 1.69.450: "up" is not enough for a spare
+def test_a_far_standby_is_weak_only_by_the_average_of_many_looks():
+    now = 10_000.0
+    looks = [(now - 60 * i, 20.0) for i in range(12)]
+    assert far.weak(looks, now) == 20.0
+    assert far.weak(looks[:5], now) is None                                                # (too few looks)
+    assert far.weak([(now - 60 * i, 30.0 if i == 0 else 0.0) for i in range(12)], now) is None          # (one bad look)
+    assert far.weak([(at - far.WEAK_SPAN, x) for at, x in looks], now) is None             # (old looks say nothing about now)
+
+
+def test_a_weak_far_standby_stays_while_no_better_server_is_known_or_the_tunnel_is_cut(monkeypatch):
+    w = World(monkeypatch)
+    monkeypatch.setattr(far, "_LOSS", {})
+    monkeypatch.setattr(far, "_WEAK_ASKED", {})
+    f = w.built()
+    assert f["iran"] == w.ids["xyz01"]
+
+    def lossy():
+        far._LOSS[w.t("t1-fs")["id"]] = [(time.time() - 60 * i, 20.0) for i in range(12)]
+
+    lossy()
+    far.run()
+    assert w.removed == []                                                                 # (no other server is known to be clean: a weak spare is better than none)
+    w.rows = [{**r, "loss_pct": 0.0} for r in w.rows]
+    far.run()
+    assert w.removed == []                                                                 # (it asked a moment ago)
+    far._WEAK_ASKED.clear()
+    w.set("t1", state="down")
+    far.run()
+    assert w.removed == []                                                                 # (never while the tunnel is cut: it is the users' way now)
+
+
+def test_a_weak_far_standby_is_built_again_where_the_line_is_clean(monkeypatch):
+    w = World(monkeypatch)
+    monkeypatch.setattr(far, "_LOSS", {})
+    monkeypatch.setattr(far, "_WEAK_ASKED", {})
+    w.built()
+    w.rows = [{**r, "loss_pct": 0.0} for r in w.rows]
+    far._LOSS[w.t("t1-fs")["id"]] = [(time.time() - 60 * i, 20.0) for i in range(12)]
+    far.run()
+    assert w.removed == ["t1-fs"] and str(w.ids["xyz01"]) in st.get("farstandby")["failed"]["t1"]["servers"]
+    far._STATE["built_at"] = 0.0
+    far.run()
+    assert w.builds[-1]["iran"] == w.ids["abc02"]
