@@ -65,7 +65,7 @@
     html body #page :is(.toolbar.joined, .lab-bar) ~ * .lbox, html body #page .toolbar.joined + .lbox { border-color: var(--o-line) !important; border-radius: 0 0 var(--o-r3) var(--o-r3) !important; background: var(--o-f1) !important; box-shadow: none !important; }
 
     html body #page .pn-bar { height: 46px !important; border-bottom: 1px solid var(--o-line) !important; border-radius: var(--o-r3) !important; }
-    html body #page :is(.dash-setup, .tn-card, .dr-top, .kpi, .abt-card, .abt-foot, .bk1, .ab-box, .ss.flat) { border: 1px solid var(--o-line) !important; border-radius: var(--o-r3) !important; background: var(--o-f1) !important; box-shadow: none !important; }
+    html body #page :is(.dash-setup, .nd-g:not(.on), .lb-bar, .dr-top, .kpi, .abt-card, .abt-foot, .bk1, .ab-box, .ss.flat) { border: 1px solid var(--o-line) !important; border-radius: var(--o-r3) !important; background: var(--o-f1) !important; box-shadow: none !important; }
     html body #page .su-i { border: 1px solid var(--o-line) !important; border-radius: var(--o-r2) !important; background: var(--o-f2) !important; box-shadow: none !important; }
     html body #page .ap-ttabs > button svg { fill: none !important; stroke: currentColor !important; stroke-width: 2 !important; stroke-linecap: round !important; stroke-linejoin: round !important; }          /* (the icons of the Doctor's tabs were filled black: not to be seen on the dark theme) */
 

@@ -15,7 +15,6 @@ I18N.add({
 "Hold the list still while you read": "لیست را نگه دار تا بخوانم", "New rows are held back: press to show them": "ردیف‌های تازه نگه داشته شده‌اند: برای نمایش بزنید",
 "Download what is shown, all of it, as a CSV file (opens in Excel)": "هرچه نشان داده می‌شود، همه‌اش، به شکل فایل CSV دانلود می‌شود (در Excel باز می‌شود)",
 "Preparing the file - every row that matches goes into it": "فایل در حال آماده شدن است - همهٔ ردیف‌هایی که جور هستند داخلش می‌روند",
-"Show them in the log": "نشان دادن آن‌ها در لاگ",
 "Loading the log": "در حال خواندن لاگ", "The log could not be read": "لاگ خوانده نشد", "Nothing in the log matches": "هیچ چیزی در لاگ جور نیست", "The log is empty": "لاگ خالی است",
 "Change the words, the category or the time.": "کلمه‌ها، دسته یا زمان را عوض کنید.", "Everything the panel does from now on is written here.": "هر کاری که پنل از این به بعد بکند این‌جا نوشته می‌شود.",
 "Technical details": "جزئیات فنی", "Only this name": "فقط همین اسم", "Search the log for this name": "جستجوی همین اسم در لاگ", "What happened around it": "اطرافش چه شد",
@@ -28,8 +27,16 @@ I18N.add({
 /* the names of the categories that no other dictionary has */
 "Cores": "هسته‌ها", "Backup": "بکاپ", "Requests": "درخواست‌ها", "Your actions": "کارهای شما", "DNS": "DNS", "Reports": "گزارش‌ها", "L2TP": "L2TP",
 
-/* ---- the small card of the tunnels beside the box ("Connected", "Unstable", "{} of {} connected" are in the other dictionaries; "Down" there means the download, so the card says "Disconnected") */
-"Tunnel connections": "اتصال تانل‌ها", "Disconnected": "قطع", "Checking": "در حال بررسی", "No tunnels yet": "هنوز تانلی نیست",
+/* ---- what the owner has to do (needs.js) and the closed bar of the log */
+"Disconnected": "قطع", "Checking": "در حال بررسی", "No tunnels yet": "هنوز تانلی نیست",
+"What you need to do": "کارهایی که باید انجام بدهید", "{n} thing{s} to do": "{} کار مانده", "Nothing needs you right now": "الان کاری برای شما نیست", "Some of it could not be read": "بخشی از آن خوانده نشد", "Not read": "خوانده نشد", "{n} with the Doctor": "{} تا با دکتر", "Fine": "خوب",
+"IP addresses": "آی‌پی‌ها", "Panels and nodes": "پنل‌ها و نودها",
+"Its address is bad from Iran. It needs a new IP.": "آدرسش از ایران خوب نیست. آی‌پی تازه لازم دارد.", "Its address is open only inside Iran. Ask its provider, or give it a new IP.": "آدرسش فقط داخل ایران باز است. به شرکتش بگویید یا آی‌پی تازه بدهید.",
+"It is off or does not answer. Switch it on at its provider.": "خاموش است یا جواب نمی‌دهد. از پنل شرکتش روشنش کنید.", "The panel cannot log in. Give it the SSH password once.": "پنل نمی‌تواند وارد شود. یک بار رمز SSH را بدهید.",
+"Its SSH port is blocked. Move SSH to another port.": "پورت SSH بسته است. SSH را روی پورت دیگری ببرید.", "It has no internet. Tell its provider.": "اینترنت ندارد. به شرکتش بگویید.", "Its disk is full. Free some space.": "دیسکش پر است. کمی جا باز کنید.", "Its emergency DNS tunnel does not work.": "تانل DNS اضطراری آن کار نمی‌کند.",
+"It is cut and the Doctor could not repair it.": "قطع است و دکتر نتوانست درستش کند.", "It is cut and the repair takes long.": "قطع است و تعمیرش طول کشیده.", "It is unstable and the Doctor could not settle it.": "ناپایدار است و دکتر نتوانست درستش کند.", "The Doctor asks for your yes to a move.": "دکتر برای یک جابه‌جایی اجازه می‌خواهد.",
+"The panel does not answer.": "پنل جواب نمی‌دهد.", "The node is not connected.": "نود وصل نیست.", "The config is down and the Doctor could not bring it back.": "کانفیگ قطع است و دکتر نتوانست برش گرداند.", "It does not work and the Doctor could not repair it.": "کار نمی‌کند و دکتر نتوانست درستش کند.",
+"Everything the panel did": "هر کاری که پنل کرده", "Close the log": "بستن لاگ",
 
 /* ---- the runs (services/oplog.py): "Started: Repair of de1-ir1", "Failed: Building de2-ir1. Reason: ..." */
 "Started: {}": "شروع شد: {}", "Finished: {}": "تمام شد: {}", "Failed: {}. Reason: {}": "ناموفق: {}. دلیل: {}", "Failed: {}": "ناموفق: {}", "Not finished: {}. {}": "ناقص ماند: {}. {}",

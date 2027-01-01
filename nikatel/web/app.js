@@ -807,19 +807,18 @@ window.dqPick = i => {
 };
 /* the numbers at a glance, beside the search; and a row of free slots under the cards, kept empty for whatever is added to the dashboard later */
 const dashKpis = (o, cfg, cUp, su) => {
-  const nProb = (o.tunnels.down || 0) + (o.tunnels.degraded || 0) + (o.servers.offline || 0) + (CONFIGS_UI ? cfg.configs.length - cUp : 0);
-  const k = (label, val, cls, to, js) => `<a class="kpi" ${js ? `onclick="${js}" title="Show them in the log"` : to ? `onclick="go('${to}')"` : ""}><i class="dash-dot ${cls}"></i><span><b>${val}</b><small>${label}</small></span></a>`;
-  return `<div class="dash-kpis">${k("Tunnels up", `${o.tunnels.up}/${o.tunnels.total}`, o.tunnels.down ? "red" : o.tunnels.degraded ? "yellow" : "green", "tunnels")}${k("Servers online", `${o.servers.online}/${o.servers.total}`, o.servers.offline ? "red" : "green", "nodes")}${CONFIGS_UI ? k("Configs up", `${cUp}/${cfg.configs.length}`, cfg.configs.length && cUp === cfg.configs.length ? "green" : cUp ? "yellow" : "red", "configs") : ""}${k("Problems", nProb, nProb ? "red" : "green", "", "lbShow('problems')")}${su && su.dismissed && su.done < su.total ? `<a class="kpi" onclick="setupShow()" title="Show the setup checklist again"><i class="dash-dot yellow"></i><span><b>${su.done}/${su.total}</b><small>Setup</small></span></a>` : ""}</div>`;
+  const k = (label, val, cls, to) => `<a class="kpi" onclick="go('${to}')"><i class="dash-dot ${cls}"></i><span><b>${val}</b><small>${label}</small></span></a>`;
+  return `<div class="dash-kpis">${k("Tunnels up", `${o.tunnels.up}/${o.tunnels.total}`, o.tunnels.down ? "red" : o.tunnels.degraded ? "yellow" : "green", "tunnels")}${k("Servers online", `${o.servers.online}/${o.servers.total}`, o.servers.offline ? "red" : "green", "nodes")}${CONFIGS_UI ? k("Configs up", `${cUp}/${cfg.configs.length}`, cfg.configs.length && cUp === cfg.configs.length ? "green" : cUp ? "yellow" : "red", "configs") : ""}${su && su.done < su.total && !setupIsOpen(su) ? `<a class="kpi" onclick="setupShow()" title="Show the setup checklist again"><i class="dash-dot yellow"></i><span><b>${su.done}/${su.total}</b><small>Setup</small></span></a>` : ""}</div>`;
 };
 /* the first-run checklist (the owner, 2026-10-16: "a new user who installs the panel is asked for the API keys at the start"): a card above the three boxes while the panel is not set up; GET /api/setup says what is done.
    Open for a new panel (fewer than three done), a thin strip after that, hidden when the owner hides it (a small Setup chip then brings it back). The API keys come first and are typed right here. */
 const SU_IC = {panel: () => SI.cube, telegram: () => SI.send, ai: () => SI.bot, dns: () => SI.cloud, servers: () => SI.server, probe: () => SI.probe, backup: () => SI.save, security: () => SI.shield(false)};
 const suIn = (name, ph, type = "text", tip = "") => `<input name="${name}" type="${type}" placeholder="${ph}"${tip ? ` title="${tip}"` : ""} autocomplete="off" spellcheck="false" data-lpignore="true">`;
+const setupIsOpen = su => !su.dismissed && (state.setupOpen != null ? state.setupOpen : su.done < 3);      // (closed = only the small Setup chip on top: the thin strip took a row of the page for nothing - the owner, 2027-01-01)
 function setupCard(su) {
-  if (!su || su.dismissed || su.done >= su.total) return "";
-  const open = state.setupOpen != null ? state.setupOpen : su.done < 3, pct = Math.round(su.done * 100 / su.total); state.setupShown = open;
-  const head = `<div class="su-h"><i class="su-ic">${SI.check}</i><div class="su-ht"><b>Getting started</b><small>${su.done} of ${su.total} done · the API keys first</small></div><i class="su-bar"><u style="width:${pct}%"></u></i><span class="sp"></span><button type="button" class="sm" onclick="setupToggle()">${open ? "Collapse" : "Continue setup"}</button><button type="button" class="sm ghost" onclick="setupHide()" title="Hide this card - everything in it stays in Settings">Hide</button></div>`;
-  if (!open) return `<div class="dash-setup shut">${head}</div>`;
+  if (!su || su.done >= su.total || !setupIsOpen(su)) return "";
+  const pct = Math.round(su.done * 100 / su.total); 
+  const head = `<div class="su-h"><i class="su-ic">${SI.check}</i><div class="su-ht"><b>Getting started</b><small>${su.done} of ${su.total} done · the API keys first</small></div><i class="su-bar"><u style="width:${pct}%"></u></i><span class="sp"></span><button type="button" class="sm" onclick="setupToggle()">Collapse</button><button type="button" class="sm ghost" onclick="setupHide()" title="Hide this card - everything in it stays in Settings">Hide</button></div>`;
   const act = {
     panel: `<button type="button" class="pri sm" onclick="pnAddWin()">＋ Add a panel</button>`,
     dns: `<button type="button" class="pri sm" onclick="dnsAccForm()">＋ Add an account</button>`,
@@ -833,7 +832,7 @@ function setupCard(su) {
   const card = it => `<div class="su-i ${it.done ? "done" : ""}"><span class="su-t">${it.done ? SI.check : (SU_IC[it.key] || (() => SI.cube))()}</span><div class="su-b"><b>${esc(it.title)}</b><small title="${esc(it.hint)}">${esc(it.done ? it.detail : it.hint)}</small>${it.done ? "" : `<div class="su-a">${act[it.key] || ""}</div>`}</div></div>`;
   return `<div class="dash-setup">${head}<div class="su-grid">${[...su.items.filter(i => !i.done), ...su.items.filter(i => i.done)].map(card).join("")}</div></div>`;      // (what is still to do first - the API keys at the top - and what is done after it)
 }
-window.setupToggle = () => { state.setupOpen = !state.setupShown; refresh(); };
+window.setupToggle = () => { state.setupOpen = false; refresh(); };
 window.setupHide = async () => { try { await api("/api/setup/dismiss", {method: "POST"}); toast("Hidden - the Setup chip at the top brings it back", "ok"); refresh(); } catch (e) { toast("✕ " + e.message, "bad"); } };
 window.setupShow = async () => { try { await api("/api/setup/reopen", {method: "POST"}); state.setupOpen = true; refresh(); } catch (e) { toast("✕ " + e.message, "bad"); } };
 window.setupGo = tab => { go("settings"); state.stab = tab; state.sstab = null; localStorage.setItem("nk.stab", tab); refresh(); };      // (the tab of Settings that holds it)
@@ -851,34 +850,18 @@ window.setupSave = async (e, kind) => {
   } catch (err) { toast("✕ " + err.message, "bad"); } finally { if (b) b.disabled = false; }
   return false;
 };
-/* the small card beside the Log: ONLY the connection of the tunnels (the owner, 2026-12-05) - how many are connected, and every tunnel with its state, the broken ones first; a click opens the tunnel */
-const TN_ST = {up: ["green", "Connected"], degraded: ["yellow", "Unstable"], down: ["red", "Disconnected"], unknown: ["grey", "Checking"], starting: ["grey", "Checking"]};
-const tunnelsCard = tl => {
-  const on = tl.filter(t => t.enabled), off = tl.filter(t => !t.enabled), n = s => on.filter(t => (s === "unknown" ? t.state === "unknown" || t.state === "starting" : t.state === s)).length;
-  const rank = {down: 0, degraded: 1, unknown: 2, starting: 2, up: 3}, up = n("up"), tone = n("down") ? "red" : n("degraded") ? "yellow" : "green";
-  const tnRow = t => { const st = t.enabled ? (TN_ST[t.state] || TN_ST.unknown) : ["off", "Off"]; return `<a class="tn-r" onclick="go('tunnels','list');state.open=${t.id};refresh()" title="${esc(t.iran_name)} → ${esc(t.foreign_name)}${t.enabled && t.last_error && t.state !== "up" ? " · " + esc(t.last_error) : ""}"><i class="dash-dot ${st[0] === "off" ? "" : st[0]}"></i><span class="tn-n">${esc(t.name)}</span><small class="tn-s ${st[0]}">${st[1]}${t.enabled && t.state_since ? ` · ${ago(t.state_since)}` : ""}</small></a>`; };
-  const list = [...on].sort((a, b) => ((rank[a.state] ?? 2) - (rank[b.state] ?? 2)) || String(a.name).localeCompare(String(b.name), undefined, {numeric: true})).concat([...off].sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, {numeric: true})));
-  const seg = (k, c) => k ? `<u class="${c}" style="flex:${k}"></u>` : "";
-  return `<div class="tn-card"><div class="tn-h"><div class="tn-t"><b>Tunnel connections</b><small>${on.length ? `${up} of ${on.length} connected` : "No tunnels yet"}</small></div><i class="dash-dot ${on.length ? tone : ""}"></i></div>
-    <div class="tn-bar">${seg(up, "green")}${seg(n("degraded"), "yellow")}${seg(n("down"), "red")}${seg(n("unknown"), "grey")}</div>
-    <div class="tn-list" id="tn-list">${list.length ? list.map(tnRow).join("") : '<div class="tn-none">No tunnels yet</div>'}</div></div>`;
-};
 PAGES.dashboard = async () => {
-  const [o, cfg, srv, tl, su] = await Promise.all([api("/api/overview"), CONFIGS_UI ? api("/api/configs").catch(() => ({configs: []})) : {configs: []}, api("/api/servers").catch(() => []), api("/api/tunnels").catch(() => []), api("/api/setup").catch(() => null)]);
-  state.tunnelsCache = tl; state.cfgCache = cfg.configs; state.serversCache = srv;
+  const [o, cfg, srv, tl, su] = await Promise.all([api("/api/overview"), CONFIGS_UI ? api("/api/configs").catch(() => ({configs: []})) : {configs: []}, api("/api/servers").catch(() => null), api("/api/tunnels").catch(() => null), api("/api/setup").catch(() => null)]);
+  state.tunnelsCache = tl || []; state.cfgCache = cfg.configs; state.serversCache = srv || [];
   $("#version").textContent = "v" + o.version; $("#ro-badge").classList.toggle("hidden", !o.read_only);
   const cUp = cfg.configs.filter(c => c.status === "up").length;
-  /* the number chips and the getting-started card on top; under them ONE box, the Log (logbox.js): what happened, what failed, what was left unfinished - searchable, with its whole history */
-  const tnScroll = ($("#tn-list") || {}).scrollTop || 0;          // (the page draws itself again every few seconds: the list of the tunnels keeps where it was scrolled to)
-  $("#page").innerHTML = `
-    <div class="dash-top">${dashSearch()}${dashKpis(o, cfg, cUp, su)}</div>
-    ${setupCard(su)}
-    <div class="dash-row"><div id="lb-slot"></div>${tunnelsCard(tl)}</div>
-`;
-  if (tnScroll && $("#tn-list")) $("#tn-list").scrollTop = tnScroll;
-  /* logbox.js is one of the last scripts of the page: on a slow first load this runs before it is there, then the box is put in when the page has loaded */
-  const slotIn = () => { const s = $("#lb-slot"); if (s && window.lbMount) lbMount(s); };
-  if (window.lbMount) slotIn(); else window.addEventListener("load", slotIn, {once: true});
+  /* the number chips on top; under them what the owner has to do, in groups (needs.js); the Log (logbox.js) is one closed bar at the end */
+  if (!$("#need-slot")) $("#page").innerHTML = `<div id="dash-head"></div><div id="need-slot" class="nd"></div><div id="lb-slot"></div>`;      // (the page draws itself again every few seconds: its parts stay where they are)
+  const top = `<div class="dash-top">${dashSearch()}${dashKpis(o, cfg, cUp, su)}</div>${setupCard(su)}`, hd = $("#dash-head");
+  if (hd.nkHtml !== top) { hd.nkHtml = top; hd.innerHTML = top; }
+  /* these two scripts are among the last ones of the page: on a slow first load this runs before they are there, then they draw when the page has loaded */
+  const slotIn = () => { if (window.needMount) needMount($("#need-slot"), srv, tl); if (window.lbMount && $("#lb-slot")) lbMount($("#lb-slot")); };
+  if (window.lbMount && window.needMount) slotIn(); else window.addEventListener("load", slotIn, {once: true});
 };
 state.actLimit = 60;      // (the events page and the status bar's History read this many rows)
 window.cfDiagnose = async id => {

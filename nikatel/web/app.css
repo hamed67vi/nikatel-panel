@@ -3016,7 +3016,7 @@ html[data-mode="light"] body .pe-box { background: #fff; border-color: rgba(60,8
   body #page .sb-sgrid, body #page .sb-sgrid.cols { columns: 1 !important; grid-template-columns: 1fr !important; }
   body #page .sb-stat4 { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
   body #page .sb-nav { overflow-x: auto; scrollbar-width: none; } body #page .sb-nav::-webkit-scrollbar { display: none; }
-  body #page .srv-tbl, body #page .tn-list, body #page .cfg-grid { min-width: 0; }
+  body #page .srv-tbl, body #page .cfg-grid { min-width: 0; }
   body .modal.plan-add, body .modal.plan-edit, body .modal.cat-add, body .modal.dc-edit, body .modal.cr-box, body .modal.user-box { width: 100%; }
 }
 

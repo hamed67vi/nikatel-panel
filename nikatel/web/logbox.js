@@ -1,4 +1,4 @@
-/* The Log box of the Dashboard: ONE box that holds the whole log of the panel - what happened, what failed, what was left unfinished.
+/* The Log box of the Dashboard, closed to one bar until it is opened: ONE box that holds the whole log of the panel - what happened, what failed, what was left unfinished.
    Everything comes from /api/events (api/events.py); every row is kept for ever on the server, this file only shows it:
      Live      the newest rows; new ones appear by themselves every few seconds
      History   every row since the first day: pages, a time range, a date picker
@@ -22,7 +22,7 @@
     tab: saved.tab === "history" ? "history" : "live", kind: KINDS.some(k => k[0] === saved.kind) ? saved.kind : "all", cat: typeof saved.cat === "string" && saved.cat ? saved.cat : "all",
     range: RANGES.some(r => r[0] === saved.range) ? saved.range : "24h", from: saved.from || "", to: saved.to || "", size: [50, 100, 200].includes(saved.size) ? saved.size : 100,
     q: "", page: 1, paused: false, open: null, around: 0, anchor: nowSec(),
-    rows: [], total: 0, sum: null, after: 0, err: "", loading: false, fresh: new Set(), det: {}, node: null, seq: 0, sumAt: 0, loadedAt: 0, scroll: 0, qt: 0,
+    rows: [], total: 0, sum: null, after: 0, err: "", loading: false, fresh: new Set(), det: {}, node: null, shown: false, seq: 0, sumAt: 0, loadedAt: 0, scroll: 0, qt: 0,
   };
   const keep = () => { try { localStorage.setItem(KEY, JSON.stringify({tab: S.tab, kind: S.kind, cat: S.cat, range: S.range, from: S.from, to: S.to, size: S.size})); } catch (e) { /* private mode */ } };
   const $l = sel => (S.node ? S.node.querySelector(sel) : null);
@@ -195,7 +195,7 @@
   function build() {
     const n = document.createElement("div");
     n.className = "card lb"; n.id = "lb";
-    n.innerHTML = `<div class="lb-head"><div class="lb-ttl"><h3>Log</h3><small>Everything the panel does, and everything that goes wrong. Nothing in it is ever deleted.</small></div><span class="sp"></span><div class="tabs lb-tabs" id="lb-tabs"></div></div>
+    n.innerHTML = `<div class="lb-head"><button type="button" class="lb-fold" id="lb-fold" aria-expanded="true" onclick="lbFold()" title="Close the log"><b class="lb-chev">›</b></button><div class="lb-ttl"><h3>Log</h3><small>Everything the panel does, and everything that goes wrong. Nothing in it is ever deleted.</small></div><span class="sp"></span><div class="tabs lb-tabs" id="lb-tabs"></div></div>
       <div class="lb-tools"><label class="lb-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg><input id="lb-q" type="text" placeholder="Search the log: a name, a word, an error…" autocomplete="off" spellcheck="false" data-lpignore="true" value="${esc(S.q)}" oninput="lbSearch(this.value)" onkeydown="lbKey(event)"><button type="button" class="lb-x" id="lb-x" hidden onclick="lbClear()" title="Clear the search" aria-label="Clear the search">✕</button></label>
         <select class="lb-catsel" id="lb-cat" aria-label="Category" title="Show one category of the log" onchange="lbCat(this.value)" onblur="lbCats()"><option value="all">All categories</option></select>
         <div class="lb-kinds" id="lb-kinds"></div><span class="sp"></span><span id="lb-live"></span><button type="button" class="sm" onclick="lbExport()" title="Download what is shown, all of it, as a CSV file (opens in Excel)">⬇ Download</button></div>
@@ -205,9 +205,19 @@
     return n;
   }
 
+  /* closed (the owner, 2027-01-01: "a bar or a button: I press it and it opens"): only its bar is on the page, and nothing is asked from the server; open until it is closed or the panel is loaded again */
+  function bar() {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "lb-bar"; b.setAttribute("aria-expanded", "false"); b.onclick = () => lbFold();
+    b.innerHTML = `<i>${SI.doc}</i><b>Log</b><small>Everything the panel did</small><span class="sp"></span><span class="lb-open">Open</span><b class="lb-chev">›</b>`;
+    return b;
+  }
+
   /* ---- what the operator does */
+  window.lbFold = () => { S.shown = !S.shown; const slot = document.getElementById("lb-slot"); if (!slot) return; lbMount(slot); if (S.shown) slot.scrollIntoView({behavior: "smooth", block: "start"}); };
   window.lbMount = slot => {          // the Dashboard calls it each time it draws itself: the same box is put in the new page
     if (!slot) return;
+    if (!S.shown) { if (!slot.querySelector(".lb-bar")) slot.replaceChildren(bar()); return; }
     const first = !S.node;
     if (first) { S.node = build(); paintBar(); paintList(); }
     if (S.node.parentNode !== slot) slot.replaceChildren(S.node);      // (a box that is there already is not taken out and put back: an open drop-down would close)
@@ -248,9 +258,5 @@
   window.lbExport = () => {          // everything that matches the search, the chips and the time - not only the page on the screen
     const a = document.createElement("a"); a.href = "/api/events/export?" + qs(); a.download = ""; document.body.appendChild(a); a.click(); a.remove();
     toast("Preparing the file - every row that matches goes into it", "ok");
-  };
-  window.lbShow = (kind, cat) => {          // the Dashboard's number chips send you here (Problems → the rows that are problems)
-    S.tab = "live"; S.kind = kind || "all"; S.cat = cat || "all"; S.q = ""; S.paused = false; const i = $l("#lb-q"); if (i) i.value = "";
-    refilter(); const n = document.getElementById("lb"); if (n) n.scrollIntoView({behavior: "smooth", block: "start"});
   };
 })();

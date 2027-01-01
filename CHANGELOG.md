@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.69.447 - The main page shows only what you have to do
+
+> به زبان ساده: صفحه‌ی اصلی panel خلوت شد. فقط کارهایی که خودتان باید انجام بدهید در چهار گروه IP، server، tunnel و panel / node دیده می‌شود. Log یک نوار بسته است که با زدن باز می‌شود، و لیست Tunnel connections برداشته شد.
+> In short: `web/needs.js` («What you need to do»); the Log is one closed bar; the card «Tunnel connections» and the chip «Problems» are gone; «Getting started» is a small chip once it is half done.
+
+The owner, 2027-01-01, with a picture of the main page: "make this minimal ... the logs as a bar or a button that I press to open ... not the tunnel connections like that, only a part where the things I must do are written: changing an IP, a server that is off, a tunnel whose problem was not solved".
+
+- IP addresses: an address that is bad from Iran for its direct configs, and an Iran address closed from abroad for an hour; the button opens «Change IP».
+- Servers: off, no login, SSH port blocked, no internet, disk full, emergency DNS tunnel not working.
+- Tunnels: cut for 10 minutes with nobody repairing it, cut for 30 minutes while the repair runs, unstable for an hour, or a move the Doctor asks a yes for. A younger fault is counted as "with the Doctor". The tunnels of a server that is off are not said twice.
+- Panels and nodes: a panel that does not answer, a node found bad three looks in a row, a WARP config or L2TP that needs a hand.
+- What could not be read says so; it is never shown as fine. While the log is closed the page does not ask for it. Tested: `tests/test_needs.py`.
+
 ## 1.69.446 - L2TP: one button deletes the ended accounts
 
 The owner, 2027-01-01, with a picture of the L2TP page (12 accounts, 7 of them ended): "یک گزینه بذار برای من تو پنل مانیتور که بزنم این اکانت‌های منقضی حذف بشن".
