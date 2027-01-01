@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.69.439 - The reports of the customers go to the Doctor
+
+> به زبان ساده: وقتی ۵ نفر یا بیشتر در صفحه‌ی وضعیت بگویند یک سرویس قطع یا کند است، دکتر خودش همان سرویس را با یک تست سرعت واقعی بررسی می‌کند و نتیجه در همان پیام ربات برای شما می‌آید. اگر واقعاً مشکل باشد، بررسی tunnel هم شروع می‌شود. فقط تعداد گزارش‌ها به panel می‌رسد، نه نام کسی.
+> In short: `services/custrep.py`; the write of the status document brings back `ask.state` (counts only), the Doctor looks, the answer goes to `answer.state` beside the page.
+
+The owner, 2027-01-01: "when more than five people reported, let it go to the Doctor; he looks whether it is slow; sometimes the trouble is on the mobile operators; take the operator and the app into account".
+
+- **The way**: the reviewed action `web_put` prints the file `ask.state` of the same folder after it wrote `data.js`: no new connection, nothing new is opened on either side. The reader takes names and small numbers only.
+- **The look**: one speed test of that config on the probe (within the day's budget of tests, never while the Doctor is off or the whole system is in trouble), its last two hours, its ping against its own week, and the two
+  big mobile operators on the Arvan radar. One look at a time, one per service in half an hour. A config that is not fine starts the Doctor's own look at its tunnel; what follows is by his own rules.
+- **Not tested**: a phone on a mobile operator. The probe stands in a data centre inside Iran; when it finds the config healthy while most reports come from one operator, that is what the message says.
+
 ## 1.69.438 - The status page: when it will be back, by the Doctor's record, and a full cut of Iran is seen
 
 > به زبان ساده: برای صفحه‌ی وضعیت دو چیز اضافه شد. یک: وقتی سرویسی قطع است، زمان حدودی وصل شدن از روی سابقه‌ی تعمیرهای دکتر و قطعی‌های قبلی حساب می‌شود؛ اگر معلوم نباشد، زمانی داده نمی‌شود. دو: اگر اینترنت ایران با خارج کامل قطع شود و هیچ تستی نرسد، صفحه این را می‌فهمد و دیگر «سالم» نمی‌گوید.

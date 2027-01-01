@@ -34,6 +34,7 @@ from ..db import session
 from ..log import get_logger
 from ..models import Config, ConfigSample, RepairCase, Server, Tunnel, TunnelCheck
 from ..ssh import Node, SSHError, run_action
+from . import custrep
 from . import settings as st
 from .events import emit
 
@@ -233,6 +234,7 @@ def collect(now: int | None = None, hide: list[str] | None = None) -> dict:
 
     doc = build(now, configs, hourly, day, runs, hide, ms=ms, latest=latest)
     doc["rev"] = page_rev()
+    doc["ask"] = 1          # (1.69.439) this panel answers the reports of the customers (services/custrep.py)
     shown = [(cid, name, status) for cid, name, status in configs if not hidden(name, hide)]
     tested = max((latest[cid] for cid, _, _ in shown if cid in latest), default=0)
 
@@ -281,11 +283,13 @@ def _server(server_id: int) -> dict | None:
         return None if s is None else {"id": s.id, "name": s.name, "host": s.host, "ssh_user": s.ssh_user, "ssh_port": s.ssh_port, "online": bool(s.online), "role": s.role, "enabled": bool(s.enabled)}
 
 
-def _put(row: dict, path: str, data: bytes) -> None:
+def _put(row: dict, path: str, data: bytes) -> str:
     out = run_action(Node(row["host"], row["ssh_user"], row["ssh_port"]), "web_put", {"PATH": path, "B64": base64.b64encode(data).decode()}, timeout=40)
 
     if "WROTE " not in out:
         raise SSHError("the file was not written: " + out.strip()[-120:])
+
+    return out
 
 
 def _say(level: str, text: str, ref: str) -> None:
@@ -334,7 +338,12 @@ def run() -> None:
 
         doc = collect()
         data = text_of(doc).encode("utf-8")
-        _put(row, c["dir"] + "/data.js", data)
+        custrep.take(_put(row, c["dir"] + "/data.js", data))          # (1.69.439) the write brings back what the customers reported
+        answers = custrep.fresh()
+
+        if answers is not None:
+            _put(row, c["dir"] + "/" + custrep.FILE, answers)
+            custrep.written(answers)
     except (SSHError, ValueError, OSError) as e:
         return _failed(str(e), row["name"])
 

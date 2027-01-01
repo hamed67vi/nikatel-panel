@@ -1863,7 +1863,8 @@ if [ '@MODE@' = on ]; then systemctl enable --now nikatel-rps.service >/dev/null
     # the public status page of the configs (services/statuspage.py, 1.69.369): ONE of its files (the page, its document, its two font files) into a folder under /var/www of a web server (no dot in a folder name, so no "..";
     # written beside and moved, so a visitor never reads half a file; readable by the web server). "WROTE <path>".
     "web_put": (r"""set -e; mkdir -p "$(dirname '@PATH@')"; echo '@B64@' | base64 -d > '@PATH@.nikatel-tmp'; chmod 0644 '@PATH@.nikatel-tmp'; mv -f '@PATH@.nikatel-tmp' '@PATH@'; echo "WROTE @PATH@"
-""", {"PATH": r"^/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}/(index\.html|data\.js|vazirmatn-(arabic|latin)\.woff2)$", "B64": _B64}),
+A="$(dirname '@PATH@')/ask.state"; case '@PATH@' in */data.js) [ -f "$A" ] && [ ! -L "$A" ] && { printf 'ASK '; head -c 8000 "$A" | base64 -w0; echo; };; esac; true
+""", {"PATH": r"^/var/www/[A-Za-z0-9_-]{1,60}(/[A-Za-z0-9_-]{1,60}){0,3}/(index\.html|data\.js|answer\.state|vazirmatn-(arabic|latin)\.woff2)$", "B64": _B64}),
 
     # the GAMING DNS (services/gamedns.py, 1.69.373). `gdns_put`: ONE of its files into /etc/nikatel-gdns (the program, the customer's page, the document of a node, the settings of an exit), readable by
     # root only (the document holds the hashes of the customers' keys), written beside and moved so the service never reads half a file. "WROTE <file>".
