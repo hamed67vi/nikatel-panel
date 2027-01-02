@@ -427,9 +427,17 @@ def _sub(link: str) -> str:
     return link
 
 
-def edit(k: str, name: str | None = None, gb: float | None = None, sub: str | None = None) -> dict:
-    if not KEY.fullmatch(k):
+def _known(k: str) -> None:
+    """Refuse a key that no door has (nothing is asked of a door for it). While no door has been read yet the key is let through: the door itself answers."""
+    with _LOCK:
+        m = merge(_LOOK)
+
+    if not KEY.fullmatch(k) or (m and k not in m):
         raise ValueError("no such outbound")
+
+
+def edit(k: str, name: str | None = None, gb: float | None = None, sub: str | None = None) -> dict:
+    _known(k)
 
     names = dict(st.get("natout").get("names") or {})
     n = dict(names.get(k) or {})
@@ -461,8 +469,7 @@ def _last_one(k: str) -> bool:
 def switch(k: str, on: bool) -> dict:
     doors = _need()
 
-    if not KEY.fullmatch(k):
-        raise ValueError("no such outbound")
+    _known(k)
     if not on and _last_one(k):
         raise ValueError("this is the only connected outbound: add another one first")
 
@@ -472,8 +479,7 @@ def switch(k: str, on: bool) -> dict:
 def drop(k: str) -> dict:
     doors = _need()
 
-    if not KEY.fullmatch(k):
-        raise ValueError("no such outbound")
+    _known(k)
     if _last_one(k):
         raise ValueError("this is the only connected outbound: add another one first")
 

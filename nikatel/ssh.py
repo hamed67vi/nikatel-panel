@@ -1889,6 +1889,12 @@ def beats():
         return [t for t, x in v.items() if x.get("alive")]
     except (KeyError, OSError, ValueError):
         return None
+def again():
+    # a stop that waits for the open connections took 25 to 38 seconds on a busy door, and nobody gets in meanwhile; Xray keeps nothing, so it is ended at once
+    try:
+        sh("systemctl", "kill", "-s", "KILL", U); sh("systemctl", "restart", U)
+    except subprocess.TimeoutExpired:
+        pass      # (the look below says whether it runs)
 def check(f):
     r = sh(D + "xray", "run", "-test", "-c", f)
     return "" if r.returncode == 0 else ((r.stdout + r.stderr).strip().splitlines() or ["refused"])[-1][-200:]
@@ -1905,13 +1911,13 @@ def write():
         os.remove(new); say(err="Xray refused it: " + bad)
     if not os.path.exists(D + "config.first-panel.json"):
         shutil.copy2(D + "config.json", D + "config.first-panel.json")
-    shutil.copy2(D + "config.json", old); os.replace(new, D + "config.json"); sh("systemctl", "restart", U)
+    shutil.copy2(D + "config.json", old); os.replace(new, D + "config.json"); again()
     end = time.time() + 40
     while time.time() < end:
         time.sleep(1.5); now = beats()
         if now or (now == [] and before == [] and time.time() > end - 20):      # (nothing answered before either: the door runs, that is all there is to see)
             return say(ok=True)
-    shutil.copy2(old, D + "config.json"); sh("systemctl", "restart", U)
+    shutil.copy2(old, D + "config.json"); again()
     say(err="nothing answered after the change, so the door was put back as it was")
 w = P["do"]
 if w == "try":

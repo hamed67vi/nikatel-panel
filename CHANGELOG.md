@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.69.455 - A change of an outbound takes the door down for a second, not for half a minute
+
+> به زبان ساده: وقتی outboundی را اضافه، خاموش یا حذف می‌کردید، سرویس روی یک سرور شلوغ تا ۳۸ ثانیه بسته می‌ماند تا اتصال‌های قدیمی تمام شوند. حالا فوری بسته و دوباره باز می‌شود و قطعی حدود یک ثانیه است.
+> In short: `natout_do` ends the old Xray with KILL before the restart; a slow restart no longer leaves a change unchecked.
+
+Seen on the first use, 2027-01-02: the two doors needed 25 and 38 seconds to stop, and the panel reported a timeout although the door came up well.
+
+A change for an outbound that no door has is now refused ("no such outbound") instead of being answered as done.
+
 ## 1.69.454 - Outbounds: the ways abroad of the national subscriptions, in Network
 
 > به زبان ساده: در بخش Network یک تب ساده به اسم Outbounds آمد. هر outbound را با لینکش اضافه می‌کنید و panel نشان می‌دهد وصل است یا قطع، الان چقدر پهنای باند می‌برد و چقدر حجم دارد. وقتی یکی قطع شود، یکی دیگر خودکار جایش را می‌گیرد، یا اگر بخواهید بار بین همه تقسیم می‌شود. هیچ تست سرعتی گرفته نمی‌شود.

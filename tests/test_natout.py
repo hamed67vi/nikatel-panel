@@ -114,6 +114,12 @@ def test_a_config_xray_refuses_is_never_put_and_one_that_kills_the_door_goes_bac
     assert "put back" in door.run("do", do="off", key="192.0.2.2:443")["err"] and door.cfg() == before
 
 
+def test_a_change_ends_the_old_process_at_once_instead_of_waiting_for_its_connections(door, tmp_path):
+    door.run("do", do="share")
+    said = (tmp_path / "restarts").read_text().splitlines()
+    assert said == ["kill -s KILL nikatel-melidoor", "restart nikatel-melidoor"]
+
+
 def test_rates_and_counting_survive_a_restart_of_the_door():
     a = {"t": 100.0, "outs": {"k:1": {"down": 1000, "up": 0}}}
     b = {"t": 110.0, "outs": {"k:1": {"down": 11000, "up": 0}}}
@@ -232,3 +238,13 @@ def test_a_change_that_one_door_put_back_is_not_tried_on_the_other(two, monkeypa
     monkeypatch.setattr(natout, "_act", lambda d, **w: asked.append(d["id"]) or {"err": "timeout after 110s"})
     natout._each(natout._doors(), do="share")
     assert asked == [1, 2]
+
+
+def test_a_key_no_door_has_is_refused_and_no_door_is_asked(two):
+    natout.look()
+
+    for f in (lambda: natout.switch("192.0.2.9:9", False), lambda: natout.drop("192.0.2.9:9"), lambda: natout.edit("192.0.2.9:9", name="x")):
+        with pytest.raises(ValueError, match="no such outbound"):
+            f()
+
+    assert two.sent == [] and two.doc["names"] == {}
