@@ -412,8 +412,12 @@ def _add(doors: list[dict], ob: dict, k: str, name: str, gb: float, sub: str) ->
         return "Not added: it does not reach abroad from any door" + (f" ({why})" if why else "")
 
     err = _each(doors, do="add", out=ob)
+
+    if len([x for x in err.split(" · ") if x]) >= len(doors) or (err.startswith(f"{doors[0]['name']}: ") and ("put back" in err or "refused" in err)):          # (no door took it)
+        return err
+
     _number([k])
-    edit(k, name=name or None, gb=gb or None, sub=sub or None)
+    _keep(k, name=name or None, gb=gb or None, sub=sub or None)
     _say("info", f"{title(k)} ({k}) was added to the national outbounds.")
     return err
 
@@ -438,7 +442,10 @@ def _known(k: str) -> None:
 
 def edit(k: str, name: str | None = None, gb: float | None = None, sub: str | None = None) -> dict:
     _known(k)
+    return _keep(k, name, gb, sub)
 
+
+def _keep(k: str, name: str | None = None, gb: float | None = None, sub: str | None = None) -> dict:
     names = dict(st.get("natout").get("names") or {})
     n = dict(names.get(k) or {})
 

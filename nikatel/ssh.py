@@ -1915,8 +1915,12 @@ def write():
     end = time.time() + 40
     while time.time() < end:
         time.sleep(1.5); now = beats()
-        if now or (now == [] and before == [] and time.time() > end - 20):      # (nothing answered before either: the door runs, that is all there is to see)
+        if now:
             return say(ok=True)
+        if not before and time.time() > end - 30:      # (nothing answered before either, or the door was too full to say: then the change cannot make it worse, and a new outbound is the cure; it stays when the door runs)
+            break
+    if not before and sh("systemctl", "is-active", "--quiet", U).returncode == 0:
+        return say(ok=True)
     shutil.copy2(old, D + "config.json"); again()
     say(err="nothing answered after the change, so the door was put back as it was")
 w = P["do"]

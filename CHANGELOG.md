@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.69.456 - A new outbound goes in also while every other one is cut
+
+> به زبان ساده: وقتی همه‌ی outboundها قطع بودند و سرور زیر فشار بود، outbound جدید اضافه نمی‌شد و panel آن را برمی‌گرداند. حالا در همان حالت هم اضافه می‌شود.
+> In short: `natout_do` puts a change back only when something answered before it; `_add` names the new outbound before any look has seen it.
+
+Seen on 2027-01-03: both outbounds were cut, the door was too full to answer within the check, and the good new outbound was taken out again. The sentence shown ("no such outbound") was wrong too: the name was saved through the check for known outbounds.
+
 ## 1.69.455 - A change of an outbound takes the door down for a second, not for half a minute
 
 > به زبان ساده: وقتی outboundی را اضافه، خاموش یا حذف می‌کردید، سرویس روی یک سرور شلوغ تا ۳۸ ثانیه بسته می‌ماند تا اتصال‌های قدیمی تمام شوند. حالا فوری بسته و دوباره باز می‌شود و قطعی حدود یک ثانیه است.

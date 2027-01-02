@@ -114,6 +114,12 @@ def test_a_config_xray_refuses_is_never_put_and_one_that_kills_the_door_goes_bac
     assert "put back" in door.run("do", do="off", key="192.0.2.2:443")["err"] and door.cfg() == before
 
 
+def test_a_new_outbound_stays_when_nothing_answered_before_it_either(door):
+    door.alive.clear()
+    assert door.run("do", do="add", out=natout.flat(gateway.outbound_from_uri(VLESS, "x"))) == {"ok": True}
+    assert "x-3" in {o["tag"] for o in door.cfg()["outbounds"]}
+
+
 def test_a_change_ends_the_old_process_at_once_instead_of_waiting_for_its_connections(door, tmp_path):
     door.run("do", do="share")
     said = (tmp_path / "restarts").read_text().splitlines()
@@ -248,3 +254,14 @@ def test_a_key_no_door_has_is_refused_and_no_door_is_asked(two):
             f()
 
     assert two.sent == [] and two.doc["names"] == {}
+
+
+def test_add_works_when_the_doors_were_already_read_and_says_nothing_was_added_when_no_door_took_it(two, monkeypatch):
+    natout.look()
+    natout.add(VLESS, "second")
+    assert two.doc["names"]["192.0.2.9:443"]["name"] == "second" and not natout.state(False)["busy"]["error"]
+    two.doc["names"].clear()
+    two.said.clear()
+    monkeypatch.setattr(natout, "_each", lambda doors, **w: "ir1: timeout · ir2: timeout")
+    natout.add(VLESS, "second")
+    assert not two.doc["names"] and not two.said and "ir1" in natout.state(False)["busy"]["error"]
