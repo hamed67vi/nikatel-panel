@@ -63,6 +63,37 @@ _UNITS = r"^([A-Za-z0-9][A-Za-z0-9._@-]{0,63}(\.service)?( |$))+$"
 _NFT_AWK = r"""/^[ \t]*chain p[0-9]+ [{]/ {p=$2; sub(/^p/,"",p)} /counter packets/ {d=""; if ($0 ~ /comment "rx"/) d="rx"; else if ($0 ~ /comment "tx"/) d="tx"; b=""; for(i=1;i<=NF;i++) if ($i=="bytes") b=$(i+1); if (d!="" && b!="") print "C " p " " d " " b}"""
 
 SCRIPTS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # the national doors (services/natout.py, 1.69.454), a read: one line "NATOUT {json}" with every outbound (on, alive, delay, bytes carried) from the door's own Xray; no secret, no test
+    "natout_look": (r"""python3 - <<'NKPY'
+import json, time, urllib.request
+D = "/opt/nikatel-melidoor/"
+try:
+    c = json.load(open(D + "config.json"))
+except (OSError, ValueError):
+    print("NATOUT " + json.dumps({"err": "no door on this server"})); raise SystemExit
+T = {o.get("tag", ""): o for o in c["outbounds"]}
+def key(o):
+    while (p := ((o.get("streamSettings") or {}).get("sockopt") or {}).get("dialerProxy")) in T:
+        o = T[p]
+    s = o["settings"]; s = (s.get("vnext") or s.get("servers") or [s])[0]
+    return "%s:%s" % (s["address"], s["port"])
+try:
+    v = json.load(urllib.request.urlopen("http://" + c["metrics"]["listen"] + "/debug/vars", timeout=4))
+except (KeyError, OSError, ValueError):
+    v = {}
+b = v.get("observatory") or {}; n = (v.get("stats") or {}).get("outbound") or {}
+b = {t: x for t, x in b.items() if x.get("last_try_time")}
+r = {"t": round(time.time(), 1), "ready": bool(v), "mode": "", "outs": {}, "back": [sum(1 for t in b if t[:2] == "d-" and b[t].get("alive")), sum(1 for t in T if t[:2] == "d-")]}
+for a in c["routing"].get("balancers", []):
+    if "e-" in a["selector"]:
+        r["mode"] = "share" if a["strategy"]["type"] == "roundRobin" else "switch"
+for t, o in T.items():
+    if t[:2] in ("e-", "z-"):
+        s = n.get(t) or {}; x = b.get(t)
+        r["outs"][key(o)] = {"on": t[0] == "e", "ok": bool(x.get("alive")) if x else None, "ms": (x or {}).get("delay", 0) if (x or {}).get("alive") else 0, "down": s.get("downlink", 0), "up": s.get("uplink", 0)}
+print("NATOUT " + json.dumps(r, separators=(",", ":")))
+NKPY
+""", {}),
     # the DNS tunnel (services/dnstunnel.py, 1.69.440), a read: one random name of the zone asked through each resolver; "DNSASK <resolver> ok|fail" (the tunnel's server says NOERROR with no authority)
     "dnstun_ask": (r"""command -v python3 >/dev/null 2>&1 || { echo "DNSASK none"; exit 0; }
 python3 - '@ZONE@' @RES@ <<'NKPY'
@@ -1817,6 +1848,118 @@ _PATH = r"^/(etc/(systemd/system|backhaul|backpack|paqet|nikatel-chisel|nikatel-
 _TNAME = r"^[a-z0-9][a-z0-9-]{0,14}$"
 
 ACTIONS: dict[str, tuple[str, Mapping[str, str]]] = {
+    # one change on a national door (services/natout.py, 1.69.454): try / add / on / off / drop an outbound, switch / share, ready. The new config is tested by Xray first, the old one is kept beside it, and it goes back by
+    # itself when nothing answers after the restart. B64 = the change as JSON. Prints one line "NATOUT {json}".
+    "natout_do": (r"""python3 - <<'NKPY'
+import base64, json, os, shutil, subprocess, sys, tempfile, time, urllib.parse, urllib.request
+D = "/opt/nikatel-melidoor/"; U = "nikatel-melidoor"; M = "127.0.0.1:28590"; TRY = 28592
+P = json.loads(base64.b64decode("@B64@"))
+def say(**k):
+    print("NATOUT " + json.dumps(k, separators=(",", ":"))); raise SystemExit
+def sh(*a, t=30):
+    return subprocess.run(a, capture_output=True, text=True, timeout=t, stdin=subprocess.DEVNULL)
+try:
+    c = json.load(open(D + "config.json"))
+except (OSError, ValueError):
+    say(err="no door on this server")
+O = c["outbounds"]; T = {o.get("tag", ""): o for o in O}
+def via(o):
+    return ((o.get("streamSettings") or {}).get("sockopt") or {}).get("dialerProxy")
+def key(o):
+    while via(o) in T:
+        o = T[via(o)]
+    s = o["settings"]; s = (s.get("vnext") or s.get("servers") or [s])[0]
+    return "%s:%s" % (s["address"], s["port"])
+mine = [o for o in O if o.get("tag", "")[:2] in ("e-", "z-")]
+bal = next((b for b in c["routing"].get("balancers", []) if "e-" in b["selector"]), None)
+probe = (c.get("observatory") or {}).get("probeURL", "")
+if not bal or not probe or not bal.get("fallbackTag"):
+    say(err="this door has no automatic choice yet")
+shape = next((o for o in mine if via(o) in T and o["protocol"] == "vless"), None)      # our own encrypted line that goes inside an outbound of somebody else
+def pair(n, out):
+    out = dict(out)
+    if shape is None:
+        out["tag"] = "e-%d" % n
+        return [out]
+    o = json.loads(json.dumps(shape)); o["tag"] = "e-%d" % n; o["streamSettings"]["sockopt"]["dialerProxy"] = "x-%d" % n; out["tag"] = "x-%d" % n
+    return [o, out]
+def beats():
+    try:
+        v = json.load(urllib.request.urlopen("http://" + c["metrics"]["listen"] + "/debug/vars", timeout=4)).get("observatory") or {}
+        return [t for t, x in v.items() if x.get("alive")]
+    except (KeyError, OSError, ValueError):
+        return None
+def check(f):
+    r = sh(D + "xray", "run", "-test", "-c", f)
+    return "" if r.returncode == 0 else ((r.stdout + r.stderr).strip().splitlines() or ["refused"])[-1][-200:]
+def write():
+    before = beats()
+    c["metrics"] = {"tag": "nk-metrics", "listen": M}; c["stats"] = {}
+    c.setdefault("policy", {}).setdefault("system", {}).update(statsOutboundUplink=True, statsOutboundDownlink=True)
+    new, old = D + "panel-new.json", D + "config.before-panel.json"
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(c, f)
+    bad = check(new)
+    if bad:
+        os.remove(new); say(err="Xray refused it: " + bad)
+    if not os.path.exists(D + "config.first-panel.json"):
+        shutil.copy2(D + "config.json", D + "config.first-panel.json")
+    shutil.copy2(D + "config.json", old); os.replace(new, D + "config.json"); sh("systemctl", "restart", U)
+    end = time.time() + 40
+    while time.time() < end:
+        time.sleep(1.5); now = beats()
+        if now or (now == [] and before == [] and time.time() > end - 20):      # (nothing answered before either: the door runs, that is all there is to see)
+            return say(ok=True)
+    shutil.copy2(old, D + "config.json"); sh("systemctl", "restart", U)
+    say(err="nothing answered after the change, so the door was put back as it was")
+w = P["do"]
+if w == "try":
+    u = urllib.parse.urlsplit(probe); t = {"log": {"loglevel": "none"}, "outbounds": pair(1, P["out"]),
+        "inbounds": [{"tag": "t", "listen": "127.0.0.1", "port": TRY, "protocol": "dokodemo-door", "settings": {"address": u.hostname, "port": u.port or 80, "network": "tcp"}}]}
+    fd, f = tempfile.mkstemp(suffix=".json", dir="/run")
+    with os.fdopen(fd, "w") as h:
+        json.dump(t, h)
+    x = None
+    try:
+        bad = check(f)
+        if bad:
+            say(err="Xray refused it: " + bad)
+        x = subprocess.Popen([D + "xray", "run", "-c", f], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1.5)
+        for _ in range(3):
+            r = sh("curl", "-s", "-o", "/dev/null", "-m", "9", "-w", "%{http_code} %{time_total}", "http://127.0.0.1:%d/" % TRY).stdout.split()
+            if r and r[0] != "000":
+                say(ok=True, ms=round(float(r[1]) * 1000))
+        say(ok=False)
+    finally:
+        if x:
+            x.terminate(); x.wait()
+        os.remove(f)
+hit = next((o for o in mine if key(o) == P.get("key")), None)
+if w == "add":
+    k = key(P["out"]); hit = next((o for o in mine if key(o) == k), None)
+    n = int(hit["tag"][2:]) if hit else max([int(o["tag"][2:]) for o in mine if o["tag"][2:].isdigit()] + [0]) + 1
+    gone = {hit["tag"], via(hit)} if hit else set()
+    c["outbounds"] = [o for o in O if o.get("tag") not in gone] + pair(n, P["out"]); write()
+if w in ("on", "off", "drop"):
+    if not hit:
+        say(ok=True, same=True)
+    if w == "drop":
+        gone = {hit["tag"], via(hit)}; c["outbounds"] = [o for o in O if o.get("tag") not in gone]
+    else:
+        t = ("e-" if w == "on" else "z-") + hit["tag"][2:]
+        if t == hit["tag"]:
+            say(ok=True, same=True)
+        hit["tag"] = t
+    write()
+if w in ("switch", "share", "ready"):
+    s = {"switch": "leastPing", "share": "roundRobin"}.get(w) or bal["strategy"]["type"]
+    if bal["strategy"]["type"] == s and (c.get("metrics") or {}).get("listen") == M:
+        say(ok=True, same=True)
+    bal["strategy"] = {"type": s}; write()
+say(err="unknown")
+NKPY
+""", {"B64": r"^[A-Za-z0-9+/=]{4,20000}$"}),
     # a new server that is to carry a DNS tunnel (services/replace.py, 1.69.440): the system's own resolver gives up port 53 and the UDP buffers are made big enough for one shared socket
     "dnstun_prep": (r"""mkdir -p /etc/systemd/resolved.conf.d
 printf '[Resolve]\\nDNSStubListener=no\\n' > /etc/systemd/resolved.conf.d/nikatel-dns.conf
@@ -4534,6 +4677,43 @@ def run_action(node: Node, name: str, params: Mapping[str, str] | None = None, t
 
     log.info("action %s on %s params=%s", name, node.host, {k: ("…" if k in ("B64", "KEY", "TOKEN") else v) for k, v in params.items()})   # payloads (files, passwords, keys) stay out of the log
     return _exec(node, script, timeout)
+
+
+def run_way(node: Node, way: str, name: str, params: Mapping[str, str] | None = None, action: bool = False, timeout: int = 40) -> str:
+    """Run one reviewed script (or action) on a server that is closed from abroad, through a SOCKS address on the panel's own host (`way`, 127.0.0.1:port; services/natout.py). That line is very thin, so it has a shared
+    connection of its OWN (the control path `w-...`): the other jobs of the panel never find it and never pour their work into it. Nothing falls back on it by itself."""
+    if not re.fullmatch(r"127\.0\.0\.1:\d{2,5}", way):
+        raise ValueError("bad way in")
+
+    if action:
+        if get_settings().read_only:
+            raise SSHError("the panel is in read-only mode: set NIKATEL_READ_ONLY=false on the server to allow repairs")
+
+        script = render_action(name, params or {})
+        log.info("action %s on %s through the way in", name, node.host)
+    else:
+        script = _script_text(name, params)
+
+    s = get_settings()
+    (s.data_dir / "cm").mkdir(parents=True, exist_ok=True)
+    cmd = ["ssh", "-i", str(s.ssh_key), "-p", str(node.port), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={s.known_hosts}", "-o", "ConnectTimeout=25",
+           "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "-o", "Compression=yes", "-o", "LogLevel=ERROR", "-o", "ControlMaster=auto", "-o", f"ControlPath={s.data_dir / 'cm' / 'w-%C'}",
+           "-o", "ControlPersist=600", "-o", f"ProxyCommand=nc -X 5 -x {way} %h %p", "--", target(node), "bash -s"]
+
+    try:
+        r = subprocess.run(cmd, input=script.encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, check=False)
+    except FileNotFoundError:
+        raise SSHError("ssh is not installed on the panel server") from None
+    except subprocess.TimeoutExpired:
+        _stop_master(cmd[:-3] + ["-O", "stop"] + cmd[-3:-1])
+        raise SSHError(f"timeout after {timeout}s") from None
+
+    out = r.stdout.decode("utf-8", "replace")
+
+    if r.returncode != 0:
+        raise SSHError(("the way into Iran does not answer" if r.returncode == 255 else (out.strip().splitlines() or [f"exit {r.returncode}"])[-1])[:200], r.returncode)
+
+    return out
 
 
 def render_action(name: str, params: Mapping[str, str]) -> str:

@@ -65,6 +65,7 @@ from .services import (
     lanes,
     livebw,
     logcapture,
+    natout,
     netwatch,
     nodedns,
     nodes,
@@ -184,7 +185,7 @@ class _BodyLimit:
 _STAMPED = (
     "app.js", "analyst.js", "knowledge.js", "review.js", "outbound.js", "bale.js", "pg_common.js", "pg_access.js", "pg_nodes.js", "pg_srvnode.js", "pg_cores.js",
     "pg_admin.js", "pg_roles.js", "pg_client.js", "pg_users.js", "pg_hosts.js", "pg_kinds.js", "pg_usage.js", "pg_configs.js", "pg_update.js", "replace.js", "newip.js", "lab.js", "logbox.js", "needs.js",
-    "logbox.css", "one.css", "verwatch.js", "i18n.fa.log.js", "costs.js", "gamedns.js", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css",
+    "logbox.css", "one.css", "verwatch.js", "i18n.fa.log.js", "costs.js", "gamedns.js", "natout.js", "natout.css", "l2tp.js", "l2tp.css", "pg.css", "pg_access.css", "pg_nodes.css", "pg_cores.css", "pg_admin.css",
     "pg_usage.css", "pg_configs.css", "pg_kinds.css", "lab.css", "costs.css", "doctor.css", "fluid.css", "uikit.css", "login.css", "light.css", "app.css", "mobile.css",
     "mobile2.css", "early.js", "fluid.js", "i18n.js", "i18n.fa.ui.js", "i18n.fa.msg.js", "i18n.fa.doctor.js", "i18n.fa.ui2.js"
 )
@@ -327,6 +328,7 @@ def _register_jobs() -> None:
     jobs.register("duel", duel.EVERY, duel.run)                    # the duel (1.69.268): a tunnel and its warm standby tested one after the other, round after round; a standby that is clearly faster in every round becomes the tunnel's type, by the Doctor's own no-cut change and its rails
     jobs.register("movefinish", 60, failover.resume_finish)       # the end of a move that a restart of the panel cut short (wait for the users, remove the old tunnel, give the new one its name) is finished (the next version, services/failover.py)
     jobs.register("ways", ways.EVERY, ways.run)                           # (1.69.338) every road the Doctor knows to a foreign server that is filtered in Iran (direct, the other way round, in two pieces), ranked once a day and told when the best changes
+    jobs.register("natout", natout.EVERY, natout.run)                     # (1.69.454) the outbounds of the national doors: one small read a minute (alive, bytes carried), no test; nothing while no door is chosen
     jobs.register("gamedns", gamedns.EVERY, gamedns.run)                  # (1.69.373) the gaming DNS: one read of every node each half minute, the registrations of the customers into the document, the document to the nodes; nothing without a node
     jobs.register("statuspage", statuspage.EVERY, statuspage.run)         # (1.69.369) the public status page of the configs: one small document a minute to the owner's web server; off until he switches it on
     jobs.register("speedcap", speedcap.EVERY, speedcap.run)               # (1.69.352) an Iran server whose CPU stays full holds every connection of a user to a number of megabits, step by step, and lets go when it is calm: a few heavy downloads must not take the server from everybody

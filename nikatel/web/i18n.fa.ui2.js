@@ -6,6 +6,22 @@ I18N.add({
 "not enough data yet": "هنوز داده‌ی کافی نیست", "no checks yet": "هنوز بررسی‌ای انجام نشده", "the two passwords differ": "دو گذرواژه یکی نیستند",
 "Click to copy the address": "برای کپی آدرس کلیک کنید", "Click for the details": "برای جزئیات کلیک کنید", "Click to open the user": "برای باز کردن کاربر کلیک کنید", "Open it": "بازش کن", "open the list": "بازکردن لیست",
 
+/* ---- Network: Outbounds (1.69.454) */
+"Outbounds": "Outboundها", "Reading the doors…": "در حال خواندن سرورها…", "No door is set up yet.": "هنوز سروری برای این بخش انتخاب نشده است.", "No outbound yet.": "هنوز outboundی اضافه نشده است.",
+"Connected": "وصل", "All are cut, the slow backup line carries the customers": "همه قطع‌اند و مشتری‌ها روی خط پشتیبان کند هستند", "All are cut": "همه قطع‌اند", "Not known": "نامشخص", "not known": "نامشخص", "cut": "قطع", "connected": "وصل",
+"Backup line: ready": "خط پشتیبان: آماده", "Backup line: does not answer": "خط پشتیبان: جواب نمی‌دهد", "No answer now from {}": "الان از {} جوابی نمی‌رسد",
+"Switch by itself": "سوییچ خودکار", "Share the load": "تقسیم بار", "＋ Add outbound": "＋ افزودن outbound", "Add outbound": "افزودن outbound", "about a minute": "حدود یک دقیقه",
+"The quickest connected outbound carries everybody; when it is cut, the next one takes over within seconds": "سریع‌ترین outbound وصل همه را می‌برد؛ وقتی قطع شود، بعدی در چند ثانیه جایش را می‌گیرد",
+"Every connected outbound gets its turn; one that is cut is left out by itself": "اتصال‌ها بین همه‌ی outboundهای وصل تقسیم می‌شود؛ هر کدام قطع شود خودکار کنار می‌رود",
+"Name, volume, remove": "نام، حجم، حذف", "Config link": "لینک کانفیگ", "Volume in GB": "حجم به گیگ", "Subscription link, to read the volume by itself": "لینک اشتراک، تا حجم خودکار خوانده شود", "saved; type a new one to change it": "ذخیره شده؛ برای تغییر، لینک جدید بنویسید",
+"✕ Paste the config link first": "✕ اول لینک کانفیگ را بگذارید", "left of {}": "مانده از {}", "Today: {}": "امروز: {}", "Most seen: {}": "بیشترین: {}", "from {} only": "فقط از {}",
+"Switch off {}? Its customers go to the other outbounds.": "{} خاموش شود؟ مشتری‌هایش به outboundهای دیگر می‌روند.", "Remove {}? You need its link to add it again.": "{} حذف شود؟ برای اضافه کردن دوباره به لینکش نیاز دارید.",
+"another change is still running": "یک تغییر دیگر هنوز در حال انجام است", "no door is chosen yet": "هنوز سروری انتخاب نشده است", "no such outbound": "چنین outboundی وجود ندارد", "this is the only connected outbound: add another one first": "این تنها outbound وصل است: اول یکی دیگر اضافه کنید",
+"the subscription link must start with http:// or https://": "لینک اشتراک باید با http:// یا https:// شروع شود", "the way in must be an address on this host: 127.0.0.1:port": "راه ورود باید آدرسی روی همین سرور باشد: 127.0.0.1:port", "a door must be one of your Iran servers": "این سرور باید یکی از سرورهای ایران شما باشد",
+"the name {} has no address": "نام {} آدرسی ندارد", "Adding {}": "در حال افزودن {}", "Removing {}": "در حال حذف {}", "Switching on {}": "در حال روشن کردن {}", "Switching off {}": "در حال خاموش کردن {}", "Changing the way they are used": "در حال تغییر روش استفاده", "Preparing the doors": "در حال آماده کردن سرورها",
+"Not added: it does not reach abroad from any door": "اضافه نشد: از هیچ سروری به خارج نمی‌رسد", "Not added: it does not reach abroad from any door ({})": "اضافه نشد: از هیچ سروری به خارج نمی‌رسد ({})",
+"The ways abroad of the national subscriptions: connected or cut, how much each carries now and how much volume is left. When one is cut, another takes over by itself.": "راه‌های خروج اشتراک ملی: وصل یا قطع، مصرف لحظه‌ای هر کدام و حجم مانده. وقتی یکی قطع شود، یکی دیگر خودکار جایش را می‌گیرد.",
+
 /* ---- dashboard: problems and reasons */
 "No section starts with that.": "هیچ بخشی با این شروع نمی‌شود.", "＋ free space": "＋ جای خالی",
 "the domain does not resolve": "دامنه پیدا نمی‌شود", "TLS handshake failed (blocked, or the TLS settings are wrong)": "دست‌دهی TLS ناموفق بود (مسدود شده یا تنظیمات TLS اشتباه است)", "no answer within 5 seconds": "تا ۵ ثانیه پاسخی نیامد", "the port refuses the connection": "پورت اتصال را رد می‌کند",

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.454 - Outbounds: the ways abroad of the national subscriptions, in Network
+
+> به زبان ساده: در بخش Network یک تب ساده به اسم Outbounds آمد. هر outbound را با لینکش اضافه می‌کنید و panel نشان می‌دهد وصل است یا قطع، الان چقدر پهنای باند می‌برد و چقدر حجم دارد. وقتی یکی قطع شود، یکی دیگر خودکار جایش را می‌گیرد، یا اگر بخواهید بار بین همه تقسیم می‌شود. هیچ تست سرعتی گرفته نمی‌شود.
+> In short: `services/natout.py`, `/api/natout`, `web/natout.js`, script `natout_look`, action `natout_do`, `ssh.run_way`.
+
+The owner, 2027-01-02, translated: "put Outbound in the Network section, very simple: live bandwidth, volume, connection state, and above all it switches by itself or balances the load; I do not want a speed test".
+
+- The choice is made by the Xray of the door, every 20 seconds, so it works also while the panel cannot reach Iran: `Switch by itself` (the quickest living one) or `Share the load` (every living one in turn). When all are cut, the slow line of our own carries the customers.
+- The numbers are read from that Xray: alive or not, and the bytes carried. No test, next to no traffic. "Most seen" is the highest bandwidth the customers really pulled through an outbound.
+- A new outbound is tried on the side first; when it reaches abroad from no door, nothing changes. A change is tested by Xray, the old config is kept, and it goes back by itself when nothing answers after the restart.
+- A door that is closed from abroad is reached through a SOCKS address on the panel's host (`run_way`), with a connection of its own: no other job of the panel uses that thin line.
+- The link of an outbound is not kept in the panel, the subscription link is never shown again.
+- Tested: `tests/test_natout.py`.
+
 ## 1.69.453 - The Iran-IP name stays where it works, and goes back there when its own server is closed
 
 > به زبان ساده: سرویس «آی‌پی ایران» روی یک server ایران است. اگر آن server به خارج بسته باشد و آدرسش روی یک server دیگر کار کند، دکتر دیگر آدرس را برنمی‌گرداند. اگر هم روی server بسته مانده باشد، دکتر خودش آن را روی server سالم می‌گذارد.
