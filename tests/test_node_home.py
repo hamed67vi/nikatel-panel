@@ -199,3 +199,70 @@ def test_the_five_minute_look_of_the_quality_job_reads_the_homes(monkeypatch):
     monkeypatch.setattr(dnsheal, "_dialled", dict)
     dnsheal.look({})
     assert nodehome.at_home("exit.example.test", HOME)
+
+
+# ------------------------------------------------------------------ 1.69.453: the address itself is asked
+@pytest.fixture(autouse=True)
+def _no_answer(monkeypatch):
+    """No test asks a real address: an address serves only when a test says so."""
+    monkeypatch.setattr(nodehome, "serves", lambda ip, port, sni: None)
+
+
+def test_an_address_serves_when_most_of_the_requests_bring_data_back():
+    assert nodehome.verdict(4) is True and nodehome.verdict(3) is True and nodehome.verdict(2) is None and nodehome.verdict(1) is False and nodehome.verdict(0) is False
+
+
+def test_a_name_that_is_served_where_it_points_stays_and_the_address_is_remembered(monkeypatch):
+    """1.69.453 - 2027-01-01: the users of the node were carried by hand through another Iran server, and the Doctor pointed the name home, to a server that was closed toward abroad."""
+    mh._servers()
+    started, t0 = _started(monkeypatch), time.time()
+    monkeypatch.setattr(nodehome, "serves", lambda ip, port, sni: ip == AWAY)
+    assert nodehome.look(t0) == [] and nodehome.look(t0 + nodehome.AFTER + 1) == [] and started == [] and nodehome._SEEN == {}
+    assert nodehome.st.get("nodehome")["relay"] == {"exit.example.test": [AWAY]}
+
+    monkeypatch.setitem(dnscache.CACHE, "rows", [_r("exit.example.test", [HOME])])          # somebody points it home while home is closed: back to the relay after two looks
+    monkeypatch.setitem(dnscache.CACHE, "at", t0 + 1000)
+    assert nodehome.look(t0 + 1000) == [] and nodehome.look(t0 + 1000 + nodehome.AFTER + 1) == ["exit.example.test"]
+    label, fn, args, _kw = started[0]
+    assert label == "exit.example.test" and fn is nodehome._fix and args[0]["relay"] is True and args[0]["new"] == AWAY and args[0]["old"] == [HOME]
+
+
+@pytest.mark.parametrize("home,away", [(True, True), (None, True), (False, False), (False, None)])
+def test_a_name_at_home_goes_to_the_relay_only_when_home_is_closed_and_the_relay_serves(monkeypatch, home, away):
+    mh._servers()
+    started, t0 = _started(monkeypatch), time.time()
+    nodehome.st.put("nodehome", {"relay": {"exit.example.test": [AWAY]}})
+    monkeypatch.setitem(dnscache.CACHE, "rows", [_r("exit.example.test", [HOME])])
+    monkeypatch.setattr(nodehome, "serves", lambda ip, port, sni: home if ip == HOME else away)
+    assert nodehome.look(t0) == [] and nodehome.look(t0 + nodehome.AFTER + 1) == [] and started == []
+
+
+def test_the_story_of_the_way_to_the_relay(monkeypatch):
+    said, told, calls = [], [], []
+    monkeypatch.setattr(autopilot, "_say", lambda aid, text, **kw: said.append((text, kw)))
+    monkeypatch.setattr(failover, "point_names", lambda aid, names, iran_id, tag="create": calls.append((names, iran_id, tag)) or [{"before": {}}])
+    monkeypatch.setattr(nodehome, "emit", lambda db, level, domain, text, ref="": told.append((level, text)))
+    nodehome._fix(5, {"fqdn": "exit.example.test", "old": [HOME], "at": "a", "new": AWAY, "port": 443, "node": "N", "server_id": 7, "server": "b", "relay": True})
+    assert calls == [(["exit.example.test"], 7, "home")] and "bring no data back" in said[0][0] and said[-1][1] == {"done": True, "ok": True}
+    assert len(told) == 1 and "the Doctor pointed the name at b" in told[0][1]
+
+
+def test_a_relay_that_closes_gives_the_name_to_the_next_relay_that_serves(monkeypatch):
+    """1.69.453 - the owner, 2027-01-02: "a lasting way with several servers"."""
+    from nikatel.db import session
+    from nikatel.models import Server
+
+    mh._servers()
+
+    with session() as db:
+        db.add(Server(name="third", host="203.0.113.77", role="iran", online=True))
+
+    started, t0, ok = _started(monkeypatch), time.time(), {"203.0.113.77"}
+    nodehome.set_relays("exit.example.test", [AWAY, "203.0.113.78", "203.0.113.77"])          # (.78 is no server of the panel: never used)
+    monkeypatch.setattr(nodehome, "serves", lambda ip, port, sni: ip in ok)
+    assert nodehome.look(t0) == [] and nodehome.look(t0 + nodehome.AFTER + 1) == ["exit.example.test"]
+    row = started[0][2][0]
+    assert row["relay"] is True and row["old"] == [AWAY] and row["new"] == "203.0.113.77" and row["server"] == "third"
+
+    monkeypatch.setitem(dnscache.CACHE, "rows", [_r("exit.example.test", ["203.0.113.77"])])          # it serves there: it stays, and that relay is first in the list now
+    assert nodehome.look(t0 + 300) == [] and nodehome._relays()["exit.example.test"] == ["203.0.113.77", AWAY, "203.0.113.78"]

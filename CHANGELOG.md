@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.69.453 - The Iran-IP name stays where it works, and goes back there when its own server is closed
+
+> به زبان ساده: سرویس «آی‌پی ایران» روی یک server ایران است. اگر آن server به خارج بسته باشد و آدرسش روی یک server دیگر کار کند، دکتر دیگر آدرس را برنمی‌گرداند. اگر هم روی server بسته مانده باشد، دکتر خودش آن را روی server سالم می‌گذارد.
+> In short: `services/nodehome.py`: `serves` (four TLS requests that must bring data back), the relay of a name is remembered (settings `nodehome`).
+
+The owner, 2027-01-02: "یه کاری کن که دیگه دفعه بعد این مشکل پیش نیاد یا اگه پیش اومد اصلاح بشه".
+
+What happened: the home server of the node let a TLS handshake pass from abroad and then no data. Its name was pointed by hand at another Iran server that carries the port by kernel rules. Four hours later the Doctor pointed it home, because no tunnel forwards the port there: 2 of 14 tests answered at home, 14 of 14 on the other server.
+
+- A name that is away from home is asked where it points: when most of four requests bring data back, it stays, and the address is remembered as its relay.
+- A name at home whose home brings no data back, while its remembered relay does, is pointed at the relay (several relays are kept per name, a relay that closes gives the name to the next one that serves): after two looks (about five minutes), in the mode "move" only, once in six hours per name, with Restore in the Changes box. In other modes it is said as a warning.
+- A line that answers only some of the requests concludes nothing.
+- Tested: `tests/test_node_home.py`.
+
 ## 1.69.452 - The nightly PasarGuard update leaves alone the nodes it cannot update
 
 > به زبان ساده: یک node که MTProxy دارد Xray ندارد، ولی پنل نسخهٔ برنامه‌اش را با Xray اشتباه می‌گرفت. روی serverی که دو node دارد هم دستور آپدیت سراغ node اشتباهی می‌رفت. حالا آپدیت شبانه به این دو دست نمی‌زند و دلیلش را می‌گوید.
